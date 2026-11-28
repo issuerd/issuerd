@@ -2002,7 +2002,7 @@ impl InMemoryStorage {
                 let mut effective = updated;
                 effective.secret = current.secret;
                 for (key, value) in current.attributes {
-                    if sensitive_key(&key) {
+                    if mcp_step_up_sensitive_key(&key) {
                         effective.attributes.entry(key).or_insert(value);
                     }
                 }
@@ -2019,7 +2019,7 @@ impl InMemoryStorage {
                 }
                 let mut effective = updated;
                 for (key, value) in current.attributes {
-                    if sensitive_key(&key) {
+                    if mcp_step_up_sensitive_key(&key) {
                         effective.attributes.entry(key).or_insert(value);
                     }
                 }
@@ -2049,7 +2049,7 @@ impl InMemoryStorage {
                 }
                 let mut effective = updated;
                 for (key, value) in current.config {
-                    if sensitive_key(&key) {
+                    if mcp_step_up_sensitive_key(&key) {
                         effective.config.entry(key).or_insert(value);
                     }
                 }
@@ -2088,7 +2088,7 @@ impl InMemoryStorage {
                             }
                         });
                     for (key, value) in current_config.config {
-                        if sensitive_key(&key) {
+                        if mcp_step_up_sensitive_key(&key) {
                             updated_config.config.entry(key).or_insert(value);
                         }
                     }
@@ -2108,7 +2108,7 @@ impl InMemoryStorage {
                 }
                 let mut updated = expected;
                 for (key, value) in current.attributes {
-                    if sensitive_key(&key) {
+                    if mcp_step_up_sensitive_key(&key) {
                         updated.attributes.entry(key).or_insert(value);
                     }
                 }
@@ -2263,7 +2263,7 @@ impl InMemoryStorage {
                     updated.realm_roles.retain(|name| name != &expected_role.name);
                 }
                 for (key, value) in current.attributes {
-                    if sensitive_key(&key) {
+                    if mcp_step_up_sensitive_key(&key) {
                         updated.attributes.entry(key).or_insert(value);
                     }
                 }
@@ -2279,7 +2279,7 @@ impl InMemoryStorage {
                 }
                 let mut effective = updated;
                 for (key, value) in current.attributes {
-                    if sensitive_key(&key) {
+                    if mcp_step_up_sensitive_key(&key) {
                         effective.attributes.entry(key).or_insert(value);
                     }
                 }

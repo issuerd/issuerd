@@ -2,45 +2,46 @@
 // Copyright (C) 2026 Dmitry Andreev. <da@issuerd.org>
 
 use issuerd_core::{
-    sensitive_key, Client, Credential, FlowConfig, Group, IdentityProviderConfig, Realm, Role, User,
+    mcp_step_up_sensitive_key, Client, Credential, FlowConfig, Group, IdentityProviderConfig,
+    Realm, Role, User,
 };
 use serde_json::Value;
 
 pub(crate) fn redacted_user(mut value: User) -> User {
-    value.attributes.retain(|key, _| !sensitive_key(key));
+    value.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
     value
 }
 
 pub(crate) fn redacted_client(mut value: Client) -> Client {
     value.secret = None;
-    value.attributes.retain(|key, _| !sensitive_key(key));
+    value.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
     value
 }
 
 pub(crate) fn redacted_realm(mut value: Realm) -> Realm {
-    value.attributes.retain(|key, _| !sensitive_key(key));
+    value.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
     value
 }
 
 pub(crate) fn redacted_group(mut value: Group) -> Group {
-    value.attributes.retain(|key, _| !sensitive_key(key));
+    value.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
     value
 }
 
 pub(crate) fn redacted_role(mut value: Role) -> Role {
-    value.attributes.retain(|key, _| !sensitive_key(key));
+    value.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
     value
 }
 
 pub(crate) fn redacted_idp(mut value: IdentityProviderConfig) -> IdentityProviderConfig {
-    value.config.retain(|key, _| !sensitive_key(key));
+    value.config.retain(|key, _| !mcp_step_up_sensitive_key(key));
     value
 }
 
 pub(crate) fn redacted_flow(mut value: FlowConfig) -> FlowConfig {
     for stage in &mut value.stages {
         if let Some(config) = &mut stage.authenticator_config {
-            config.config.retain(|key, _| !sensitive_key(key));
+            config.config.retain(|key, _| !mcp_step_up_sensitive_key(key));
         }
     }
     value
