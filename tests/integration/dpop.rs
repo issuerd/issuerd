@@ -15,26 +15,12 @@
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
-use base64::Engine as _;
 use tower::ServiceExt as _;
 
-use crate::harness::TestHarness;
-
-fn token_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token")
-}
-
-fn userinfo_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/userinfo")
-}
-
-fn introspect_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token/introspect")
-}
-
-fn discovery_path(realm: &str) -> String {
-    format!("/realms/{realm}/.well-known/openid-configuration")
-}
+use crate::harness::{
+    body_json as json_body, discovery_path, introspect_path, jwt_claims as decode_payload,
+    token_path, userinfo_path, TestHarness,
+};
 
 fn token_htu(harness: &TestHarness, realm: &str) -> String {
     format!("{}/realms/{realm}/protocol/openid-connect/token", harness.base_url)
@@ -42,19 +28,6 @@ fn token_htu(harness: &TestHarness, realm: &str) -> String {
 
 fn userinfo_htu(harness: &TestHarness, realm: &str) -> String {
     format!("{}/realms/{realm}/protocol/openid-connect/userinfo", harness.base_url)
-}
-
-async fn json_body(resp: Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// Decode a JWT payload without verification (these tests inspect claims of
-/// tokens the harness itself issued).
-fn decode_payload(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).unwrap();
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 // ---------------------------------------------------------------------------

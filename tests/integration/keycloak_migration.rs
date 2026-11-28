@@ -7,10 +7,9 @@ use std::collections::HashMap;
 
 use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
 use axum::http::StatusCode;
-use base64::Engine;
 use issuerd_core::CredentialType;
 
-use crate::harness::TestHarness;
+use crate::harness::{jwt_claims, userinfo, TestHarness};
 
 const REALM: &str = "migration-lab";
 const CLIENT_ID: &str = "migration-check";
@@ -27,12 +26,6 @@ const P512_LEGACY: &str =
 async fn response_json(response: axum::response::Response) -> serde_json::Value {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
-}
-
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("JWT payload");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 fn keycloak_pair(algorithm: &str, iterations: u32, hash: &str) -> serde_json::Value {
@@ -221,14 +214,6 @@ async fn successful_grant(
     body
 }
 
-async fn userinfo(harness: &TestHarness, access_token: &str) -> serde_json::Value {
-    let response = harness
-        .get_auth(&format!("/realms/{REALM}/protocol/openid-connect/userinfo"), access_token)
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response_json(response).await
-}
-
 async fn stored_password(
     harness: &TestHarness,
     username: &str,
@@ -299,7 +284,7 @@ async fn keycloak_export_import_login_claims_and_password_lifecycle() {
         let (status, _) = password_grant(&harness, username, "wrong-password", "openid").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{username}");
         if username == "alice-argon2id" {
-            let claims = userinfo(&harness, tokens["access_token"].as_str().unwrap()).await;
+            let claims = userinfo(&harness, REALM, tokens["access_token"].as_str().unwrap()).await;
             assert_eq!(claims["dept"], "engineering");
             assert_eq!(claims["given_name_custom"], "Alice");
             assert_eq!(claims["name"], "Alice Migration");
@@ -351,7 +336,7 @@ async fn keycloak_export_import_login_claims_and_password_lifecycle() {
     )
     .await;
     let optional_claims =
-        userinfo(&harness, optional_tokens["access_token"].as_str().unwrap()).await;
+        userinfo(&harness, REALM, optional_tokens["access_token"].as_str().unwrap()).await;
     assert_eq!(optional_claims["optional_claim"], "optional-value");
 
     for username in ["disabled-user", "no-password", "history-only"] {

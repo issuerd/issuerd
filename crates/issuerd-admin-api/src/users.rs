@@ -734,7 +734,7 @@ async fn set_user_password(
 // ---------------------------------------------------------------------------
 
 /// Resolve the path realm and load the target user (404 on either).
-async fn load_user(
+pub(crate) async fn load_user(
     state: &Arc<AdminApiState>,
     realm: &str,
     id: &str,
@@ -1171,28 +1171,9 @@ pub async fn get_available_user_client_roles(
     let client = load_mapping_client(&state, &realm_id, &client_id).await?;
     let effective =
         issuerd_core::effective_user_roles(state.storage.as_ref(), &realm_id, &user.id).await?;
-    let effective_ids: std::collections::HashSet<_> = effective
-        .iter()
-        .filter(|r| r.client_id.as_ref() == Some(&client.id))
-        .map(|r| r.id.clone())
-        .collect();
-    let all = state
-        .storage
-        .list_client_roles(
-            &realm_id,
-            &client.id,
-            &Pagination {
-                first: 0,
-                max: i32::MAX,
-            },
-        )
-        .await?;
-    let available = all
-        .into_iter()
-        .filter(|r| !effective_ids.contains(&r.id))
-        .map(Into::into)
-        .collect();
-    Ok(Json(available))
+    Ok(Json(
+        crate::composites::available_client_roles(&state, &realm_id, &client.id, effective).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -1380,105 +1361,13 @@ mod tests {
         routing::{get, put},
         Router,
     };
-    use issuerd_core::{
-        AccessTokenClaims, Algorithm, AuthMethod, Client, Email, IdTokenClaims, IssuerdError,
-        JwsType, JwtType, KeyId, RealmAccess, ValidatedAccessToken,
-    };
+    use issuerd_core::{AccessTokenClaims, AuthMethod, Client, Email, JwtType, RealmAccess};
     use std::collections::HashMap;
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    struct MockTokenService {
-        roles: Vec<issuerd_core::RoleName>,
-    }
-
-    impl issuerd_core::TokenService for MockTokenService {
-        fn validate_access_token(
-            &self,
-            _token: &str,
-        ) -> Result<ValidatedAccessToken, IssuerdError> {
-            Ok(ValidatedAccessToken {
-                claims: AccessTokenClaims {
-                    jti: issuerd_core::JwtId::new("jti").unwrap(),
-                    iss: issuerd_core::Issuer::new("http://localhost:8080/realms/master").unwrap(),
-                    sub: issuerd_core::UserId::new("admin").unwrap(),
-                    aud: issuerd_core::Audience::new("admin-cli").unwrap(),
-                    exp: 9999999999,
-                    iat: 0,
-                    nbf: 0,
-                    scope: issuerd_core::Scope::parse("openid"),
-                    typ: JwtType::Bearer,
-                    azp: Some("admin-cli".to_string()),
-                    session_state: None,
-                    realm_access: Some(RealmAccess {
-                        roles: self.roles.clone(),
-                    }),
-                    resource_access: None,
-                    sid: None,
-                    claims: None,
-                    cnf: None,
-                    authorization_details: None,
-                    resource: None,
-                },
-                header: issuerd_core::JwsHeader {
-                    alg: Algorithm::Rs256,
-                    typ: Some(JwsType::Jwt),
-                    kid: KeyId::new("key-1").unwrap(),
-                },
-            })
-        }
-
-        fn validate_id_token(
-            &self,
-            _token: &str,
-            _client: &Client,
-            _nonce: Option<&str>,
-        ) -> Result<IdTokenClaims, IssuerdError> {
-            unimplemented!()
-        }
-
-        fn validate_refresh_token(
-            &self,
-            _token: &str,
-        ) -> Result<issuerd_core::ValidatedRefreshToken, IssuerdError> {
-            unimplemented!()
-        }
-
-        fn validate_id_token_hint(
-            &self,
-            _token: &str,
-        ) -> Result<issuerd_core::IdTokenClaims, IssuerdError> {
-            unimplemented!()
-        }
-    }
-
     fn test_state(roles: Vec<issuerd_core::RoleName>) -> Arc<AdminApiState> {
-        Arc::new(AdminApiState {
-            storage: crate::test_utils::tests::storage_with_master_realm(),
-            token_service: Arc::new(MockTokenService { roles }),
-            crypto: {
-                let mut mock = issuerd_core::MockCryptoProvider::new();
-                mock.expect_get_public_keys()
-                    .returning(|| Ok(issuerd_core::JwkSet { keys: vec![] }));
-                Arc::new(mock)
-            },
-            federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
-            plugin_registry: Arc::new(crate::test_utils::tests::stub_plugin_registry()),
-            cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
-            email_sender: Arc::new(issuerd_core::MockEmailSender::new()),
-            broker_client: Arc::new(issuerd_core::MockBrokerClient::new()),
-            logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
-            available_themes: vec!["issuerd".to_string()],
-            token_issuer: Arc::new(crate::test_utils::tests::StubTokenIssuer::new()),
-            signing_key_reload: Arc::new(|| {}),
-            mcp_enabled: false,
-            base_url: "http://localhost:8080".to_string(),
-            email_bundle: None,
-            available_locales: issuerd_core::i18n::SHIPPED_LOCALES
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-        })
+        crate::test_utils::tests::test_state(roles)
     }
 
     fn user_routes(state: Arc<AdminApiState>) -> Router {

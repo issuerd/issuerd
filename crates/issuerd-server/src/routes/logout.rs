@@ -343,96 +343,11 @@ mod tests {
     use issuerd_token::{AccessToken, IdToken, RefreshToken, TokenIssuer};
     use std::collections::HashMap;
 
-    /// TokenIssuer double whose every method fails: `dispatch` then records
-    /// the token-issuance failure for each client it selects, so the test
-    /// observes the client-selection decision without any network I/O.
-    struct FailingTokenIssuer;
-
-    #[async_trait]
-    impl TokenIssuer for FailingTokenIssuer {
-        async fn issue_access_token(
-            &self,
-            _user: &issuerd_core::User,
-            _client: &Client,
-            _realm: &Realm,
-            _scope: &[String],
-            _session_id: &SessionId,
-        ) -> Result<AccessToken, IssuerdError> {
-            Err(IssuerdError::ServerError("mock".into()))
-        }
-
-        async fn issue_access_token_with_roles(
-            &self,
-            _user: &issuerd_core::User,
-            _client: &Client,
-            _realm: &Realm,
-            _scope: &[String],
-            _session_id: &SessionId,
-            _realm_access: Option<issuerd_core::RealmAccess>,
-            _claims: Option<serde_json::Value>,
-            _claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
-        ) -> Result<AccessToken, IssuerdError> {
-            Err(IssuerdError::ServerError("mock".into()))
-        }
-
-        async fn issue_refresh_token(
-            &self,
-            _user: &issuerd_core::User,
-            _client: &Client,
-            _realm: &Realm,
-            _session_id: &SessionId,
-            _scope: &[String],
-            _offline: bool,
-            _dpop_jkt: Option<&str>,
-            _authorization_details: Option<&[serde_json::Value]>,
-        ) -> Result<RefreshToken, IssuerdError> {
-            Err(IssuerdError::ServerError("mock".into()))
-        }
-
-        async fn issue_id_token(
-            &self,
-            _user: &issuerd_core::User,
-            _client: &Client,
-            _realm: &Realm,
-            _nonce: Option<&str>,
-            _auth_time: chrono::DateTime<chrono::Utc>,
-            _session_id: &SessionId,
-            _access_token: Option<&AccessToken>,
-            _code: Option<&str>,
-            _acr_values: Option<&[String]>,
-            _claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
-        ) -> Result<IdToken, IssuerdError> {
-            Err(IssuerdError::ServerError("mock".into()))
-        }
-
-        async fn issue_logout_token(
-            &self,
-            _user: &issuerd_core::User,
-            _client: &Client,
-            _realm: &Realm,
-            _session_id: Option<&SessionId>,
-        ) -> Result<issuerd_core::LogoutToken, IssuerdError> {
-            Err(IssuerdError::ServerError("mock".into()))
-        }
-
-        async fn sign_authorization_response(
-            &self,
-            _realm: &Realm,
-            _client_id: &str,
-            _params: &[(String, String)],
-        ) -> Result<String, IssuerdError> {
-            Err(IssuerdError::ServerError("mock".into()))
-        }
-
-        async fn sign_userinfo_response(
-            &self,
-            _client: &Client,
-            _realm: &Realm,
-            _claims: &serde_json::Map<String, serde_json::Value>,
-            _alg: issuerd_core::Algorithm,
-        ) -> Result<String, IssuerdError> {
-            Err(IssuerdError::ServerError("mock".into()))
-        }
+    /// TokenIssuer double that fails every method and records whether each
+    /// logout-token call carried a session id.
+    #[derive(Default)]
+    struct FailingTokenIssuer {
+        calls: Arc<std::sync::Mutex<Vec<bool>>>,
     }
 
     fn client(uuid: &str, identifier: &str, backchannel_uri: Option<&str>) -> Client {
@@ -527,9 +442,12 @@ mod tests {
             ],
         };
 
-        let dispatcher =
-            BackchannelLogoutDispatcher::new(storage.clone(), Arc::new(FailingTokenIssuer), &[])
-                .unwrap();
+        let dispatcher = BackchannelLogoutDispatcher::new(
+            storage.clone(),
+            Arc::new(FailingTokenIssuer::default()),
+            &[],
+        )
+        .unwrap();
         dispatcher.dispatch(&realm, &session).await;
 
         let events = storage
@@ -558,15 +476,8 @@ mod tests {
         );
     }
 
-    /// TokenIssuer double recording whether each `issue_logout_token` call
-    /// carried a session id, so tests can assert the
-    /// `backchannel_logout_session_required` wiring without network I/O.
-    struct SidRecordingTokenIssuer {
-        calls: Arc<std::sync::Mutex<Vec<bool>>>,
-    }
-
     #[async_trait]
-    impl TokenIssuer for SidRecordingTokenIssuer {
+    impl TokenIssuer for FailingTokenIssuer {
         async fn issue_access_token(
             &self,
             _user: &issuerd_core::User,
@@ -725,7 +636,7 @@ mod tests {
         let session = session_for(&realm.id, &user, &[&default_client, &opted_out]);
 
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let issuer = SidRecordingTokenIssuer {
+        let issuer = FailingTokenIssuer {
             calls: Arc::clone(&calls),
         };
         let dispatcher =
@@ -995,7 +906,7 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(InMemoryStorage::new());
         BackchannelLogoutDispatcher::new_with_policy(
             storage,
-            Arc::new(FailingTokenIssuer),
+            Arc::new(FailingTokenIssuer::default()),
             &roots,
             allow_private_addresses,
         )

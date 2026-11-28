@@ -13,7 +13,10 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    exchange_code, password_grant, start_auth_flow, submit_username_password as submit_login_form,
+    TestHarness,
+};
 
 /// Create a user whose only password credential is temporary (as an admin
 /// reset would leave it) and who carries the UPDATE_PASSWORD assignment.
@@ -44,87 +47,6 @@ async fn create_user_with_temp_password(
     user.required_actions = vec!["UPDATE_PASSWORD".to_string()];
     harness.storage.update_user(&realm_id, &user).await.unwrap();
     user
-}
-
-/// Start an authorization code flow and return the browser flow id.
-async fn start_auth_flow(harness: &TestHarness, realm: &str, client_id: &str) -> String {
-    let auth_path = format!(
-        "/realms/{realm}/protocol/openid-connect/auth?response_type=code&client_id={client_id}&redirect_uri=http://localhost:8080/cb&scope=openid&state=xyz"
-    );
-    let resp = harness.get(&auth_path).await;
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    TestHarness::extract_query_param(location, "execution_id").expect("missing execution_id")
-}
-
-/// POST the browser login form; returns the response (usually a redirect).
-async fn submit_login_form(
-    harness: &TestHarness,
-    realm: &str,
-    execution_id: &str,
-    username: &str,
-    password: &str,
-) -> axum::response::Response {
-    harness
-        .post_form_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            &[
-                ("execution_id", execution_id),
-                ("username", username),
-                ("password", password),
-            ],
-            &TestHarness::flow_cookie(execution_id),
-        )
-        .await
-}
-
-/// Exchange an authorization code for tokens; asserts success.
-async fn exchange_code(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    code: &str,
-) -> serde_json::Value {
-    let client_id = client.client_id.to_string();
-    let resp = harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", "http://localhost:8080/cb"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-            ],
-        )
-        .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// Resource-owner password grant attempt (raw response; status varies).
-async fn password_grant(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    username: &str,
-    password: &str,
-) -> axum::response::Response {
-    let client_id = client.client_id.to_string();
-    harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "password"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-                ("username", username),
-                ("password", password),
-                ("scope", "openid"),
-            ],
-        )
-        .await
 }
 
 #[tokio::test]
@@ -196,30 +118,7 @@ async fn temp_password_forces_change_then_session_is_issued() {
 async fn realm_verify_email_toggle_drives_link_roundtrip() {
     use issuerd_server::{config::ServerConfig, state::ServerState};
 
-    #[derive(Default)]
-    struct RecordingSender {
-        sent: std::sync::Mutex<Vec<(String, String, String, Option<String>)>>,
-    }
-
-    #[async_trait::async_trait]
-    impl issuerd_core::EmailSender for RecordingSender {
-        async fn send(
-            &self,
-            _realm: &issuerd_core::Realm,
-            to: &str,
-            subject: &str,
-            text_body: &str,
-            html_body: Option<String>,
-        ) -> Result<(), issuerd_core::IssuerdError> {
-            self.sent.lock().unwrap().push((
-                to.to_string(),
-                subject.to_string(),
-                text_body.to_string(),
-                html_body,
-            ));
-            Ok(())
-        }
-    }
+    use crate::harness::RecordingEmailSender as RecordingSender;
 
     let config = ServerConfig::default();
     let mut state = ServerState::from_config(&config).await.unwrap();

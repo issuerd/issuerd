@@ -19,17 +19,9 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use base64::Engine;
 use tower::ServiceExt;
 
-use crate::harness::TestHarness;
-
-/// Decode the payload segment of a JWT without verifying the signature.
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
+use crate::harness::{jwt_claims, password_grant_ok as password_grant, TestHarness};
 
 /// Create a confidential client whose redirect URIs live on `redirect_uris`
 /// and which is opted into pairwise subjects.
@@ -50,33 +42,6 @@ async fn create_pairwise_client(
     }
     harness.storage.update_client(&client.realm_id, &client).await.unwrap();
     client
-}
-
-/// ROPC login; asserts HTTP 200 and returns the decoded token response.
-async fn password_grant(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    username: &str,
-    password: &str,
-    scope: &str,
-) -> serde_json::Value {
-    let resp = harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "password"),
-                ("username", username),
-                ("password", password),
-                ("client_id", client.client_id.as_ref()),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-                ("scope", scope),
-            ],
-        )
-        .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 /// POST an admin client-creation body; returns (status, raw body text).

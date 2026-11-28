@@ -20,16 +20,10 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 
-use crate::harness::TestHarness;
+use crate::harness::{body_json as json_body, TestHarness};
 use issuerd_server::state::ServerState;
 
 const PASSWORD: &str = "Password123!";
-
-/// Extract a JSON body from a response.
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
 
 /// Create a confidential client carrying the given attributes, persisted.
 async fn client_with_attributes(

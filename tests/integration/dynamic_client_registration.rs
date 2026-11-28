@@ -18,7 +18,7 @@
 
 use axum::http::StatusCode;
 
-use crate::harness::TestHarness;
+use crate::harness::{body_json as json_body, TestHarness};
 
 fn registrations_path(realm: &str, provider: &str) -> String {
     format!("/realms/{realm}/clients-registrations/{provider}")
@@ -32,12 +32,6 @@ fn initial_access_path(realm: &str) -> String {
     format!("/admin/realms/{realm}/clients-initial-access")
 }
 
-/// Extract a JSON body from a response.
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
 /// Enable dynamic client registration on the realm.
 async fn enable_registration(harness: &TestHarness, realm: &issuerd_core::Realm) {
     let mut realm = realm.clone();
@@ -48,7 +42,7 @@ async fn enable_registration(harness: &TestHarness, realm: &issuerd_core::Realm)
     harness.storage.update_realm(&realm).await.unwrap();
 }
 
-/// PUT a JSON body with a bearer token (the harness has no PUT helper).
+/// PUT a JSON body with a bearer token, accepting body before token.
 async fn put_json_auth(
     harness: &TestHarness,
     path: &str,

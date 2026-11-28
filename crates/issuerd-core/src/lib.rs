@@ -54,8 +54,8 @@ pub use ids::{
 };
 pub use mcp_step_up::{
     has_primary_sign_in_method, is_primary_sign_in_credential_type,
-    is_second_factor_credential_type, McpStepUpExecution, McpStepUpExecutionStatus, McpStepUpGrant,
-    McpStepUpMutation,
+    is_second_factor_credential_type, mcp_step_up_sensitive_key, McpStepUpExecution,
+    McpStepUpExecutionStatus, McpStepUpGrant, McpStepUpMutation,
 };
 pub use models::{
     Alias, ClaimName, ClientIdentifier, DisplayName, LogoutToken, LogoutTokenClaims, ProviderId,

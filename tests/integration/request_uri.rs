@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 
-use crate::harness::TestHarness;
+use crate::harness::{auth_path, run_password_flow as run_flow, sign_hs256, TestHarness};
 use issuerd_core::CryptoProvider;
 use issuerd_server::state::ServerState;
 
@@ -24,10 +24,6 @@ const PASSWORD: &str = "Password123!";
 /// The pre-registered request_uri used throughout (https, so the SSRF guard
 /// would allow it — the fetch itself is stubbed by the mock broker client).
 const REQUEST_URI: &str = "https://rp.example.com/request-object.jwt";
-
-fn auth_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/auth")
-}
 
 /// A confidential client with the given `request_uris` list (and inline JWKS
 /// when the test signs RS256), persisted.
@@ -74,16 +70,6 @@ async fn harness_serving(
     (harness, hits)
 }
 
-/// Sign a request object with the client secret (HS256).
-fn sign_hs256(claims: &serde_json::Value, secret: &str) -> String {
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
-    )
-    .unwrap()
-}
-
 /// The request-object claims for a code flow.
 fn object_claims(harness: &TestHarness, realm: &str, client_id: &str) -> serde_json::Value {
     serde_json::json!({
@@ -97,33 +83,6 @@ fn object_claims(harness: &TestHarness, realm: &str, client_id: &str) -> serde_j
         "state": "object-state",
         "nonce": "n-1",
     })
-}
-
-/// Authorize → expect the login-page redirect → form-login → return the
-/// packaged authorization response.
-async fn run_flow(
-    harness: &TestHarness,
-    realm: &str,
-    query: &str,
-    username: &str,
-) -> axum::response::Response {
-    let resp = harness.get(&format!("{}?{query}", auth_path(realm))).await;
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let location = resp.headers()["location"].to_str().unwrap().to_string();
-    assert!(location.contains("/login.html"), "expected the login page, got: {location}");
-    let execution_id =
-        TestHarness::extract_query_param(&location, "execution_id").expect("missing execution_id");
-    harness
-        .post_form_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            &[
-                ("execution_id", &execution_id),
-                ("username", username),
-                ("password", PASSWORD),
-            ],
-            &TestHarness::flow_cookie(&execution_id),
-        )
-        .await
 }
 
 // ---------------------------------------------------------------------------

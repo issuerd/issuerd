@@ -17,39 +17,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use issuerd_server::{config::ServerConfig, state::ServerState};
 
-use crate::harness::TestHarness;
-
-/// Captures every outbound mail: (to, subject, text body, html body).
-#[derive(Default)]
-struct RecordingSender {
-    sent: std::sync::Mutex<Vec<(String, String, String, Option<String>)>>,
-}
-
-#[async_trait::async_trait]
-impl issuerd_core::EmailSender for RecordingSender {
-    async fn send(
-        &self,
-        _realm: &issuerd_core::Realm,
-        to: &str,
-        subject: &str,
-        text_body: &str,
-        html_body: Option<String>,
-    ) -> Result<(), issuerd_core::IssuerdError> {
-        self.sent.lock().unwrap().push((
-            to.to_string(),
-            subject.to_string(),
-            text_body.to_string(),
-            html_body,
-        ));
-        Ok(())
-    }
-}
-
-impl RecordingSender {
-    fn mails(&self) -> Vec<(String, String, String, Option<String>)> {
-        self.sent.lock().unwrap().clone()
-    }
-}
+use crate::harness::{
+    body_string, exchange_code, start_auth_flow, submit_login_form,
+    RecordingEmailSender as RecordingSender, TestHarness,
+};
 
 /// Harness wired with the recording sender (registry + state agree on it).
 async fn email_code_harness() -> (TestHarness, Arc<RecordingSender>) {
@@ -106,41 +77,6 @@ async fn create_email_code_realm(harness: &TestHarness, realm: &str) {
     harness.storage.create_flow_config(&realm_id, &flow).await.unwrap();
 }
 
-/// Start an authorization code flow and return the browser flow id.
-async fn start_auth_flow(harness: &TestHarness, realm: &str, client_id: &str) -> String {
-    let auth_path = format!(
-        "/realms/{realm}/protocol/openid-connect/auth?response_type=code&client_id={client_id}&redirect_uri=http://localhost:8080/cb&scope=openid&state=xyz"
-    );
-    let resp = harness.get(&auth_path).await;
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    TestHarness::extract_query_param(location, "execution_id").expect("missing execution_id")
-}
-
-/// POST the browser login form (content-type form-urlencoded + flow cookie).
-async fn submit_login_form(
-    harness: &TestHarness,
-    realm: &str,
-    execution_id: &str,
-    params: &[(&str, &str)],
-) -> axum::response::Response {
-    let mut all = vec![("execution_id", execution_id)];
-    all.extend_from_slice(params);
-    harness
-        .post_form_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            &all,
-            &TestHarness::flow_cookie(execution_id),
-        )
-        .await
-}
-
-/// Consume the response body as a UTF-8 string.
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
 /// Extract the 6-digit code from a recorded mail's text body.
 fn code_from_mail(text: &str) -> String {
     text.lines()
@@ -148,31 +84,6 @@ fn code_from_mail(text: &str) -> String {
         .find(|l| l.len() == 6 && l.chars().all(|c| c.is_ascii_digit()))
         .expect("6-digit code in the mail text body")
         .to_string()
-}
-
-/// Exchange an authorization code for tokens; asserts success.
-async fn exchange_code(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    code: &str,
-) -> serde_json::Value {
-    let client_id = client.client_id.to_string();
-    let resp = harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", "http://localhost:8080/cb"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-            ],
-        )
-        .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 #[tokio::test]

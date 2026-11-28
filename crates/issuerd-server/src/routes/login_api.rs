@@ -3931,44 +3931,10 @@ pub(crate) mod tests {
             Err(issuerd_core::IssuerdError::ServerError("db fail".to_string()))
         });
 
-        let state = Arc::new(ServerState {
-            config: ServerConfig::default(),
-            storage: Arc::new(mock_storage),
-            cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
-            crypto: Arc::new(
-                issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                    .unwrap(),
-            ),
-            token_service: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            token_manager: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            plugin_registry: Arc::new(crate::state::SimplePluginRegistry::new()),
-            federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
-            login_failure_tracker: Arc::new(
-                issuerd_auth_flow::login_failures::LoginFailureTracker::new(),
-            ),
-            email_sender: Arc::new(crate::email::NoOpEmailSender),
-            broker_client: Arc::new(issuerd_core::MockBrokerClient::new()),
-            logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
-            signing_key_reload: Arc::new(|| {}),
-            keyset_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            event_listeners: std::collections::HashMap::new(),
-        });
+        let state = state_with_storage_and_registry(
+            Arc::new(mock_storage),
+            Arc::new(crate::state::SimplePluginRegistry::new()),
+        );
 
         let response = admin_token_handler(
             State(state),
@@ -4132,6 +4098,50 @@ pub(crate) mod tests {
         }
     }
 
+    fn state_with_storage_and_registry(
+        storage: Arc<dyn issuerd_core::Storage>,
+        plugin_registry: Arc<crate::state::SimplePluginRegistry>,
+    ) -> Arc<ServerState> {
+        Arc::new(ServerState {
+            config: ServerConfig::default(),
+            storage,
+            cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
+            crypto: Arc::new(
+                issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
+                    .unwrap(),
+            ),
+            token_service: Arc::new(issuerd_token::token_manager::TokenManager::new(
+                Arc::new(
+                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
+                        .unwrap(),
+                ),
+                "http://localhost:8080".to_string(),
+                std::time::Duration::from_secs(60),
+                issuerd_core::JwkSet { keys: vec![] },
+            )),
+            token_manager: Arc::new(issuerd_token::token_manager::TokenManager::new(
+                Arc::new(
+                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
+                        .unwrap(),
+                ),
+                "http://localhost:8080".to_string(),
+                std::time::Duration::from_secs(60),
+                issuerd_core::JwkSet { keys: vec![] },
+            )),
+            plugin_registry,
+            federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
+            login_failure_tracker: Arc::new(
+                issuerd_auth_flow::login_failures::LoginFailureTracker::new(),
+            ),
+            email_sender: Arc::new(crate::email::NoOpEmailSender),
+            broker_client: Arc::new(issuerd_core::MockBrokerClient::new()),
+            logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
+            signing_key_reload: Arc::new(|| {}),
+            keyset_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            event_listeners: std::collections::HashMap::new(),
+        })
+    }
+
     async fn state_with_empty_jwks() -> Arc<ServerState> {
         let mut state = ServerState::from_config(&ServerConfig::with_test_admin()).await.unwrap();
         let crypto = Arc::new(
@@ -4267,44 +4277,7 @@ pub(crate) mod tests {
         }));
         register_attempted_defaults(&mut reg);
 
-        let state = Arc::new(ServerState {
-            config: ServerConfig::default(),
-            storage: Arc::new(mock_storage),
-            cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
-            crypto: Arc::new(
-                issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                    .unwrap(),
-            ),
-            token_service: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            token_manager: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            plugin_registry: Arc::new(reg),
-            federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
-            login_failure_tracker: Arc::new(
-                issuerd_auth_flow::login_failures::LoginFailureTracker::new(),
-            ),
-            email_sender: Arc::new(crate::email::NoOpEmailSender),
-            broker_client: Arc::new(issuerd_core::MockBrokerClient::new()),
-            logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
-            signing_key_reload: Arc::new(|| {}),
-            keyset_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            event_listeners: std::collections::HashMap::new(),
-        });
+        let state = state_with_storage_and_registry(Arc::new(mock_storage), Arc::new(reg));
 
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
@@ -4436,44 +4409,7 @@ pub(crate) mod tests {
         }));
         register_attempted_defaults(&mut reg);
 
-        let state = Arc::new(ServerState {
-            config: ServerConfig::default(),
-            storage: Arc::new(mock_storage),
-            cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
-            crypto: Arc::new(
-                issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                    .unwrap(),
-            ),
-            token_service: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            token_manager: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            plugin_registry: Arc::new(reg),
-            federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
-            login_failure_tracker: Arc::new(
-                issuerd_auth_flow::login_failures::LoginFailureTracker::new(),
-            ),
-            email_sender: Arc::new(crate::email::NoOpEmailSender),
-            broker_client: Arc::new(issuerd_core::MockBrokerClient::new()),
-            logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
-            signing_key_reload: Arc::new(|| {}),
-            keyset_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            event_listeners: std::collections::HashMap::new(),
-        });
+        let state = state_with_storage_and_registry(Arc::new(mock_storage), Arc::new(reg));
 
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
@@ -4554,44 +4490,7 @@ pub(crate) mod tests {
         let mut reg = crate::state::SimplePluginRegistry::new();
         reg.register_authenticator(Arc::new(ChallengeAuthenticator));
 
-        let state = Arc::new(ServerState {
-            config: ServerConfig::default(),
-            storage,
-            cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
-            crypto: Arc::new(
-                issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                    .unwrap(),
-            ),
-            token_service: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            token_manager: Arc::new(issuerd_token::token_manager::TokenManager::new(
-                Arc::new(
-                    issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig::default())
-                        .unwrap(),
-                ),
-                "http://localhost:8080".to_string(),
-                std::time::Duration::from_secs(60),
-                issuerd_core::JwkSet { keys: vec![] },
-            )),
-            plugin_registry: Arc::new(reg),
-            federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
-            login_failure_tracker: Arc::new(
-                issuerd_auth_flow::login_failures::LoginFailureTracker::new(),
-            ),
-            email_sender: Arc::new(crate::email::NoOpEmailSender),
-            broker_client: Arc::new(issuerd_core::MockBrokerClient::new()),
-            logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
-            signing_key_reload: Arc::new(|| {}),
-            keyset_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            event_listeners: std::collections::HashMap::new(),
-        });
+        let state = state_with_storage_and_registry(storage, Arc::new(reg));
 
         let execution_id = FlowStageId::new("cookie-auth").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {

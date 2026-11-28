@@ -5,6 +5,17 @@
 
 use issuerd_core::*;
 
+pub(crate) fn validate_subscription(
+    subscription: &WebhookSubscription,
+    realm: &RealmId,
+) -> Result<(), IssuerdError> {
+    subscription.validate()?;
+    if subscription.realm_id != *realm {
+        return Err(IssuerdError::InvalidRequest("webhook subscription realm mismatch".into()));
+    }
+    Ok(())
+}
+
 async fn publish_with_subscriptions(
     storage: &dyn Storage,
     event: &WebhookEvent,

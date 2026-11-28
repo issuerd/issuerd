@@ -17,7 +17,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use tower::ServiceExt as _;
 
-use crate::harness::TestHarness;
+use crate::harness::{body_json as json_body, TestHarness};
 
 const BARE_PATH: &str = "/.well-known/oauth-protected-resource";
 
@@ -44,11 +44,6 @@ async fn harness_with_mcp_profile(require_dpop: bool) -> TestHarness {
 async fn get(harness: &TestHarness, path: &str) -> Response {
     let req = Request::builder().uri(path).body(Body::empty()).unwrap();
     harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
-
-async fn json_body(resp: Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 #[tokio::test]

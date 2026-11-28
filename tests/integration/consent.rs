@@ -18,7 +18,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::harness::TestHarness;
+use crate::harness::{location_header, submit_username_password as submit_login_form, TestHarness};
 
 /// Create a client with `consent_required` flipped on.
 async fn create_consent_client(harness: &TestHarness, realm: &str) -> issuerd_core::Client {
@@ -43,31 +43,6 @@ async fn start_auth_flow(
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp.headers().get("location").unwrap().to_str().unwrap().to_string();
     TestHarness::extract_query_param(&location, "execution_id").expect("missing execution_id")
-}
-
-/// POST the browser login form.
-async fn submit_login_form(
-    harness: &TestHarness,
-    realm: &str,
-    execution_id: &str,
-    username: &str,
-    password: &str,
-) -> axum::response::Response {
-    harness
-        .post_form_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            &[
-                ("execution_id", execution_id),
-                ("username", username),
-                ("password", password),
-            ],
-            &TestHarness::flow_cookie(execution_id),
-        )
-        .await
-}
-
-fn location_header(resp: &axum::response::Response) -> String {
-    resp.headers().get("location").unwrap().to_str().unwrap().to_string()
 }
 
 /// Extract the consent execution id from a `/realms/{r}/login/consent/{e}`

@@ -358,7 +358,9 @@ impl McpStepUpMutation {
     }
 }
 
-fn sensitive_key(key: &str) -> bool {
+/// Return whether a key is sensitive under the MCP step-up redaction policy.
+/// Matching ignores ASCII letter case and characters outside ASCII alphanumerics.
+pub fn mcp_step_up_sensitive_key(key: &str) -> bool {
     let normalized: String = key
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())
@@ -377,34 +379,34 @@ fn sensitive_key(key: &str) -> bool {
 }
 
 fn redact_user(user: &mut User) {
-    user.attributes.retain(|key, _| !sensitive_key(key));
+    user.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
 }
 
 fn redact_group(group: &mut Group) {
-    group.attributes.retain(|key, _| !sensitive_key(key));
+    group.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
 }
 
 fn redact_role(role: &mut Role) {
-    role.attributes.retain(|key, _| !sensitive_key(key));
+    role.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
 }
 
 fn redact_client(client: &mut Client) {
     client.secret = None;
-    client.attributes.retain(|key, _| !sensitive_key(key));
+    client.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
 }
 
 fn redact_realm(realm: &mut Realm) {
-    realm.attributes.retain(|key, _| !sensitive_key(key));
+    realm.attributes.retain(|key, _| !mcp_step_up_sensitive_key(key));
 }
 
 fn redact_idp(idp: &mut IdentityProviderConfig) {
-    idp.config.retain(|key, _| !sensitive_key(key));
+    idp.config.retain(|key, _| !mcp_step_up_sensitive_key(key));
 }
 
 fn redact_flow(flow: &mut FlowConfig) {
     for stage in &mut flow.stages {
         if let Some(config) = &mut stage.authenticator_config {
-            config.config.retain(|key, _| !sensitive_key(key));
+            config.config.retain(|key, _| !mcp_step_up_sensitive_key(key));
         }
     }
 }

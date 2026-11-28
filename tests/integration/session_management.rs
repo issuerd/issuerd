@@ -12,56 +12,18 @@
 //! postMessage handler), and the companion-cookie clear on every
 //! browser-present logout path.
 
-use std::collections::HashMap;
-
 use axum::http::StatusCode;
-use base64::Engine;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    auth_path, authz_query, fresh_fixture, jwt_claims as jwt_payload, params_of,
+    run_password_flow as run_flow, token_path, TestHarness,
+};
 
 const REDIRECT_URI: &str = "http://localhost:8080/cb";
 const PASSWORD: &str = "Password123!";
 
-fn auth_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/auth")
-}
-
-fn token_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token")
-}
-
 fn iframe_path(realm: &str) -> String {
     format!("/realms/{realm}/protocol/openid-connect/check_session_iframe")
-}
-
-fn authz_query(client: &issuerd_core::Client, response_type: &str, extra: &str) -> String {
-    format!(
-        "response_type={}&client_id={}&redirect_uri={REDIRECT_URI}&scope=openid&state=s-1{extra}",
-        response_type.replace(' ', "%20"),
-        client.client_id,
-    )
-}
-
-/// Decode a JWT's payload segment without verifying the signature.
-fn jwt_payload(token: &str) -> serde_json::Value {
-    let segment = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-/// The authorization response's parameter map, from whichever channel the
-/// Location carries (query for the code flow, fragment for token-bearing
-/// response types).
-fn params_of(location: &str) -> HashMap<String, String> {
-    let url = url::Url::parse(location).expect("location is a URL");
-    let encoded = [url.query(), url.fragment()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("&");
-    url::form_urlencoded::parse(encoded.as_bytes())
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect()
 }
 
 /// All `Set-Cookie` response headers, as strings.
@@ -71,42 +33,6 @@ fn set_cookies(resp: &axum::response::Response) -> Vec<String> {
         .iter()
         .map(|v| v.to_str().unwrap().to_string())
         .collect()
-}
-
-/// Authorize → expect the login-page redirect → form-login (the browser
-/// path, so the answer is the packaged authorization response) → return it.
-async fn run_flow(
-    harness: &TestHarness,
-    realm: &str,
-    query: &str,
-    username: &str,
-) -> axum::response::Response {
-    let resp = harness.get(&format!("{}?{query}", auth_path(realm))).await;
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let location = resp.headers()["location"].to_str().unwrap().to_string();
-    assert!(location.contains("/login.html"), "expected the login page, got: {location}");
-    let execution_id =
-        TestHarness::extract_query_param(&location, "execution_id").expect("missing execution_id");
-    harness
-        .post_form_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            &[
-                ("execution_id", &execution_id),
-                ("username", username),
-                ("password", PASSWORD),
-            ],
-            &TestHarness::flow_cookie(&execution_id),
-        )
-        .await
-}
-
-/// A fresh realm + confidential client + user on a fresh harness.
-async fn fresh_fixture() -> (TestHarness, issuerd_core::Client) {
-    let harness = TestHarness::new().await;
-    harness.create_realm("test").await;
-    let client = harness.create_client("test", false).await;
-    harness.create_user("test", "alice", PASSWORD).await;
-    (harness, client)
 }
 
 /// Login and return `(authorization response, session_state)`.

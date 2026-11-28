@@ -14,127 +14,26 @@
 //! `response_types` allowlist, and PAR/JAR sharing the authorization
 //! endpoint's acceptance + nonce rules.
 
-use std::collections::HashMap;
-
 use axum::http::StatusCode;
-use base64::Engine;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    auth_path, authz_query, body_json as json_body, body_string as text_body, fresh_fixture,
+    introspect_path, jwt_claims as jwt_payload, jwt_header, par_path, params_of,
+    run_password_flow as run_flow, sign_hs256 as sign_request_object, token_path, userinfo_path,
+    TestHarness,
+};
 
 const REDIRECT_URI: &str = "http://localhost:8080/cb";
 const PASSWORD: &str = "Password123!";
-
-fn auth_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/auth")
-}
-
-fn par_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/ext/par")
-}
-
-fn token_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token")
-}
-
-fn userinfo_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/userinfo")
-}
-
-fn introspect_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token/introspect")
-}
-
-/// An authorization-request query string for the harness client.
-/// `extra` carries the nonce/response_mode tail (`&nonce=…`-style).
-fn authz_query(client: &issuerd_core::Client, response_type: &str, extra: &str) -> String {
-    format!(
-        "response_type={}&client_id={}&redirect_uri={REDIRECT_URI}&scope=openid&state=s-1{extra}",
-        response_type.replace(' ', "%20"),
-        client.client_id,
-    )
-}
-
-/// Extract a JSON body from a response.
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// Extract a text (HTML) body from a response.
-async fn text_body(resp: axum::response::Response) -> String {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(body.to_vec()).unwrap()
-}
-
-/// The authorization response's parameter map, from whichever channel the
-/// Location carries (query for the code flow, fragment for token-bearing
-/// response types).
-fn params_of(location: &str) -> HashMap<String, String> {
-    let url = url::Url::parse(location).expect("location is a URL");
-    let encoded = [url.query(), url.fragment()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("&");
-    url::form_urlencoded::parse(encoded.as_bytes())
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect()
-}
 
 /// Whether the response was delivered in the URL fragment.
 fn via_fragment(location: &str) -> bool {
     url::Url::parse(location).unwrap().fragment().is_some()
 }
 
-/// Decode a JWT's payload segment without verifying the signature.
-fn jwt_payload(token: &str) -> serde_json::Value {
-    let segment = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
 /// The `alg` of a JWT's header.
 fn jwt_alg(token: &str) -> issuerd_core::Algorithm {
-    let segment = token.split('.').next().expect("jwt header segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).unwrap();
-    let header: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    header["alg"].as_str().unwrap().parse().unwrap()
-}
-
-/// Authorize → expect the login-page redirect → form-login (the browser
-/// path, so the answer is the packaged authorization response) → return it.
-async fn run_flow(
-    harness: &TestHarness,
-    realm: &str,
-    query: &str,
-    username: &str,
-) -> axum::response::Response {
-    let resp = harness.get(&format!("{}?{query}", auth_path(realm))).await;
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let location = resp.headers()["location"].to_str().unwrap().to_string();
-    assert!(location.contains("/login.html"), "expected the login page, got: {location}");
-    let execution_id =
-        TestHarness::extract_query_param(&location, "execution_id").expect("missing execution_id");
-    harness
-        .post_form_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            &[
-                ("execution_id", &execution_id),
-                ("username", username),
-                ("password", PASSWORD),
-            ],
-            &TestHarness::flow_cookie(&execution_id),
-        )
-        .await
-}
-
-/// A fresh realm + confidential client + user on a fresh harness.
-async fn fresh_fixture() -> (TestHarness, issuerd_core::Client) {
-    let harness = TestHarness::new().await;
-    harness.create_realm("test").await;
-    let client = harness.create_client("test", false).await;
-    harness.create_user("test", "alice", PASSWORD).await;
-    (harness, client)
+    jwt_header(token)["alg"].as_str().unwrap().parse().unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -698,17 +597,6 @@ async fn par_shares_response_type_acceptance_and_nonce_rules() {
             .contains("nonce"),
         "{location}"
     );
-}
-
-/// Sign a JAR Request Object with the client secret (HS256), the pattern the
-/// JAR validator accepts for secret-based clients.
-fn sign_request_object(claims: &serde_json::Value, secret: &str) -> String {
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
-    )
-    .unwrap()
 }
 
 fn jar_claims(client_id: &str, response_type: &str) -> serde_json::Value {

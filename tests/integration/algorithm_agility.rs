@@ -13,21 +13,9 @@
 //! algorithms).
 
 use axum::http::StatusCode;
-use base64::Engine as _;
 use tower::ServiceExt as _;
 
-use crate::harness::TestHarness;
-
-fn jwt_header(token: &str) -> serde_json::Value {
-    let header = token.split('.').next().expect("jwt header segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(header).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-async fn body_json(resp: axum::response::Response) -> serde_json::Value {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
+use crate::harness::{body_json, jwt_header, TestHarness};
 
 /// Resource-owner password grant; asserts 200 and returns the token response.
 async fn password_grant_ok(

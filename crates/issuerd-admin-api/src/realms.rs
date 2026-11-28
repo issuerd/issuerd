@@ -402,113 +402,18 @@ mod tests {
         routing::{get, post},
         Router,
     };
-    use issuerd_core::{
-        AccessTokenClaims, Algorithm, Client, IdTokenClaims, IssuerdError, JwsType, JwtType, KeyId,
-        RealmAccess, ValidatedAccessToken,
-    };
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    struct MockTokenService {
-        roles: Vec<issuerd_core::RoleName>,
-    }
-
-    impl issuerd_core::TokenService for MockTokenService {
-        fn validate_access_token(
-            &self,
-            _token: &str,
-        ) -> Result<ValidatedAccessToken, IssuerdError> {
-            Ok(ValidatedAccessToken {
-                claims: AccessTokenClaims {
-                    jti: issuerd_core::JwtId::new("jti").unwrap(),
-                    iss: issuerd_core::Issuer::new("http://localhost:8080/realms/master").unwrap(),
-                    sub: issuerd_core::UserId::new("admin").unwrap(),
-                    aud: issuerd_core::Audience::new("admin-cli").unwrap(),
-                    exp: 9999999999,
-                    iat: 0,
-                    nbf: 0,
-                    scope: issuerd_core::Scope::parse("openid"),
-                    typ: JwtType::Bearer,
-                    azp: Some("admin-cli".to_string()),
-                    session_state: None,
-                    realm_access: Some(RealmAccess {
-                        roles: self.roles.clone(),
-                    }),
-                    resource_access: None,
-                    sid: None,
-                    claims: None,
-                    cnf: None,
-                    authorization_details: None,
-                    resource: None,
-                },
-                header: issuerd_core::JwsHeader {
-                    alg: Algorithm::Rs256,
-                    typ: Some(JwsType::Jwt),
-                    kid: KeyId::new("key-1").unwrap(),
-                },
-            })
-        }
-
-        fn validate_id_token(
-            &self,
-            _token: &str,
-            _client: &Client,
-            _nonce: Option<&str>,
-        ) -> Result<IdTokenClaims, IssuerdError> {
-            unimplemented!()
-        }
-
-        fn validate_refresh_token(
-            &self,
-            _token: &str,
-        ) -> Result<issuerd_core::ValidatedRefreshToken, IssuerdError> {
-            unimplemented!()
-        }
-
-        fn validate_id_token_hint(
-            &self,
-            _token: &str,
-        ) -> Result<issuerd_core::IdTokenClaims, IssuerdError> {
-            unimplemented!()
-        }
-    }
-
-    fn mock_crypto() -> Arc<dyn issuerd_core::CryptoProvider> {
-        let mut mock = issuerd_core::MockCryptoProvider::new();
-        mock.expect_get_public_keys()
-            .returning(|| Ok(issuerd_core::JwkSet { keys: vec![] }));
-        Arc::new(mock)
-    }
-
     fn test_state(roles: Vec<issuerd_core::RoleName>) -> Arc<AdminApiState> {
-        test_state_with_email_sender(roles, Arc::new(issuerd_core::MockEmailSender::new()))
+        crate::test_utils::tests::test_state(roles)
     }
 
     fn test_state_with_email_sender(
         roles: Vec<issuerd_core::RoleName>,
         email_sender: Arc<dyn issuerd_core::EmailSender>,
     ) -> Arc<AdminApiState> {
-        Arc::new(AdminApiState {
-            storage: crate::test_utils::tests::storage_with_master_realm(),
-            token_service: Arc::new(MockTokenService { roles }),
-            crypto: mock_crypto(),
-            federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
-            plugin_registry: Arc::new(crate::test_utils::tests::stub_plugin_registry()),
-            cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
-            email_sender,
-            broker_client: Arc::new(issuerd_core::MockBrokerClient::new()),
-            logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
-            available_themes: vec!["issuerd".to_string()],
-            token_issuer: Arc::new(crate::test_utils::tests::StubTokenIssuer::new()),
-            signing_key_reload: Arc::new(|| {}),
-            mcp_enabled: false,
-            base_url: "http://localhost:8080".to_string(),
-            email_bundle: None,
-            available_locales: issuerd_core::i18n::SHIPPED_LOCALES
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-        })
+        crate::test_utils::tests::test_state_with_email_sender(roles, email_sender)
     }
 
     fn admin_routes(state: Arc<AdminApiState>) -> Router {

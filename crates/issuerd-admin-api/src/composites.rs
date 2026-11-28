@@ -40,6 +40,35 @@ use crate::{
 // Shared helpers
 // ---------------------------------------------------------------------------
 
+pub(crate) async fn available_client_roles(
+    state: &Arc<AdminApiState>,
+    realm_id: &issuerd_core::RealmId,
+    client_id: &issuerd_core::ClientId,
+    effective: Vec<Role>,
+) -> Result<Vec<RoleRepresentation>, AdminApiError> {
+    let effective_ids: std::collections::HashSet<_> = effective
+        .iter()
+        .filter(|r| r.client_id.as_ref() == Some(client_id))
+        .map(|r| r.id.clone())
+        .collect();
+    let all = state
+        .storage
+        .list_client_roles(
+            realm_id,
+            client_id,
+            &issuerd_core::Pagination {
+                first: 0,
+                max: i32::MAX,
+            },
+        )
+        .await?;
+    Ok(all
+        .into_iter()
+        .filter(|r| !effective_ids.contains(&r.id))
+        .map(Into::into)
+        .collect())
+}
+
 /// Load the path realm and the realm role `role_name` (404 on either). Uses
 /// the same lookup as the parent `/roles/{role_name}` resource.
 async fn load_realm_role(

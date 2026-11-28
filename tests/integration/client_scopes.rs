@@ -16,7 +16,6 @@
 use std::collections::HashMap;
 
 use axum::http::StatusCode;
-use base64::Engine;
 
 use issuerd_core::{
     ClientId, ClientProtocol, ClientScope, ClientScopeId, EventQuery, EventType, GroupId,
@@ -24,53 +23,10 @@ use issuerd_core::{
     RoleName, Scope, ScopeMappings,
 };
 
-use crate::harness::TestHarness;
-
-/// Decode the payload segment of a JWT without verifying the signature.
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-/// Resource owner password grant; asserts HTTP 200 and returns the token
-/// response body.
-async fn password_grant(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    username: &str,
-    password: &str,
-    scope: &str,
-) -> serde_json::Value {
-    let client_id = client.client_id.to_string();
-    let resp = harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "password"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-                ("username", username),
-                ("password", password),
-                ("scope", scope),
-            ],
-        )
-        .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// GET the userinfo endpoint with a bearer token; asserts HTTP 200.
-async fn userinfo(harness: &TestHarness, realm: &str, access_token: &str) -> serde_json::Value {
-    let resp = harness
-        .get_auth(&format!("/realms/{realm}/protocol/openid-connect/userinfo"), access_token)
-        .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
+use crate::harness::{
+    body_json as json_body, delete_json_auth, jwt_claims, password_grant_ok as password_grant,
+    put_json_auth, userinfo, TestHarness,
+};
 
 fn realm_role(realm_id: &RealmId, name: &str) -> issuerd_core::Role {
     issuerd_core::Role {
@@ -794,49 +750,6 @@ async fn builtin_scopes_preserve_legacy_claim_shapes() {
 // ---------------------------------------------------------------------------
 // Admin API surface (client-scope endpoints through the real HTTP stack)
 // ---------------------------------------------------------------------------
-
-/// PUT a JSON body with a bearer token (the harness only ships POST/DELETE).
-async fn put_json_auth(
-    harness: &TestHarness,
-    path: &str,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
-    let req = axum::http::Request::builder()
-        .method("PUT")
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .body(axum::body::Body::from(body.to_string()))
-        .unwrap();
-    tower::ServiceExt::oneshot(harness.app.clone(), harness.add_connect_info(req))
-        .await
-        .unwrap()
-}
-
-/// DELETE with a JSON body (role-mapping removals take `RoleRepresentation[]`).
-async fn delete_json_auth(
-    harness: &TestHarness,
-    path: &str,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
-    let req = axum::http::Request::builder()
-        .method("DELETE")
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .body(axum::body::Body::from(body.to_string()))
-        .unwrap();
-    tower::ServiceExt::oneshot(harness.app.clone(), harness.add_connect_info(req))
-        .await
-        .unwrap()
-}
-
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
 
 #[tokio::test]
 async fn admin_client_scope_and_assignment_end_to_end() {

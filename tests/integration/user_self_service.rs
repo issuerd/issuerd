@@ -13,10 +13,13 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use base64::Engine;
 use tower::ServiceExt;
 
-use crate::harness::{wait_until, TestHarness};
+use crate::harness::{
+    body_json as json_body, body_string, delete_auth, exchange_code, jwt_claims, password_grant,
+    put_json_auth, start_auth_flow, wait_until, RecordingEmailSender as RecordingSender,
+    TestHarness,
+};
 
 /// Create a realm with the remember-me toggle in the requested state.
 async fn create_realm_with_remember_me(
@@ -28,17 +31,6 @@ async fn create_realm_with_remember_me(
     realm.remember_me_enabled = enabled;
     harness.storage.update_realm(&realm).await.unwrap();
     realm
-}
-
-/// Start an authorization code flow and return the browser flow id.
-async fn start_auth_flow(harness: &TestHarness, realm: &str, client_id: &str) -> String {
-    let auth_path = format!(
-        "/realms/{realm}/protocol/openid-connect/auth?response_type=code&client_id={client_id}&redirect_uri=http://localhost:8080/cb&scope=openid&state=xyz"
-    );
-    let resp = harness.get(&auth_path).await;
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    TestHarness::extract_query_param(location, "execution_id").expect("missing execution_id")
 }
 
 /// POST the browser login form; `remember_me` is the raw form value of the
@@ -66,31 +58,6 @@ async fn submit_login_form(
             &TestHarness::flow_cookie(execution_id),
         )
         .await
-}
-
-/// Exchange an authorization code for tokens; asserts success.
-async fn exchange_code(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    code: &str,
-) -> serde_json::Value {
-    let client_id = client.client_id.to_string();
-    let resp = harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", "http://localhost:8080/cb"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-            ],
-        )
-        .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 /// GET the authorize endpoint with a raw Cookie header.
@@ -128,13 +95,6 @@ fn cookie_value(cookies: &[String], name: &str) -> Option<String> {
         c.strip_prefix(&format!("{name}="))
             .map(|rest| rest.split(';').next().unwrap().to_string())
     })
-}
-
-/// Decode the payload segment of a JWT without verifying the signature.
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 /// Load the stored session referenced by an `issuerd_session` cookie JWT.
@@ -596,11 +556,6 @@ fn registration_fields<'a>(
     ]
 }
 
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
 #[tokio::test]
 async fn registration_disabled_returns_404() {
     let harness = TestHarness::new().await;
@@ -766,30 +721,7 @@ async fn registration_duplicate_email_follows_realm_toggle() {
 async fn registration_verify_email_roundtrip() {
     use issuerd_server::{config::ServerConfig, state::ServerState};
 
-    #[derive(Default)]
-    struct RecordingSender {
-        sent: std::sync::Mutex<Vec<(String, String, String, Option<String>)>>,
-    }
-
-    #[async_trait::async_trait]
-    impl issuerd_core::EmailSender for RecordingSender {
-        async fn send(
-            &self,
-            _realm: &issuerd_core::Realm,
-            to: &str,
-            subject: &str,
-            text_body: &str,
-            html_body: Option<String>,
-        ) -> Result<(), issuerd_core::IssuerdError> {
-            self.sent.lock().unwrap().push((
-                to.to_string(),
-                subject.to_string(),
-                text_body.to_string(),
-                html_body,
-            ));
-            Ok(())
-        }
-    }
+    use crate::harness::RecordingEmailSender as RecordingSender;
 
     let config = ServerConfig::default();
     let mut state = ServerState::from_config(&config).await.unwrap();
@@ -1257,32 +1189,6 @@ async fn passwordless_registration_inside_login_flow_threads_execution_through_v
 // Forgot / reset password (plan §2)
 // ---------------------------------------------------------------------------
 
-/// Email sender that records every message instead of delivering it.
-#[derive(Default)]
-struct RecordingSender {
-    sent: std::sync::Mutex<Vec<(String, String, String, Option<String>)>>,
-}
-
-#[async_trait::async_trait]
-impl issuerd_core::EmailSender for RecordingSender {
-    async fn send(
-        &self,
-        _realm: &issuerd_core::Realm,
-        to: &str,
-        subject: &str,
-        text_body: &str,
-        html_body: Option<String>,
-    ) -> Result<(), issuerd_core::IssuerdError> {
-        self.sent.lock().unwrap().push((
-            to.to_string(),
-            subject.to_string(),
-            text_body.to_string(),
-            html_body,
-        ));
-        Ok(())
-    }
-}
-
 /// Harness with the recording sender wired in; returns the recorder too.
 async fn harness_with_recorder() -> (TestHarness, std::sync::Arc<RecordingSender>) {
     use issuerd_server::{config::ServerConfig, state::ServerState};
@@ -1304,30 +1210,6 @@ async fn create_realm_with_reset(
     realm.reset_password_allowed = allowed;
     harness.storage.update_realm(&realm).await.unwrap();
     realm
-}
-
-/// Resource-owner password grant attempt (raw response; status varies).
-async fn password_grant(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    username: &str,
-    password: &str,
-) -> axum::response::Response {
-    let client_id = client.client_id.to_string();
-    harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "password"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-                ("username", username),
-                ("password", password),
-                ("scope", "openid"),
-            ],
-        )
-        .await
 }
 
 /// Request a reset link and return the action token from the captured email.
@@ -1631,40 +1513,6 @@ async fn reset_credentials_password_policy_enforced_without_consuming_token() {
 // ---------------------------------------------------------------------------
 // Account console self-service API (plan §4)
 // ---------------------------------------------------------------------------
-
-/// PUT a JSON body with a bearer token (the harness has no PUT helper).
-async fn put_json_auth(
-    harness: &TestHarness,
-    path: &str,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
-    let req = Request::builder()
-        .method("PUT")
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
-
-/// DELETE with a bearer token (the harness has no DELETE helper).
-async fn delete_auth(harness: &TestHarness, path: &str, token: &str) -> axum::response::Response {
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(path)
-        .header("Authorization", format!("Bearer {token}"))
-        .body(Body::empty())
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
-
-/// Consume the response body as parsed JSON.
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
 
 /// Authenticate through the first-party account client and return the access token.
 async fn account_token(harness: &TestHarness, realm: &str, user: &str) -> String {

@@ -19,7 +19,10 @@ pub mod sqlite;
 mod sqlite_types;
 mod sqlite_webhooks;
 pub mod step_up;
+mod step_up_redaction;
 pub mod step_up_sqlite;
+#[cfg(test)]
+mod test_fixtures;
 pub mod webhooks;
 
 pub use json::JsonFileStorage;

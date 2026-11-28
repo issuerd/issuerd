@@ -44,6 +44,419 @@ pub async fn wait_until(mut done: impl FnMut() -> bool) {
     .expect("condition not met within 5 s");
 }
 
+/// Exchange an authorization code for tokens and assert success.
+pub async fn exchange_code(
+    harness: &TestHarness,
+    realm: &str,
+    client: &issuerd_core::Client,
+    code: &str,
+) -> serde_json::Value {
+    let client_id = client.client_id.to_string();
+    let resp = harness
+        .post_form(
+            &format!("/realms/{realm}/protocol/openid-connect/token"),
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", "http://localhost:8080/cb"),
+                ("client_id", &client_id),
+                ("client_secret", client.secret.as_deref().unwrap_or("")),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// POST arbitrary fields to the browser login endpoint with its flow cookie.
+pub async fn submit_login_form(
+    harness: &TestHarness,
+    realm: &str,
+    execution_id: &str,
+    params: &[(&str, &str)],
+) -> Response {
+    let mut all = vec![("execution_id", execution_id)];
+    all.extend_from_slice(params);
+    harness
+        .post_form_with_cookie(
+            &format!("/api/v1/auth/login?realm={realm}"),
+            &all,
+            &TestHarness::flow_cookie(execution_id),
+        )
+        .await
+}
+
+/// POST username and password to the browser login endpoint.
+pub async fn submit_username_password(
+    harness: &TestHarness,
+    realm: &str,
+    execution_id: &str,
+    username: &str,
+    password: &str,
+) -> Response {
+    submit_login_form(
+        harness,
+        realm,
+        execution_id,
+        &[("username", username), ("password", password)],
+    )
+    .await
+}
+
+/// Consume a response body as parsed JSON.
+pub async fn body_json(resp: Response) -> serde_json::Value {
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// Consume a response body as a UTF-8 string.
+pub async fn body_string(resp: Response) -> String {
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+fn jwt_segment(token: &str, index: usize, description: &str) -> serde_json::Value {
+    use base64::Engine as _;
+
+    let segment = token.split('.').nth(index).expect(description);
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Decode an arbitrary JWT segment without verifying the signature.
+pub fn jwt_part(token: &str, index: usize) -> serde_json::Value {
+    jwt_segment(token, index, "JWT segment")
+}
+
+/// Decode a JWT payload without verifying the signature.
+pub fn jwt_claims(token: &str) -> serde_json::Value {
+    jwt_segment(token, 1, "jwt payload segment")
+}
+
+/// Decode a JWT header without verifying the signature.
+pub fn jwt_header(token: &str) -> serde_json::Value {
+    jwt_segment(token, 0, "jwt header segment")
+}
+
+/// Sign test claims with HS256 and a client secret.
+pub fn sign_hs256(claims: &serde_json::Value, secret: &str) -> String {
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Run a refresh grant and return its raw status and JSON body.
+pub async fn refresh(
+    harness: &TestHarness,
+    realm: &str,
+    client: &issuerd_core::Client,
+    refresh_token: &str,
+    extra: &[(&str, &str)],
+) -> (axum::http::StatusCode, serde_json::Value) {
+    let mut params = vec![
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+        ("client_id", client.client_id.as_ref()),
+        ("client_secret", client.secret.as_deref().unwrap_or("")),
+    ];
+    params.extend_from_slice(extra);
+    let resp = harness.post_form(&token_path(realm), &params).await;
+    let status = resp.status();
+    (status, body_json(resp).await)
+}
+
+/// GET a path with a raw Cookie header.
+pub async fn get_with_cookie(harness: &TestHarness, path: &str, cookie: &str) -> Response {
+    let request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .unwrap();
+    harness.app.clone().oneshot(harness.add_connect_info(request)).await.unwrap()
+}
+
+/// Return the `Location` header as an owned string.
+pub fn location_header(resp: &Response) -> String {
+    resp.headers().get("location").unwrap().to_str().unwrap().to_string()
+}
+
+/// Build an HTTP client that never follows redirects.
+pub fn no_redirect_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+/// Extract a required query parameter or panic with its name and URL.
+pub fn query_param(url: &str, key: &str) -> String {
+    TestHarness::extract_query_param(url, key).unwrap_or_else(|| panic!("missing {key} in {url}"))
+}
+
+pub fn auth_path(realm: &str) -> String {
+    format!("/realms/{realm}/protocol/openid-connect/auth")
+}
+
+pub fn token_path(realm: &str) -> String {
+    format!("/realms/{realm}/protocol/openid-connect/token")
+}
+
+pub fn par_path(realm: &str) -> String {
+    format!("/realms/{realm}/protocol/openid-connect/ext/par")
+}
+
+pub fn userinfo_path(realm: &str) -> String {
+    format!("/realms/{realm}/protocol/openid-connect/userinfo")
+}
+
+pub fn introspect_path(realm: &str) -> String {
+    format!("/realms/{realm}/protocol/openid-connect/token/introspect")
+}
+
+pub fn discovery_path(realm: &str) -> String {
+    format!("/realms/{realm}/.well-known/openid-configuration")
+}
+
+/// Build the standard authorization query with an optional encoded suffix.
+pub fn authz_query(client: &issuerd_core::Client, response_type: &str, extra: &str) -> String {
+    format!(
+        "response_type={}&client_id={}&redirect_uri=http://localhost:8080/cb&scope=openid&state=s-1{extra}",
+        response_type.replace(' ', "%20"),
+        client.client_id,
+    )
+}
+
+/// Parse authorization response parameters from query and fragment channels.
+pub fn params_of(location: &str) -> HashMap<String, String> {
+    let url = url::Url::parse(location).expect("location is a URL");
+    let encoded = [url.query(), url.fragment()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("&");
+    url::form_urlencoded::parse(encoded.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+/// Start the standard authorization-code flow and return its execution id.
+pub async fn start_auth_flow(harness: &TestHarness, realm: &str, client_id: &str) -> String {
+    let auth_path = format!(
+        "/realms/{realm}/protocol/openid-connect/auth?response_type=code&client_id={client_id}&redirect_uri=http://localhost:8080/cb&scope=openid&state=xyz"
+    );
+    let resp = harness.get(&auth_path).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::SEE_OTHER);
+    let location = resp.headers().get("location").unwrap().to_str().unwrap();
+    TestHarness::extract_query_param(location, "execution_id").expect("missing execution_id")
+}
+
+/// GET the authorization endpoint with a raw query string.
+pub async fn authorize(harness: &TestHarness, realm: &str, query: &str) -> Response {
+    harness.get(&format!("{}?{query}", auth_path(realm))).await
+}
+
+/// Complete a pending flow through the JSON login API and return its code.
+pub async fn browser_login(
+    harness: &TestHarness,
+    realm: &str,
+    location: &str,
+    username: &str,
+) -> String {
+    assert!(location.contains("/login.html"), "expected login redirect, got: {location}");
+    let execution_id =
+        TestHarness::extract_query_param(location, "execution_id").expect("missing execution_id");
+    let login_resp = harness
+        .post_json_with_cookie(
+            &format!("/api/v1/auth/login?realm={realm}"),
+            serde_json::json!({
+                "execution_id": execution_id,
+                "username": username,
+                "password": "Password123!",
+            }),
+            &TestHarness::flow_cookie(&execution_id),
+        )
+        .await;
+    assert_eq!(login_resp.status(), axum::http::StatusCode::OK);
+    let login_json = body_json(login_resp).await;
+    login_json["code"].as_str().expect("no code issued").to_string()
+}
+
+/// Extract an authorization code from the standard client redirect.
+pub fn code_from_redirect(resp: &Response) -> String {
+    let location = resp.headers().get("location").unwrap().to_str().unwrap();
+    assert!(location.starts_with("http://localhost:8080/cb?"), "unexpected: {location}");
+    TestHarness::extract_query_param(location, "code").expect("code in redirect")
+}
+
+/// Attempt the resource-owner password grant with the standard `openid` scope.
+pub async fn password_grant(
+    harness: &TestHarness,
+    realm: &str,
+    client: &issuerd_core::Client,
+    username: &str,
+    password: &str,
+) -> Response {
+    let client_id = client.client_id.to_string();
+    harness
+        .post_form(
+            &format!("/realms/{realm}/protocol/openid-connect/token"),
+            &[
+                ("grant_type", "password"),
+                ("client_id", &client_id),
+                ("client_secret", client.secret.as_deref().unwrap_or("")),
+                ("username", username),
+                ("password", password),
+                ("scope", "openid"),
+            ],
+        )
+        .await
+}
+
+/// Run the password grant with an explicit scope and assert success.
+pub async fn password_grant_ok(
+    harness: &TestHarness,
+    realm: &str,
+    client: &issuerd_core::Client,
+    username: &str,
+    password: &str,
+    scope: &str,
+) -> serde_json::Value {
+    let client_id = client.client_id.to_string();
+    let resp = harness
+        .post_form(
+            &format!("/realms/{realm}/protocol/openid-connect/token"),
+            &[
+                ("grant_type", "password"),
+                ("client_id", &client_id),
+                ("client_secret", client.secret.as_deref().unwrap_or("")),
+                ("username", username),
+                ("password", password),
+                ("scope", scope),
+            ],
+        )
+        .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    body_json(resp).await
+}
+
+/// Call UserInfo with a bearer token and assert a JSON success response.
+pub async fn userinfo(harness: &TestHarness, realm: &str, access_token: &str) -> serde_json::Value {
+    let resp = harness.get_auth(&userinfo_path(realm), access_token).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    body_json(resp).await
+}
+
+/// Authorize through the login page and submit the standard test password.
+pub async fn run_password_flow(
+    harness: &TestHarness,
+    realm: &str,
+    query: &str,
+    username: &str,
+) -> Response {
+    let auth_path = format!("/realms/{realm}/protocol/openid-connect/auth");
+    let resp = harness.get(&format!("{auth_path}?{query}")).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::SEE_OTHER);
+    let location = resp.headers()["location"].to_str().unwrap().to_string();
+    assert!(location.contains("/login.html"), "expected the login page, got: {location}");
+    let execution_id =
+        TestHarness::extract_query_param(&location, "execution_id").expect("missing execution_id");
+    submit_username_password(harness, realm, &execution_id, username, "Password123!").await
+}
+
+/// Build the standard `test` realm, confidential client, and Alice fixture.
+pub async fn fresh_fixture() -> (TestHarness, issuerd_core::Client) {
+    let harness = TestHarness::new().await;
+    harness.create_realm("test").await;
+    let client = harness.create_client("test", false).await;
+    harness.create_user("test", "alice", "Password123!").await;
+    (harness, client)
+}
+
+async fn json_auth_request(
+    method: &str,
+    harness: &TestHarness,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> Response {
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
+}
+
+/// PUT a JSON body with a bearer token.
+pub async fn put_json_auth(
+    harness: &TestHarness,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> Response {
+    json_auth_request("PUT", harness, path, token, body).await
+}
+
+/// DELETE a JSON body with a bearer token.
+pub async fn delete_json_auth(
+    harness: &TestHarness,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> Response {
+    json_auth_request("DELETE", harness, path, token, body).await
+}
+
+/// DELETE with a bearer token and an empty body.
+pub async fn delete_auth(harness: &TestHarness, path: &str, token: &str) -> Response {
+    let req = Request::builder()
+        .method("DELETE")
+        .uri(path)
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
+}
+
+/// Email sender that records complete messages for integration assertions.
+#[derive(Default)]
+pub struct RecordingEmailSender {
+    pub sent: std::sync::Mutex<Vec<(String, String, String, Option<String>)>>,
+}
+
+impl RecordingEmailSender {
+    pub fn mails(&self) -> Vec<(String, String, String, Option<String>)> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl issuerd_core::EmailSender for RecordingEmailSender {
+    async fn send(
+        &self,
+        _realm: &issuerd_core::Realm,
+        to: &str,
+        subject: &str,
+        text_body: &str,
+        html_body: Option<String>,
+    ) -> Result<(), issuerd_core::IssuerdError> {
+        self.sent.lock().unwrap().push((
+            to.to_string(),
+            subject.to_string(),
+            text_body.to_string(),
+            html_body,
+        ));
+        Ok(())
+    }
+}
+
 // Legacy TestHarness is kept for issuerd-only tests that require
 // direct storage access or the internal auth-code flow helpers.
 use std::collections::HashMap;

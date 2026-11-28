@@ -15,9 +15,10 @@
 //! pass-through, and rejection for grants without a RAR entitlement.
 
 use axum::http::StatusCode;
-use base64::Engine;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    authorize, body_json as json_body, browser_login, jwt_claims, refresh, token_path, TestHarness,
+};
 
 const REDIRECT_URI: &str = "http://localhost:8080/cb";
 
@@ -26,61 +27,9 @@ const DETAILS_FULL: &str = r#"[{"type":"account_information","actions":["list_ac
 /// The first element of `DETAILS_FULL` alone (a valid narrowing).
 const DETAILS_NARROWED: &str = r#"[{"type":"account_information","actions":["list_accounts","read_balances"],"locations":["https://example.com/accounts"]}]"#;
 
-fn auth_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/auth")
-}
-
-fn token_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token")
-}
-
 /// Percent-encode a query parameter value.
 fn enc(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
-}
-
-/// Decode the payload segment of a JWT without verifying the signature.
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-/// Extract a JSON body from a response.
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// GET the authorization endpoint with raw query params.
-async fn authorize(harness: &TestHarness, realm: &str, query: &str) -> axum::response::Response {
-    harness.get(&format!("{}?{query}", auth_path(realm))).await
-}
-
-/// Drive the browser login for a pending flow; returns the authorization code.
-async fn browser_login(
-    harness: &TestHarness,
-    realm: &str,
-    location: &str,
-    username: &str,
-) -> String {
-    assert!(location.contains("/login.html"), "expected login redirect, got: {location}");
-    let execution_id =
-        TestHarness::extract_query_param(location, "execution_id").expect("missing execution_id");
-    let login_resp = harness
-        .post_json_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            serde_json::json!({
-                "execution_id": execution_id,
-                "username": username,
-                "password": "Password123!",
-            }),
-            &TestHarness::flow_cookie(&execution_id),
-        )
-        .await;
-    assert_eq!(login_resp.status(), StatusCode::OK);
-    let login_json = json_body(login_resp).await;
-    login_json["code"].as_str().expect("no code issued").to_string()
 }
 
 /// Standard code-flow authorize query; `extra_query` is appended verbatim
@@ -120,26 +69,6 @@ async fn redeem_code(
         ("grant_type", "authorization_code"),
         ("code", code),
         ("redirect_uri", REDIRECT_URI),
-        ("client_id", client.client_id.as_ref()),
-        ("client_secret", client.secret.as_deref().unwrap_or("")),
-    ];
-    params.extend_from_slice(extra);
-    let resp = harness.post_form(&token_path(realm), &params).await;
-    let status = resp.status();
-    (status, json_body(resp).await)
-}
-
-/// Refresh grant; returns (status, body) without asserting.
-async fn refresh(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    refresh_token: &str,
-    extra: &[(&str, &str)],
-) -> (StatusCode, serde_json::Value) {
-    let mut params = vec![
-        ("grant_type", "refresh_token"),
-        ("refresh_token", refresh_token),
         ("client_id", client.client_id.as_ref()),
         ("client_secret", client.secret.as_deref().unwrap_or("")),
     ];

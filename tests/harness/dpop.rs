@@ -34,7 +34,16 @@ impl DpopKey {
     pub fn jkt(&self) -> String {
         issuerd_token::jwk_thumbprint(&self.jwk).unwrap()
     }
+}
 
+pub fn token_proof(key: &DpopKey, harness: &crate::harness::TestHarness, realm: &str) -> String {
+    key.proof(&ProofOpts::new(
+        "POST",
+        format!("{}/realms/{realm}/protocol/openid-connect/token", harness.base_url),
+    ))
+}
+
+impl DpopKey {
     pub fn proof(&self, opts: &ProofOpts) -> String {
         let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let header = serde_json::json!({"alg": "ES256", "typ": opts.typ, "jwk": self.jwk});
