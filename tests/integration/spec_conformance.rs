@@ -3,7 +3,7 @@
 //
 // OIDC spec conformance tests: implicit/hybrid flows, device and CIBA grants.
 
-use crate::harness::TestHarness;
+use crate::harness::{body_json, put_json_auth, TestHarness};
 
 #[tokio::test]
 async fn implicit_flow_id_token_only() {
@@ -326,32 +326,6 @@ async fn ciba_enforces_scope_assignments() {
 // ---------------------------------------------------------------------------
 // CIBA audit events
 // ---------------------------------------------------------------------------
-
-async fn body_json(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// PUT a JSON body with a bearer token (the harness has no PUT helper).
-async fn put_json_auth(
-    harness: &TestHarness,
-    path: &str,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
-    use axum::body::Body;
-    use axum::http::Request;
-    use tower::ServiceExt;
-
-    let req = Request::builder()
-        .method("PUT")
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
 
 /// Enable login-event recording explicitly (the realm default is already ON)
 /// and return the admin token used to query the events API.

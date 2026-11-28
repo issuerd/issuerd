@@ -13,27 +13,13 @@
 
 use axum::http::StatusCode;
 
-use crate::harness::TestHarness;
+use crate::harness::{authorize, body_json as json_body, par_path, TestHarness};
 
 const PAR_REQUEST_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
-
-fn par_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/ext/par")
-}
-
-fn auth_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/auth")
-}
 
 /// Percent-encode a `request_uri` URN for use as a query value.
 fn encode_request_uri(request_uri: &str) -> String {
     request_uri.replace(':', "%3A")
-}
-
-/// Extract a JSON body from a response.
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 /// Push an authorization request for a confidential client; returns the
@@ -68,11 +54,6 @@ async fn push_par_ok(harness: &TestHarness, realm: &str, client: &issuerd_core::
         "unexpected request_uri scheme: {request_uri}"
     );
     request_uri.to_string()
-}
-
-/// GET the authorization endpoint with raw extra query params.
-async fn authorize(harness: &TestHarness, realm: &str, query: &str) -> axum::response::Response {
-    harness.get(&format!("{}?{query}", auth_path(realm))).await
 }
 
 #[tokio::test]

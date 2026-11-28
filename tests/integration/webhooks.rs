@@ -9,7 +9,7 @@ use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
 use issuerd_core::{Pagination, RealmId, WebhookDeliveryStatus, WebhookSecret};
 use issuerd_server::webhooks::WebhookWorker;
 
-use crate::harness::TestHarness;
+use crate::harness::{body_json as response_json, TestHarness};
 
 #[derive(Clone)]
 struct RecordedRequest {
@@ -373,9 +373,4 @@ async fn admin_resource_filter_shorthand_drives_subscription_delivery() {
             && payload["operationType"] == "CREATE"
             && payload["resourceType"] == "GROUP"
     }));
-}
-
-async fn response_json(response: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }

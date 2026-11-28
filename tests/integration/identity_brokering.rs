@@ -15,13 +15,13 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use issuerd_server::{config::ServerConfig, routes::app_router, state::ServerState};
-use tower::ServiceExt;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    get_with_cookie, location_header as location, no_redirect_http, query_param, TestHarness,
+};
 
 const INTERNAL: &str = "internal";
 const EXT_REALM: &str = "ext";
@@ -166,31 +166,6 @@ async fn broker_rig(idp_extra: &[(&str, &str)]) -> BrokerRig {
 // ---------------------------------------------------------------------------
 // HTTP helpers
 // ---------------------------------------------------------------------------
-
-fn no_redirect_http() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap()
-}
-
-async fn get_with_cookie(harness: &TestHarness, path: &str, cookie: &str) -> Response {
-    let req = Request::builder()
-        .method("GET")
-        .uri(path)
-        .header("cookie", cookie)
-        .body(Body::empty())
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
-
-fn location(resp: &Response) -> String {
-    resp.headers().get("location").unwrap().to_str().unwrap().to_string()
-}
-
-fn query_param(url: &str, key: &str) -> String {
-    TestHarness::extract_query_param(url, key).unwrap_or_else(|| panic!("missing {key} in {url}"))
-}
 
 /// Extract the per-realm SSO cookie from a login response.
 fn session_cookie(resp: &Response) -> String {

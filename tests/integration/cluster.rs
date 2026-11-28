@@ -26,6 +26,8 @@ use issuerd_core::{DistributedCache, Storage};
 use issuerd_server::{config::ServerConfig, routes::app_router, state::ServerState};
 use tower::ServiceExt;
 
+use crate::harness::body_json;
+
 // ---------------------------------------------------------------------------
 // Node boot + request driving (mirrors tests/harness)
 // ---------------------------------------------------------------------------
@@ -163,11 +165,6 @@ fn extract_query_param(url_str: &str, key: &str) -> Option<String> {
         url::Url::parse(url_str).ok()?
     };
     url_parsed.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.to_string())
-}
-
-async fn body_json(resp: Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 // ---------------------------------------------------------------------------

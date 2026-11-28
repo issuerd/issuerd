@@ -19,7 +19,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use tower::ServiceExt;
 
-use crate::harness::{wait_until, TestHarness};
+use crate::harness::{body_json as json_body, body_string as html_body, wait_until, TestHarness};
 
 /// Create a realm with internationalization enabled (`en` + `de`).
 async fn create_i18n_realm(harness: &TestHarness, name: &str) -> issuerd_core::Realm {
@@ -43,17 +43,6 @@ async fn get_with_language(
     }
     let req = builder.body(Body::empty()).unwrap();
     harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
-
-async fn json_body(resp: Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// HTML body of a server-rendered page response.
-async fn html_body(resp: Response) -> String {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(body.to_vec()).unwrap()
 }
 
 /// Records every mail it is asked to send as `(to, subject)`.

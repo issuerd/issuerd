@@ -34,7 +34,28 @@ impl DpopKey {
     pub fn jkt(&self) -> String {
         issuerd_token::jwk_thumbprint(&self.jwk).unwrap()
     }
+}
 
+pub fn token_proof(key: &DpopKey, harness: &crate::harness::TestHarness, realm: &str) -> String {
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let header = serde_json::json!({"alg": "ES256", "typ": "dpop+jwt", "jwk": key.jwk});
+    let claims = serde_json::json!({
+        "jti": issuerd_core::utils::generate_id(),
+        "htm": "POST",
+        "htu": format!("{}/realms/{realm}/protocol/openid-connect/token", harness.base_url),
+        "iat": chrono::Utc::now().timestamp(),
+    });
+    let input = format!(
+        "{}.{}",
+        b64(&serde_json::to_vec(&header).unwrap()),
+        b64(&serde_json::to_vec(&claims).unwrap())
+    );
+    let rng = ring::rand::SystemRandom::new();
+    let signature = key.pair.sign(&rng, input.as_bytes()).unwrap();
+    format!("{input}.{}", b64(signature.as_ref()))
+}
+
+impl DpopKey {
     pub fn proof(&self, opts: &ProofOpts) -> String {
         let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let header = serde_json::json!({"alg": "ES256", "typ": opts.typ, "jwk": self.jwk});

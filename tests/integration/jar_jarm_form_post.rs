@@ -15,30 +15,15 @@
 
 use axum::http::StatusCode;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    auth_path, authorize, body_json as json_body, body_string as text_body, par_path,
+    sign_hs256 as sign_request_object, token_path, TestHarness,
+};
 
 const REDIRECT_URI: &str = "http://localhost:8080/cb";
 
-fn auth_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/auth")
-}
-
-fn token_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token")
-}
-
-fn par_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/ext/par")
-}
-
 fn issuer(realm: &str) -> String {
     format!("http://localhost:8080/realms/{realm}")
-}
-
-/// Extract a JSON body from a response.
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 async fn assert_login_error_client_id(
@@ -65,22 +50,6 @@ async fn assert_login_error_client_id(
     assert_eq!(events[0].client_id.as_ref(), Some(&client.id));
 }
 
-/// Extract a text (HTML) body from a response.
-async fn text_body(resp: axum::response::Response) -> String {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(body.to_vec()).unwrap()
-}
-
-/// Sign a Request Object with the client secret (HS256, RFC 9101 §10.2).
-fn sign_request_object(claims: &serde_json::Value, secret: &str) -> String {
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
-    )
-    .unwrap()
-}
-
 /// Standard Request Object claims for a code-flow authorization request.
 fn jar_claims(client_id: &str, realm: &str) -> serde_json::Value {
     serde_json::json!({
@@ -94,11 +63,6 @@ fn jar_claims(client_id: &str, realm: &str) -> serde_json::Value {
         "state": "jar-state",
         "nonce": "jar-nonce",
     })
-}
-
-/// GET the authorization endpoint with raw query params.
-async fn authorize(harness: &TestHarness, realm: &str, query: &str) -> axum::response::Response {
-    harness.get(&format!("{}?{query}", auth_path(realm))).await
 }
 
 /// Drive a full browser login for the pending flow and return the final

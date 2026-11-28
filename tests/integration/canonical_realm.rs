@@ -5,15 +5,15 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
-use base64::Engine;
 use issuerd_server::routes::app_router;
 use issuerd_server::state::ServerState;
-use tower::ServiceExt;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    body_json, get_with_cookie, jwt_claims, jwt_part, location_header as location,
+    no_redirect_http, query_param, TestHarness,
+};
 
 const REALM_NAME: &str = "tenant{one}";
 const REALM_SEGMENT: &str = "tenant%7Bone%7D";
@@ -171,21 +171,6 @@ async fn grant_realm_role(
         .unwrap();
 }
 
-async fn body_json(response: Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-fn jwt_part(token: &str, index: usize) -> serde_json::Value {
-    let part = token.split('.').nth(index).expect("JWT segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(part).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-fn jwt_claims(token: &str) -> serde_json::Value {
-    jwt_part(token, 1)
-}
-
 async fn reissue_with_issuer(state: &Arc<ServerState>, token: &str, issuer: &str) -> String {
     let header = jwt_part(token, 0);
     let mut claims = jwt_claims(token);
@@ -201,20 +186,6 @@ fn raw_issuer(fixture: &SpecialRealmFixture) -> String {
 
 fn token_path() -> String {
     format!("/realms/{REALM_SEGMENT}/protocol/openid-connect/token")
-}
-
-fn location(response: &Response) -> String {
-    response.headers().get("location").unwrap().to_str().unwrap().to_string()
-}
-
-async fn get_with_cookie(harness: &TestHarness, path: &str, cookie: &str) -> Response {
-    let request = Request::builder()
-        .method("GET")
-        .uri(path)
-        .header("cookie", cookie)
-        .body(Body::empty())
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(request)).await.unwrap()
 }
 
 struct BrowserTokens {
@@ -514,15 +485,8 @@ async fn start_loopback_idp() -> LoopbackIdp {
     LoopbackIdp { base_url, harness }
 }
 
-fn query_param(url: &str, key: &str) -> String {
-    TestHarness::extract_query_param(url, key).unwrap_or_else(|| panic!("missing {key} in {url}"))
-}
-
 async fn external_login(ext: &LoopbackIdp, auth_url: &str) -> String {
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let http = no_redirect_http();
     let response = http.get(auth_url).send().await.unwrap();
     if response.status() != StatusCode::SEE_OTHER {
         let status = response.status();

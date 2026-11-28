@@ -12,102 +12,16 @@
 
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use base64::Engine;
-use tower::ServiceExt;
+use axum::http::StatusCode;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    body_json, body_string, delete_json_auth, jwt_claims, jwt_header, location_header,
+    password_grant, put_json_auth, RecordingEmailSender as RecordingSender, TestHarness,
+};
 
 // ---------------------------------------------------------------------------
 // Generic helpers
 // ---------------------------------------------------------------------------
-
-async fn body_json(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(body.to_vec()).unwrap()
-}
-
-fn location_header(resp: &axum::response::Response) -> String {
-    resp.headers().get("location").unwrap().to_str().unwrap().to_string()
-}
-
-/// PUT a JSON body with a bearer token (the harness has no PUT helper).
-async fn put_json_auth(
-    harness: &TestHarness,
-    path: &str,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
-    let req = Request::builder()
-        .method("PUT")
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
-
-/// DELETE with a JSON body (role-composite removal) and a bearer token.
-async fn delete_json_auth(
-    harness: &TestHarness,
-    path: &str,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
-
-/// Decode a JWT payload without verifying the signature (test inspection).
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-/// Decode a JWT header (for `kid` assertions).
-fn jwt_header(token: &str) -> serde_json::Value {
-    let header = token.split('.').next().expect("jwt header segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(header).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-/// Resource-owner password grant (raw response; status varies).
-async fn password_grant(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    username: &str,
-    password: &str,
-) -> axum::response::Response {
-    let client_id = client.client_id.to_string();
-    harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "password"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-                ("username", username),
-                ("password", password),
-                ("scope", "openid"),
-            ],
-        )
-        .await
-}
 
 /// Start an authorization code flow and return the browser flow id.
 async fn start_auth_flow(harness: &TestHarness, realm: &str, client_id: &str) -> String {
@@ -214,31 +128,6 @@ async fn get_role(
 // ---------------------------------------------------------------------------
 // Recording email sender (same pattern as user_self_service.rs)
 // ---------------------------------------------------------------------------
-
-#[derive(Default)]
-struct RecordingSender {
-    sent: std::sync::Mutex<Vec<(String, String, String, Option<String>)>>,
-}
-
-#[async_trait::async_trait]
-impl issuerd_core::EmailSender for RecordingSender {
-    async fn send(
-        &self,
-        _realm: &issuerd_core::Realm,
-        to: &str,
-        subject: &str,
-        text_body: &str,
-        html_body: Option<String>,
-    ) -> Result<(), issuerd_core::IssuerdError> {
-        self.sent.lock().unwrap().push((
-            to.to_string(),
-            subject.to_string(),
-            text_body.to_string(),
-            html_body,
-        ));
-        Ok(())
-    }
-}
 
 /// Harness with the recording sender wired in; returns the recorder too.
 async fn harness_with_recorder() -> (TestHarness, Arc<RecordingSender>) {

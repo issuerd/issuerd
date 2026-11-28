@@ -20,29 +20,14 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use issuerd_core::{ClientAuthenticatorType, CryptoProvider};
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    body_json as json_body, introspect_path, par_path, sign_hs256, token_path, TestHarness,
+};
 
 const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
-fn token_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token")
-}
-
-fn par_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/ext/par")
-}
-
-fn introspect_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token/introspect")
-}
-
 fn revoke_path(realm: &str) -> String {
     format!("/realms/{realm}/protocol/openid-connect/revoke")
-}
-
-async fn json_body(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
 }
 
 fn now() -> i64 {
@@ -64,15 +49,6 @@ fn assertion_claims(harness: &TestHarness, realm: &str, client_id: &str) -> serd
         "iat": now(),
         "jti": issuerd_core::utils::generate_id(),
     })
-}
-
-fn sign_hs256(claims: &serde_json::Value, secret: &str) -> String {
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).unwrap(),
-    )
-    .unwrap()
 }
 
 /// An RSA signing key + its public JWKS, for `private_key_jwt` tests.

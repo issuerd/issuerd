@@ -19,11 +19,13 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use base64::Engine;
-use ring::signature::KeyPair as _;
 use tower::ServiceExt;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    body_json,
+    dpop::{token_proof, DpopKey},
+    jwt_claims, put_json_auth, token_path, TestHarness,
+};
 
 const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 const EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -31,39 +33,6 @@ const EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-async fn body_json(resp: axum::response::Response) -> serde_json::Value {
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// Decode a JWT payload without verifying the signature (test inspection).
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-fn token_path(realm: &str) -> String {
-    format!("/realms/{realm}/protocol/openid-connect/token")
-}
-
-/// PUT a JSON body with a bearer token (the harness has no PUT helper).
-async fn put_json_auth(
-    harness: &TestHarness,
-    path: &str,
-    token: &str,
-    body: serde_json::Value,
-) -> axum::response::Response {
-    let req = Request::builder()
-        .method("PUT")
-        .uri(path)
-        .header("content-type", "application/json")
-        .header("Authorization", format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
 
 /// Password-grant an access token for `username` via `client`.
 async fn password_grant_token(
@@ -816,62 +785,6 @@ async fn discovery_advertises_token_exchange_grant() {
 // DPoP laundering resistance (RFC 9449 §7.1) — 2026-09 review hardening
 // ---------------------------------------------------------------------------
 
-/// Minimal DPoP key + proof minting (same hand-rolled compact JWS pattern as
-/// dpop.rs — the proof header must carry the public `jwk`, which the server's
-/// own CryptoProvider cannot produce).
-struct DpopKey {
-    pair: ring::signature::EcdsaKeyPair,
-    jwk: serde_json::Value,
-}
-
-impl DpopKey {
-    fn new() -> Self {
-        let rng = ring::rand::SystemRandom::new();
-        let doc = ring::signature::EcdsaKeyPair::generate_pkcs8(
-            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            &rng,
-        )
-        .unwrap();
-        let pair = ring::signature::EcdsaKeyPair::from_pkcs8(
-            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            doc.as_ref(),
-            &rng,
-        )
-        .unwrap();
-        let public = pair.public_key().as_ref();
-        let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
-        let jwk = serde_json::json!({
-            "kty": "EC", "crv": "P-256", "x": b64(&public[1..33]), "y": b64(&public[33..65]),
-        });
-        Self { pair, jwk }
-    }
-
-    fn jkt(&self) -> String {
-        issuerd_token::jwk_thumbprint(&self.jwk).unwrap()
-    }
-
-    /// A fresh, valid proof for the token endpoint (fresh `jti` every call —
-    /// proofs are single-use).
-    fn token_proof(&self, harness: &TestHarness, realm: &str) -> String {
-        let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
-        let header = serde_json::json!({"alg": "ES256", "typ": "dpop+jwt", "jwk": self.jwk});
-        let claims = serde_json::json!({
-            "jti": issuerd_core::utils::generate_id(),
-            "htm": "POST",
-            "htu": format!("{}/realms/{realm}/protocol/openid-connect/token", harness.base_url),
-            "iat": chrono::Utc::now().timestamp(),
-        });
-        let input = format!(
-            "{}.{}",
-            b64(&serde_json::to_vec(&header).unwrap()),
-            b64(&serde_json::to_vec(&claims).unwrap())
-        );
-        let rng = ring::rand::SystemRandom::new();
-        let sig = self.pair.sign(&rng, input.as_bytes()).unwrap();
-        format!("{input}.{}", b64(sig.as_ref()))
-    }
-}
-
 /// Password grant carrying a DPoP proof → the issued access token is bound to
 /// the proof key.
 async fn dpop_password_grant(
@@ -897,7 +810,7 @@ async fn dpop_password_grant(
         .method("POST")
         .uri(token_path(realm))
         .header("content-type", "application/x-www-form-urlencoded")
-        .header("dpop", key.token_proof(harness, realm))
+        .header("dpop", token_proof(key, harness, realm))
         .body(Body::from(body))
         .unwrap();
     let resp = harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap();
@@ -977,7 +890,7 @@ async fn dpop_bound_subject_token_requires_matching_proof() {
         "ex-dpop",
         &client,
         &req,
-        Some(&other.token_proof(&harness, "ex-dpop")),
+        Some(&token_proof(&other, &harness, "ex-dpop")),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -990,7 +903,7 @@ async fn dpop_bound_subject_token_requires_matching_proof() {
         "ex-dpop",
         &client,
         &req,
-        Some(&key.token_proof(&harness, "ex-dpop")),
+        Some(&token_proof(&key, &harness, "ex-dpop")),
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);

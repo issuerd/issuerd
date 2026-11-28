@@ -15,7 +15,10 @@ use issuerd_auth_flow::totp;
 use issuerd_core::{Credential, CredentialId, CredentialType, OtpHashAlgorithm};
 use tower::ServiceExt;
 
-use crate::harness::TestHarness;
+use crate::harness::{
+    body_string, code_from_redirect, delete_auth, exchange_code, start_auth_flow,
+    submit_login_form, TestHarness,
+};
 
 /// Standard RFC 6238 Appendix B SHA-1 test key, base32-encoded.
 const TEST_SECRET_B32: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -92,73 +95,6 @@ async fn add_totp_credential(harness: &TestHarness, realm: &str, user: &issuerd_
         priority: 0,
     };
     harness.storage.create_credential(&realm_id, &user.id, &cred).await.unwrap();
-}
-
-/// Start an authorization code flow and return the browser flow id.
-async fn start_auth_flow(harness: &TestHarness, realm: &str, client_id: &str) -> String {
-    let auth_path = format!(
-        "/realms/{realm}/protocol/openid-connect/auth?response_type=code&client_id={client_id}&redirect_uri=http://localhost:8080/cb&scope=openid&state=xyz"
-    );
-    let resp = harness.get(&auth_path).await;
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    TestHarness::extract_query_param(location, "execution_id").expect("missing execution_id")
-}
-
-/// POST the browser login form (content-type form-urlencoded + flow cookie).
-async fn submit_login_form(
-    harness: &TestHarness,
-    realm: &str,
-    execution_id: &str,
-    params: &[(&str, &str)],
-) -> axum::response::Response {
-    let mut all = vec![("execution_id", execution_id)];
-    all.extend_from_slice(params);
-    harness
-        .post_form_with_cookie(
-            &format!("/api/v1/auth/login?realm={realm}"),
-            &all,
-            &TestHarness::flow_cookie(execution_id),
-        )
-        .await
-}
-
-/// Consume the response body as a UTF-8 string.
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-/// Exchange an authorization code for tokens; asserts success.
-async fn exchange_code(
-    harness: &TestHarness,
-    realm: &str,
-    client: &issuerd_core::Client,
-    code: &str,
-) -> serde_json::Value {
-    let client_id = client.client_id.to_string();
-    let resp = harness
-        .post_form(
-            &format!("/realms/{realm}/protocol/openid-connect/token"),
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", "http://localhost:8080/cb"),
-                ("client_id", &client_id),
-                ("client_secret", client.secret.as_deref().unwrap_or("")),
-            ],
-        )
-        .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&body).unwrap()
-}
-
-/// Extract the code out of a 303 client redirect.
-fn code_from_redirect(resp: &axum::response::Response) -> String {
-    let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    assert!(location.starts_with("http://localhost:8080/cb?"), "unexpected: {location}");
-    TestHarness::extract_query_param(location, "code").expect("code in redirect")
 }
 
 // ---------------------------------------------------------------------------
@@ -555,17 +491,6 @@ fn extract_enrollment_secret(page: &str) -> String {
 // ---------------------------------------------------------------------------
 // Account console self-service enrollment
 // ---------------------------------------------------------------------------
-
-/// DELETE with a bearer token (the harness has no DELETE helper).
-async fn delete_auth(harness: &TestHarness, path: &str, token: &str) -> axum::response::Response {
-    let req = Request::builder()
-        .method("DELETE")
-        .uri(path)
-        .header("Authorization", format!("Bearer {token}"))
-        .body(Body::empty())
-        .unwrap();
-    harness.app.clone().oneshot(harness.add_connect_info(req)).await.unwrap()
-}
 
 #[tokio::test]
 async fn account_totp_enrollment_e2e() {

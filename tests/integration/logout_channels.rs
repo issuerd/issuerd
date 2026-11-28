@@ -21,9 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
-use base64::Engine;
 
-use crate::harness::TestHarness;
+use crate::harness::{jwt_claims, TestHarness};
 
 const CA_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
 MIIBoTCCAUegAwIBAgIURJw/8Bi7yH8lMVs1/GnlDFfGFZkwCgYIKoZIzj0EAwIw
@@ -148,13 +147,6 @@ async fn backchannel_harness(ca_bundle: Option<&Path>) -> TestHarness {
     config.outbound_http.extra_ca_bundle = ca_bundle.map(Path::to_path_buf);
     let state = Arc::new(issuerd_server::state::ServerState::from_config(&config).await.unwrap());
     TestHarness::with_state(state)
-}
-
-/// Decode the payload segment of a JWT without verifying the signature.
-fn jwt_claims(token: &str) -> serde_json::Value {
-    let payload = token.split('.').nth(1).expect("jwt payload segment");
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 /// Register a logout URI attribute on the client. Read-modify-write against

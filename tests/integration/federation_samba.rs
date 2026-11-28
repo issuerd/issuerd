@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::net::TcpStream;
 use std::time::Duration;
 
-use crate::harness::TestHarness;
+use crate::harness::{RecordingEmailSender as RecordingSender, TestHarness};
 use issuerd_core::FederationProvider;
 use issuerd_federation::ldap::config::LdapConfig;
 use issuerd_federation::ldap::connection::{LdapClient, LdapConnection};
@@ -362,32 +362,6 @@ async fn samba_dc_auth_flow_login_bad_password() {
 // ---------------------------------------------------------------------------
 // Federation password write-through (account change + email reset)
 // ---------------------------------------------------------------------------
-
-/// Email sender that records every message instead of delivering it.
-#[derive(Default)]
-struct RecordingSender {
-    sent: std::sync::Mutex<Vec<(String, String, String, Option<String>)>>,
-}
-
-#[async_trait::async_trait]
-impl issuerd_core::EmailSender for RecordingSender {
-    async fn send(
-        &self,
-        _realm: &issuerd_core::Realm,
-        to: &str,
-        subject: &str,
-        text_body: &str,
-        html_body: Option<String>,
-    ) -> Result<(), issuerd_core::IssuerdError> {
-        self.sent.lock().unwrap().push((
-            to.to_string(),
-            subject.to_string(),
-            text_body.to_string(),
-            html_body,
-        ));
-        Ok(())
-    }
-}
 
 /// LDAPS + WRITABLE + noTlsVerify provider config: password writes against
 /// Samba require a secure connection, and the container's cert is self-signed.
