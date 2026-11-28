@@ -358,7 +358,9 @@ impl McpStepUpMutation {
     }
 }
 
-fn sensitive_key(key: &str) -> bool {
+/// Return whether a configuration key may contain secret material and must be redacted.
+/// Matching ignores ASCII letter case and characters outside ASCII alphanumerics.
+pub fn sensitive_key(key: &str) -> bool {
     let normalized: String = key
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())

@@ -80,10 +80,7 @@ impl InMemoryStorage {
         realm: &RealmId,
         subscription: &WebhookSubscription,
     ) -> Result<(), IssuerdError> {
-        subscription.validate()?;
-        if subscription.realm_id != *realm {
-            return Err(IssuerdError::InvalidRequest("webhook subscription realm mismatch".into()));
-        }
+        crate::webhooks::validate_subscription(subscription, realm)?;
         let _guard = self.webhooks.lock.lock().await;
         if self.get_realm(realm).await?.is_none() {
             return Err(IssuerdError::NotFound);
@@ -128,10 +125,7 @@ impl InMemoryStorage {
         realm: &RealmId,
         subscription: &WebhookSubscription,
     ) -> Result<(), IssuerdError> {
-        subscription.validate()?;
-        if subscription.realm_id != *realm {
-            return Err(IssuerdError::InvalidRequest("webhook subscription realm mismatch".into()));
-        }
+        crate::webhooks::validate_subscription(subscription, realm)?;
         let _guard = self.webhooks.lock.lock().await;
         let key = (realm.clone(), subscription.id.clone());
         if !self.webhooks.subscriptions.contains_key(&key) {

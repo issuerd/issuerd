@@ -146,10 +146,7 @@ impl SqliteStorage {
         realm: &RealmId,
         subscription: &WebhookSubscription,
     ) -> Result<(), IssuerdError> {
-        subscription.validate()?;
-        if subscription.realm_id != *realm {
-            return Err(IssuerdError::InvalidRequest("webhook subscription realm mismatch".into()));
-        }
+        crate::webhooks::validate_subscription(subscription, realm)?;
         let result = with_busy_retry(|| async {
             sqlx::query(
                 "INSERT INTO webhook_subscriptions (
@@ -209,10 +206,7 @@ impl SqliteStorage {
         realm: &RealmId,
         subscription: &WebhookSubscription,
     ) -> Result<(), IssuerdError> {
-        subscription.validate()?;
-        if subscription.realm_id != *realm {
-            return Err(IssuerdError::InvalidRequest("webhook subscription realm mismatch".into()));
-        }
+        crate::webhooks::validate_subscription(subscription, realm)?;
         let result = with_busy_retry(|| async {
             sqlx::query(
                 "UPDATE webhook_subscriptions SET

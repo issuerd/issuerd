@@ -105,6 +105,28 @@ impl PartialEq<SecondsNonZero> for u64 {
     }
 }
 
+fn validate_trimmed_name(
+    value: String,
+    max_len: usize,
+    label: &str,
+) -> Result<String, IssuerdError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(IssuerdError::InvalidRequest(format!("{label} must not be empty")));
+    }
+    if trimmed.len() > max_len {
+        return Err(IssuerdError::InvalidRequest(format!(
+            "{label} must not exceed {max_len} characters"
+        )));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(IssuerdError::InvalidRequest(format!(
+            "{label} must not contain control characters"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Username
 // ---------------------------------------------------------------------------
@@ -125,23 +147,7 @@ impl Username {
 
     /// Create a new `Username`, validating the input.
     pub fn new(name: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = name.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("username must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "username must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "username must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(trimmed.to_string()))
+        validate_trimmed_name(name.into(), Self::MAX_LEN, "username").map(Self)
     }
 
     /// Borrow the username as a string slice.
@@ -350,23 +356,7 @@ impl ClientIdentifier {
 
     /// Create a new `ClientIdentifier`, validating the input.
     pub fn new(id: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = id.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("client_identifier must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "client_identifier must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "client_identifier must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(trimmed.to_string()))
+        validate_trimmed_name(id.into(), Self::MAX_LEN, "client_identifier").map(Self)
     }
 
     /// Borrow the identifier as a string slice.
@@ -609,22 +599,7 @@ impl RealmName {
 
     /// Create a new `RealmName`, validating the input.
     pub fn new(name: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = name.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("realm name must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "realm name must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "realm name must not contain control characters".into(),
-            ));
-        }
+        let trimmed = validate_trimmed_name(name.into(), Self::MAX_LEN, "realm name")?;
         if trimmed.chars().any(|c| c.is_whitespace()) {
             return Err(IssuerdError::InvalidRequest(
                 "realm name must not contain whitespace".into(),
@@ -641,7 +616,7 @@ impl RealmName {
         if !trimmed.is_ascii() {
             return Err(IssuerdError::InvalidRequest("realm name must be ASCII".into()));
         }
-        Ok(Self(trimmed.to_string()))
+        Ok(Self(trimmed))
     }
 
     /// Borrow the realm name as a string slice.
@@ -982,28 +957,13 @@ impl ThemeName {
 
     /// Create a new `ThemeName`, validating the input.
     pub fn new(name: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = name.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("theme name must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "theme name must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "theme name must not contain control characters".into(),
-            ));
-        }
+        let trimmed = validate_trimmed_name(name.into(), Self::MAX_LEN, "theme name")?;
         if trimmed.contains('/') || trimmed.contains('\\') {
             return Err(IssuerdError::InvalidRequest(
                 "theme name must not contain path separators".into(),
             ));
         }
-        Ok(Self(trimmed.to_string()))
+        Ok(Self(trimmed))
     }
 
     /// Borrow the theme name as a string slice.
@@ -1086,23 +1046,7 @@ impl DisplayName {
 
     /// Create a new `DisplayName`, validating the input.
     pub fn new(name: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = name.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("display name must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "display name must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "display name must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(trimmed.to_string()))
+        validate_trimmed_name(name.into(), Self::MAX_LEN, "display name").map(Self)
     }
 
     /// Borrow the display name as a string slice.
@@ -1165,6 +1109,27 @@ impl PartialEq<&str> for DisplayName {
     }
 }
 
+fn validate_untrimmed_value(
+    value: String,
+    max_len: usize,
+    label: &str,
+) -> Result<String, IssuerdError> {
+    if value.is_empty() {
+        return Err(IssuerdError::InvalidRequest(format!("{label} must not be empty")));
+    }
+    if value.len() > max_len {
+        return Err(IssuerdError::InvalidRequest(format!(
+            "{label} must not exceed {max_len} characters"
+        )));
+    }
+    if value.chars().any(|c| c.is_control()) {
+        return Err(IssuerdError::InvalidRequest(format!(
+            "{label} must not contain control characters"
+        )));
+    }
+    Ok(value)
+}
+
 // ---------------------------------------------------------------------------
 // AuthorizationCode
 // ---------------------------------------------------------------------------
@@ -1183,24 +1148,7 @@ impl AuthorizationCode {
     pub const MAX_LEN: usize = 2048;
 
     pub fn new(code: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = code.into();
-        if s.is_empty() {
-            return Err(IssuerdError::InvalidRequest(
-                "authorization code must not be empty".into(),
-            ));
-        }
-        if s.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "authorization code must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if s.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "authorization code must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(s))
+        validate_untrimmed_value(code.into(), Self::MAX_LEN, "authorization code").map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1260,22 +1208,7 @@ impl ClientSecret {
     pub const MAX_LEN: usize = 2048;
 
     pub fn new(secret: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = secret.into();
-        if s.is_empty() {
-            return Err(IssuerdError::InvalidRequest("client secret must not be empty".into()));
-        }
-        if s.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "client secret must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if s.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "client secret must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(s))
+        validate_untrimmed_value(secret.into(), Self::MAX_LEN, "client secret").map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1335,22 +1268,7 @@ impl RefreshToken {
     pub const MAX_LEN: usize = 8192;
 
     pub fn new(token: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = token.into();
-        if s.is_empty() {
-            return Err(IssuerdError::InvalidRequest("refresh token must not be empty".into()));
-        }
-        if s.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "refresh token must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if s.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "refresh token must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(s))
+        validate_untrimmed_value(token.into(), Self::MAX_LEN, "refresh token").map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1410,22 +1328,7 @@ impl Password {
     pub const MAX_LEN: usize = 4096;
 
     pub fn new(password: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = password.into();
-        if s.is_empty() {
-            return Err(IssuerdError::InvalidRequest("password must not be empty".into()));
-        }
-        if s.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "password must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if s.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "password must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(s))
+        validate_untrimmed_value(password.into(), Self::MAX_LEN, "password").map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1485,22 +1388,7 @@ impl Assertion {
     pub const MAX_LEN: usize = 65536;
 
     pub fn new(assertion: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = assertion.into();
-        if s.is_empty() {
-            return Err(IssuerdError::InvalidRequest("assertion must not be empty".into()));
-        }
-        if s.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "assertion must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if s.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "assertion must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(s))
+        validate_untrimmed_value(assertion.into(), Self::MAX_LEN, "assertion").map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1562,23 +1450,7 @@ impl ClaimName {
 
     /// Create a new `ClaimName`, validating the input.
     pub fn new(name: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = name.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("claim name must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "claim name must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "claim name must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(trimmed.to_string()))
+        validate_trimmed_name(name.into(), Self::MAX_LEN, "claim name").map(Self)
     }
 
     /// Borrow the claim name as a string slice.
@@ -1661,23 +1533,7 @@ impl Alias {
 
     /// Create a new `Alias`, validating the input.
     pub fn new(alias: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = alias.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("alias must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "alias must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "alias must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(trimmed.to_string()))
+        validate_trimmed_name(alias.into(), Self::MAX_LEN, "alias").map(Self)
     }
 
     /// Borrow the alias as a string slice.
@@ -1760,23 +1616,7 @@ impl Nonce {
 
     /// Create a new `Nonce`, validating the input.
     pub fn new(nonce: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = nonce.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("nonce must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "nonce must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "nonce must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(trimmed.to_string()))
+        validate_trimmed_name(nonce.into(), Self::MAX_LEN, "nonce").map(Self)
     }
 
     /// Borrow the nonce as a string slice.
@@ -1861,23 +1701,7 @@ impl RoleName {
 
     /// Create a new `RoleName`, validating the input.
     pub fn new(name: impl Into<String>) -> Result<Self, IssuerdError> {
-        let s = name.into();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Err(IssuerdError::InvalidRequest("name must not be empty".into()));
-        }
-        if trimmed.len() > Self::MAX_LEN {
-            return Err(IssuerdError::InvalidRequest(format!(
-                "name must not exceed {} characters",
-                Self::MAX_LEN
-            )));
-        }
-        if trimmed.chars().any(|c| c.is_control()) {
-            return Err(IssuerdError::InvalidRequest(
-                "name must not contain control characters".into(),
-            ));
-        }
-        Ok(Self(trimmed.to_string()))
+        validate_trimmed_name(name.into(), Self::MAX_LEN, "name").map(Self)
     }
 
     /// Borrow the name as a string slice.

@@ -771,20 +771,7 @@ pub fn apply_requested_userinfo_claims(
     client: Option<&Client>,
     granted_scopes: &[String],
 ) {
-    let Some(claims) = claims else { return };
-    let Some(userinfo_claims) = claims.get("userinfo").and_then(|v| v.as_object()) else {
-        return;
-    };
-    for claim_name in userinfo_claims.keys() {
-        if overlay.contains_key(claim_name)
-            || !requested_claim_permitted(claim_name, client, granted_scopes)
-        {
-            continue;
-        }
-        if let Some(value) = requested_claim_value(user, claim_name) {
-            overlay.insert(claim_name.clone(), value);
-        }
-    }
+    apply_requested_claims(overlay, user, claims, client, granted_scopes, "userinfo");
 }
 
 /// Evaluate the `claims` request parameter's `id_token` section into a
@@ -809,11 +796,22 @@ pub fn apply_requested_id_token_claims(
     client: Option<&Client>,
     granted_scopes: &[String],
 ) {
+    apply_requested_claims(overlay, user, claims, client, granted_scopes, "id_token");
+}
+
+fn apply_requested_claims(
+    overlay: &mut Map<String, Value>,
+    user: &User,
+    claims: Option<&Value>,
+    client: Option<&Client>,
+    granted_scopes: &[String],
+    section: &str,
+) {
     let Some(claims) = claims else { return };
-    let Some(id_token_claims) = claims.get("id_token").and_then(|v| v.as_object()) else {
+    let Some(requested) = claims.get(section).and_then(|v| v.as_object()) else {
         return;
     };
-    for claim_name in id_token_claims.keys() {
+    for claim_name in requested.keys() {
         if overlay.contains_key(claim_name)
             || !requested_claim_permitted(claim_name, client, granted_scopes)
         {

@@ -138,10 +138,7 @@ impl PostgresStorage {
         realm: &RealmId,
         subscription: &WebhookSubscription,
     ) -> Result<(), IssuerdError> {
-        subscription.validate()?;
-        if subscription.realm_id != *realm {
-            return Err(IssuerdError::InvalidRequest("webhook subscription realm mismatch".into()));
-        }
+        crate::webhooks::validate_subscription(subscription, realm)?;
         let result = sqlx::query(
             "INSERT INTO webhook_subscriptions (
                 id, realm_id, url, secret, enabled, event_types,
@@ -198,10 +195,7 @@ impl PostgresStorage {
         realm: &RealmId,
         subscription: &WebhookSubscription,
     ) -> Result<(), IssuerdError> {
-        subscription.validate()?;
-        if subscription.realm_id != *realm {
-            return Err(IssuerdError::InvalidRequest("webhook subscription realm mismatch".into()));
-        }
+        crate::webhooks::validate_subscription(subscription, realm)?;
         let result = sqlx::query(
             "UPDATE webhook_subscriptions SET
                 url = $3, secret = $4, enabled = $5, event_types = $6,

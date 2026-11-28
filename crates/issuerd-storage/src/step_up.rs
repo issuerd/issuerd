@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
-use crate::{db_types::*, postgres::PostgresStorage};
+use crate::{db_types::*, postgres::PostgresStorage, step_up_redaction::*};
 
 fn json_error(error: serde_json::Error) -> IssuerdError {
     IssuerdError::ServerError(format!("invalid step-up grant serialization: {error}"))
@@ -1154,78 +1154,6 @@ fn sqlx_error(error: sqlx::Error) -> IssuerdError {
         sqlx::Error::RowNotFound => IssuerdError::NotFound,
         _ => IssuerdError::ServerError(error.to_string()),
     }
-}
-
-fn sensitive_key(key: &str) -> bool {
-    let normalized: String = key
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    [
-        "secret",
-        "password",
-        "credential",
-        "privatekey",
-        "token",
-        "clientassertion",
-    ]
-    .iter()
-    .any(|fragment| normalized.contains(fragment))
-}
-
-fn redacted_user(mut value: User) -> User {
-    value.attributes.retain(|key, _| !sensitive_key(key));
-    value
-}
-
-fn redacted_client(mut value: Client) -> Client {
-    value.secret = None;
-    value.attributes.retain(|key, _| !sensitive_key(key));
-    value
-}
-
-fn redacted_realm(mut value: Realm) -> Realm {
-    value.attributes.retain(|key, _| !sensitive_key(key));
-    value
-}
-
-fn redacted_group(mut value: Group) -> Group {
-    value.attributes.retain(|key, _| !sensitive_key(key));
-    value
-}
-
-fn redacted_role(mut value: Role) -> Role {
-    value.attributes.retain(|key, _| !sensitive_key(key));
-    value
-}
-
-fn redacted_idp(mut value: IdentityProviderConfig) -> IdentityProviderConfig {
-    value.config.retain(|key, _| !sensitive_key(key));
-    value
-}
-
-fn redacted_flow(mut value: FlowConfig) -> FlowConfig {
-    for stage in &mut value.stages {
-        if let Some(config) = &mut stage.authenticator_config {
-            config.config.retain(|key, _| !sensitive_key(key));
-        }
-    }
-    value
-}
-
-fn redacted_credential(mut value: Credential) -> Credential {
-    value.secret_data.clear();
-    value.credential_data = Value::Null;
-    value
-}
-
-fn same_credentials(mut left: Vec<Credential>, mut right: Vec<Credential>) -> bool {
-    left = left.into_iter().map(redacted_credential).collect();
-    right = right.into_iter().map(redacted_credential).collect();
-    left.sort_by(|a, b| a.id.cmp(&b.id));
-    right.sort_by(|a, b| a.id.cmp(&b.id));
-    left == right
 }
 
 #[cfg(test)]
