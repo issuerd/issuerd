@@ -166,11 +166,40 @@ pub mod tests {
         )
     }
 
+    pub fn test_state_with_email_sender(
+        roles: Vec<issuerd_core::RoleName>,
+        email_sender: Arc<dyn issuerd_core::EmailSender>,
+    ) -> Arc<AdminApiState> {
+        test_state_full_with_email_sender(
+            storage_with_master_realm(),
+            roles,
+            Arc::new(issuerd_core::MockBrokerClient::new()),
+            issuerd_core::i18n::SHIPPED_LOCALES.iter().map(|s| s.to_string()).collect(),
+            email_sender,
+        )
+    }
+
     fn test_state_full(
         storage: Arc<dyn issuerd_core::Storage>,
         roles: Vec<issuerd_core::RoleName>,
         broker_client: Arc<dyn issuerd_core::BrokerClient>,
         available_locales: Vec<String>,
+    ) -> Arc<AdminApiState> {
+        test_state_full_with_email_sender(
+            storage,
+            roles,
+            broker_client,
+            available_locales,
+            Arc::new(issuerd_core::MockEmailSender::new()),
+        )
+    }
+
+    fn test_state_full_with_email_sender(
+        storage: Arc<dyn issuerd_core::Storage>,
+        roles: Vec<issuerd_core::RoleName>,
+        broker_client: Arc<dyn issuerd_core::BrokerClient>,
+        available_locales: Vec<String>,
+        email_sender: Arc<dyn issuerd_core::EmailSender>,
     ) -> Arc<AdminApiState> {
         let mut mock = issuerd_core::MockCryptoProvider::new();
         mock.expect_get_public_keys()
@@ -182,7 +211,7 @@ pub mod tests {
             federation_manager: Arc::new(issuerd_federation::NoOpFederationManager),
             plugin_registry: Arc::new(stub_plugin_registry()),
             cache: Arc::new(issuerd_cluster::InMemoryCache::new()),
-            email_sender: Arc::new(issuerd_core::MockEmailSender::new()),
+            email_sender,
             broker_client,
             logout_notifier: Arc::new(issuerd_core::NoOpSessionLogoutNotifier),
             available_themes: vec!["issuerd".to_string()],

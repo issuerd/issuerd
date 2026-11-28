@@ -20,28 +20,13 @@ use crate::{
     dto::{CredentialRepresentation, UpdateCredentialLabelRequest},
     error::AdminApiError,
     state::AdminApiState,
+    users::load_user,
 };
 use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/// Resolve the path realm and load the target user (404 on either).
-async fn load_user(
-    state: &Arc<AdminApiState>,
-    realm: &str,
-    id: &str,
-) -> Result<(RealmId, issuerd_core::User), AdminApiError> {
-    let realm_id = state.storage.get_realm_by_name(realm).await?.ok_or(AdminApiError::NotFound)?.id;
-    let user_id = UserId::new(id).map_err(|e| AdminApiError::BadRequest(e.to_string()))?;
-    let user = state
-        .storage
-        .get_user(&realm_id, &user_id)
-        .await?
-        .ok_or(AdminApiError::NotFound)?;
-    Ok((realm_id, user))
-}
 
 /// All credentials of the user, deterministically ordered.
 ///

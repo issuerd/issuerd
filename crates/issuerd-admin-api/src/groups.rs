@@ -988,28 +988,9 @@ pub async fn get_available_group_client_roles(
     let client = load_group_mapping_client(&state, &realm_id, &client_id).await?;
     let effective =
         issuerd_core::effective_group_roles(state.storage.as_ref(), &realm_id, &group.id).await?;
-    let effective_ids: std::collections::HashSet<_> = effective
-        .iter()
-        .filter(|r| r.client_id.as_ref() == Some(&client.id))
-        .map(|r| r.id.clone())
-        .collect();
-    let all = state
-        .storage
-        .list_client_roles(
-            &realm_id,
-            &client.id,
-            &Pagination {
-                first: 0,
-                max: i32::MAX,
-            },
-        )
-        .await?;
-    let available = all
-        .into_iter()
-        .filter(|r| !effective_ids.contains(&r.id))
-        .map(Into::into)
-        .collect();
-    Ok(Json(available))
+    Ok(Json(
+        crate::composites::available_client_roles(&state, &realm_id, &client.id, effective).await?,
+    ))
 }
 
 #[utoipa::path(
