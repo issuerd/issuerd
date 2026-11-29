@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-11-29
+
 ### Changed
 
 - **Dependency maintenance.** Update JWT, HTTP, CLI, web-client, example-app, CI-action, and performance-test dependencies, including `jsonwebtoken` 12.0.0 and `tower-http` 0.7.1. Adapt HMAC key construction to the new `jsonwebtoken` API so empty keys return controlled errors instead of being accepted, and add regression coverage for the affected validation paths.
