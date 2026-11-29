@@ -182,7 +182,7 @@ figment = { version = "0.10", features = ["env", "toml", "json"] }
 mockall = "0.15"
 rstest = "0.28"
 proptest = "1.5"
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "gzip"] }
 
 testcontainers = "0.28"
 tempfile = "3.27"
