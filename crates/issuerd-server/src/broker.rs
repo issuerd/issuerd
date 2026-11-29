@@ -1064,6 +1064,12 @@ mod tests {
         }
     }
 
+    const GZIP_JWKS: &[u8] = &[
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xab, 0x56, 0xca, 0x4e, 0xad,
+        0x2c, 0x56, 0xb2, 0x8a, 0x8e, 0xad, 0x05, 0x00, 0xef, 0x67, 0x88, 0x2a, 0x0b, 0x00, 0x00,
+        0x00,
+    ];
+
     /// A tiny HTTPS server on loopback (an rcgen-minted CA signs the
     /// `localhost` server certificate) serving a JSON document; returns the
     /// base URL and the CA certificate the client must trust.
@@ -1107,6 +1113,18 @@ mod tests {
                 axum::routing::get(|| async { axum::Json(serde_json::json!({"keys": []})) }),
             )
             .route(
+                "/gzip-jwks",
+                axum::routing::get(|| async {
+                    (
+                        [
+                            (axum::http::header::CONTENT_ENCODING, "gzip"),
+                            (axum::http::header::CONTENT_TYPE, "application/json"),
+                        ],
+                        GZIP_JWKS,
+                    )
+                }),
+            )
+            .route(
                 "/doc",
                 axum::routing::get(|| async { axum::Json(serde_json::json!({"ok": true})) }),
             )
@@ -1133,6 +1151,16 @@ mod tests {
         });
         let root = reqwest::Certificate::from_pem(ca_cert.pem().as_bytes()).unwrap();
         (format!("https://127.0.0.1:{port}"), root)
+    }
+
+    #[tokio::test]
+    async fn idp_get_json_decodes_gzip_jwks() {
+        let (base, root) = start_loopback_tls_json().await;
+        let client = ReqwestBrokerClient::new(&[root], false, true).unwrap();
+
+        let json = client.get_json(&format!("{base}/gzip-jwks")).await.unwrap();
+
+        assert_eq!(json, serde_json::json!({"keys": []}));
     }
 
     /// The SSRF guard's public-IP check blocks loopback by default and lifts
