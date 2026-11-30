@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Redis cache self-heals after a Redis restart.** `RedisCache` keeps a single connection, so after the Redis server was restarted (or the TCP connection was otherwise reset) every cache call failed with a connection error (`redis get failed: broken pipe`) and `/ready` kept reporting the cache unreachable until the daemon itself was restarted. Cache operations now detect connection-level failures, re-establish the connection, and retry the command once, and pub/sub subscriptions are re-established automatically after an interruption. Server-side errors are unaffected and surface unchanged.
+- **Redis self-heal is now bounded in time.** Redis connections (initial connect and every reconnect) get 5 s connection and response timeouts in both single-node and cluster modes — previously a black-holed Redis address or a dead peer that never produced an error would stall `/ready` and every cache caller indefinitely while the connection mutex was held. Pub/sub resubscription now retries with capped exponential backoff (250 ms → 5 s) instead of warning and reconnecting every second during an outage.
 
 ## [0.2.10] - 2026-11-29
 
