@@ -3,6 +3,7 @@
 //
 // Redis-backed distributed cache supporting single-node and cluster modes.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -43,9 +44,30 @@ fn sanitized_error(e: &redis::RedisError, urls: &[&str]) -> String {
     text
 }
 
+/// True when a command failure means the connection itself is dead (Redis
+/// server restart, TCP reset, broken pipe, unexpected EOF) and must be
+/// replaced before the next command can succeed. Delegates to the redis
+/// crate's own classification: `is_connection_dropped` covers the I/O error
+/// shapes and `is_unrecoverable_error` covers the driver's "reconnect"
+/// signal. Server-side errors (wrong type, script errors, redirects — those
+/// are handled internally by the cluster connection) return `false` and are
+/// surfaced to the caller unchanged.
+fn reconnectable(e: &redis::RedisError) -> bool {
+    e.is_connection_dropped() || e.is_unrecoverable_error()
+}
+
 /// Redis-backed distributed cache supporting single-node and cluster modes.
+///
+/// The cache owns a single connection (multiplexed for single-node, cluster
+/// for cluster mode) and transparently replaces it when the server restarts
+/// or the TCP connection is reset: an operation that fails with a
+/// connection-level error triggers one reconnect and a single retry, so a
+/// Redis restart no longer leaves every subsequent call failing until the
+/// daemon restarts (see `reconnectable`). Pub/sub subscriptions are likewise
+/// re-established after an interruption.
 pub struct RedisCache {
-    client: Option<redis::Client>,
+    single_client: Option<redis::Client>,
+    cluster_client: Option<redis::cluster::ClusterClient>,
     conn: tokio::sync::Mutex<RedisConn>,
 }
 
@@ -64,7 +86,8 @@ impl RedisCache {
             IssuerdError::ServerError(format!("redis connection failed: {e}"))
         })?;
         Ok(Self {
-            client: Some(client),
+            single_client: Some(client),
+            cluster_client: None,
             conn: tokio::sync::Mutex::new(RedisConn::Single(conn)),
         })
     }
@@ -85,27 +108,107 @@ impl RedisCache {
             IssuerdError::ServerError(format!("redis cluster connection failed: {e}"))
         })?;
         Ok(Self {
-            client: None,
+            single_client: None,
+            cluster_client: Some(client),
             conn: tokio::sync::Mutex::new(RedisConn::Cluster(conn)),
         })
+    }
+
+    /// Re-establish the underlying connection, replacing the dead one. Called
+    /// with the connection mutex held; if Redis is still unavailable the
+    /// reconnect error is returned and the next operation will try again.
+    #[instrument(skip_all)]
+    async fn reconnect(&self, guard: &mut RedisConn) -> Result<(), IssuerdError> {
+        match guard {
+            RedisConn::Single(_) => {
+                let client = self.single_client.as_ref().ok_or_else(|| {
+                    IssuerdError::ServerError("redis reconnect failed: no client configured".into())
+                })?;
+                let conn = client.get_multiplexed_async_connection().await.map_err(|e| {
+                    error!(error = %e, "redis reconnect failed");
+                    IssuerdError::ServerError(format!("redis reconnect failed: {e}"))
+                })?;
+                *guard = RedisConn::Single(conn);
+                Ok(())
+            }
+            RedisConn::Cluster(_) => {
+                let client = self.cluster_client.as_ref().ok_or_else(|| {
+                    IssuerdError::ServerError(
+                        "redis cluster reconnect failed: no client configured".into(),
+                    )
+                })?;
+                let conn = client.get_async_connection().await.map_err(|e| {
+                    error!(error = %e, "redis cluster reconnect failed");
+                    IssuerdError::ServerError(format!("redis cluster reconnect failed: {e}"))
+                })?;
+                *guard = RedisConn::Cluster(conn);
+                Ok(())
+            }
+        }
+    }
+
+    /// Execute `cmd`, replacing a dead connection and retrying once when the
+    /// failure means the connection itself is gone. Server-side errors
+    /// (wrong type, script errors, ...) are returned to the caller unchanged.
+    async fn query<T>(&self, op: &str, cmd: &redis::Cmd) -> Result<T, IssuerdError>
+    where
+        T: redis::FromRedisValue,
+    {
+        let mut guard = self.conn.lock().await;
+        let first = match &mut *guard {
+            RedisConn::Single(conn) => cmd.query_async(conn).await,
+            RedisConn::Cluster(conn) => cmd.query_async(conn).await,
+        };
+        match first {
+            Ok(value) => Ok(value),
+            Err(err) if reconnectable(&err) => {
+                warn!(operation = %op, error = %err, "redis connection lost; reconnecting");
+                self.reconnect(&mut guard).await?;
+                match &mut *guard {
+                    RedisConn::Single(conn) => cmd.query_async(conn).await,
+                    RedisConn::Cluster(conn) => cmd.query_async(conn).await,
+                }
+                .map_err(|err| IssuerdError::ServerError(format!("redis {op} failed: {err}")))
+            }
+            Err(err) => Err(IssuerdError::ServerError(format!("redis {op} failed: {err}"))),
+        }
+    }
+
+    /// Execute a prepared Lua `invocation`, replacing a dead connection and
+    /// retrying once when the failure means the connection itself is gone.
+    async fn invoke<T>(
+        &self,
+        op: &str,
+        invocation: &redis::ScriptInvocation<'_>,
+    ) -> Result<T, IssuerdError>
+    where
+        T: redis::FromRedisValue,
+    {
+        let mut guard = self.conn.lock().await;
+        let first = match &mut *guard {
+            RedisConn::Single(conn) => invocation.invoke_async(conn).await,
+            RedisConn::Cluster(conn) => invocation.invoke_async(conn).await,
+        };
+        match first {
+            Ok(value) => Ok(value),
+            Err(err) if reconnectable(&err) => {
+                warn!(operation = %op, error = %err, "redis connection lost; reconnecting");
+                self.reconnect(&mut guard).await?;
+                match &mut *guard {
+                    RedisConn::Single(conn) => invocation.invoke_async(conn).await,
+                    RedisConn::Cluster(conn) => invocation.invoke_async(conn).await,
+                }
+                .map_err(|err| IssuerdError::ServerError(format!("redis {op} failed: {err}")))
+            }
+            Err(err) => Err(IssuerdError::ServerError(format!("redis {op} failed: {err}"))),
+        }
     }
 }
 
 #[async_trait]
 impl DistributedCache for RedisCache {
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, IssuerdError> {
-        let mut guard = self.conn.lock().await;
-        let result: Option<Vec<u8>> = match &mut *guard {
-            RedisConn::Single(conn) => redis::Cmd::get(key)
-                .query_async(conn)
-                .await
-                .map_err(|e| IssuerdError::ServerError(format!("redis get failed: {e}")))?,
-            RedisConn::Cluster(conn) => redis::Cmd::get(key)
-                .query_async(conn)
-                .await
-                .map_err(|e| IssuerdError::ServerError(format!("redis cluster get failed: {e}")))?,
-        };
-        Ok(result)
+        self.query("get", &redis::Cmd::get(key)).await
     }
 
     async fn set(
@@ -114,60 +217,19 @@ impl DistributedCache for RedisCache {
         value: Vec<u8>,
         ttl: Option<Duration>,
     ) -> Result<(), IssuerdError> {
-        let mut guard = self.conn.lock().await;
-        match &mut *guard {
-            RedisConn::Single(conn) => {
-                let mut cmd = redis::Cmd::set(key, value);
-                if let Some(ttl) = ttl {
-                    cmd.arg("PX").arg(ttl.as_millis() as u64);
-                }
-                cmd.query_async::<()>(conn)
-                    .await
-                    .map_err(|e| IssuerdError::ServerError(format!("redis set failed: {e}")))?;
-            }
-            RedisConn::Cluster(conn) => {
-                let mut cmd = redis::Cmd::set(key, value);
-                if let Some(ttl) = ttl {
-                    cmd.arg("PX").arg(ttl.as_millis() as u64);
-                }
-                cmd.query_async::<()>(conn).await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis cluster set failed: {e}"))
-                })?;
-            }
+        let mut cmd = redis::Cmd::set(key, value);
+        if let Some(ttl) = ttl {
+            cmd.arg("PX").arg(ttl.as_millis() as u64);
         }
-        Ok(())
+        self.query("set", &cmd).await
     }
 
     async fn delete(&self, key: &str) -> Result<(), IssuerdError> {
-        let mut guard = self.conn.lock().await;
-        match &mut *guard {
-            RedisConn::Single(conn) => redis::Cmd::del(key)
-                .query_async::<()>(conn)
-                .await
-                .map_err(|e| IssuerdError::ServerError(format!("redis del failed: {e}")))?,
-            RedisConn::Cluster(conn) => redis::Cmd::del(key)
-                .query_async::<()>(conn)
-                .await
-                .map_err(|e| IssuerdError::ServerError(format!("redis cluster del failed: {e}")))?,
-        }
-        Ok(())
+        self.query("del", &redis::Cmd::del(key)).await
     }
 
     async fn get_and_delete(&self, key: &str) -> Result<Option<Vec<u8>>, IssuerdError> {
-        let mut guard = self.conn.lock().await;
-        let result: Option<Vec<u8>> = match &mut *guard {
-            RedisConn::Single(conn) => redis::cmd("GETDEL")
-                .arg(key)
-                .query_async(conn)
-                .await
-                .map_err(|e| IssuerdError::ServerError(format!("redis getdel failed: {e}")))?,
-            RedisConn::Cluster(conn) => {
-                redis::cmd("GETDEL").arg(key).query_async(conn).await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis cluster getdel failed: {e}"))
-                })?
-            }
-        };
-        Ok(result)
+        self.query("getdel", redis::cmd("GETDEL").arg(key)).await
     }
 
     async fn compare_and_delete(&self, key: &str, expected: Vec<u8>) -> Result<bool, IssuerdError> {
@@ -179,19 +241,9 @@ impl DistributedCache for RedisCache {
             return 0
             "#,
         );
-        let mut guard = self.conn.lock().await;
-        let result: i64 = match &mut *guard {
-            RedisConn::Single(conn) => {
-                script.key(key).arg(&expected).invoke_async(conn).await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis compare-delete failed: {e}"))
-                })?
-            }
-            RedisConn::Cluster(conn) => {
-                script.key(key).arg(&expected).invoke_async(conn).await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis cluster compare-delete failed: {e}"))
-                })?
-            }
-        };
+        let mut invocation = script.key(key);
+        invocation.arg(&expected);
+        let result: i64 = self.invoke("compare-delete", &invocation).await?;
         Ok(result == 1)
     }
 
@@ -210,20 +262,9 @@ impl DistributedCache for RedisCache {
             "#,
         );
         let ttl = ttl.map(|duration| duration.as_millis().to_string()).unwrap_or_default();
-        let mut guard = self.conn.lock().await;
-        let result: Option<String> =
-            match &mut *guard {
-                RedisConn::Single(conn) => {
-                    script.key(key).arg(&value).arg(ttl).invoke_async(conn).await.map_err(|e| {
-                        IssuerdError::ServerError(format!("redis create failed: {e}"))
-                    })?
-                }
-                RedisConn::Cluster(conn) => {
-                    script.key(key).arg(&value).arg(ttl).invoke_async(conn).await.map_err(|e| {
-                        IssuerdError::ServerError(format!("redis cluster create failed: {e}"))
-                    })?
-                }
-            };
+        let mut invocation = script.key(key);
+        invocation.arg(&value).arg(ttl);
+        let result: Option<String> = self.invoke("create", &invocation).await?;
         Ok(result.is_some())
     }
 
@@ -250,31 +291,9 @@ impl DistributedCache for RedisCache {
             "#,
         );
         let ttl = create_ttl.map(|duration| duration.as_millis().to_string()).unwrap_or_default();
-        let mut guard = self.conn.lock().await;
-        let result: i64 = match &mut *guard {
-            RedisConn::Single(conn) => script
-                .key(claim_key)
-                .key(create_key)
-                .arg(&expected)
-                .arg(&create_value)
-                .arg(ttl)
-                .invoke_async(conn)
-                .await
-                .map_err(|e| {
-                    IssuerdError::ServerError(format!("redis claim-create failed: {e}"))
-                })?,
-            RedisConn::Cluster(conn) => script
-                .key(claim_key)
-                .key(create_key)
-                .arg(&expected)
-                .arg(&create_value)
-                .arg(ttl)
-                .invoke_async(conn)
-                .await
-                .map_err(|e| {
-                    IssuerdError::ServerError(format!("redis cluster claim-create failed: {e}"))
-                })?,
-        };
+        let mut invocation = script.key(claim_key);
+        invocation.key(create_key).arg(&expected).arg(&create_value).arg(ttl);
+        let result: i64 = self.invoke("claim-create", &invocation).await?;
         Ok(result == 1)
     }
 
@@ -284,87 +303,37 @@ impl DistributedCache for RedisCache {
         expected: Option<Vec<u8>>,
         new: Vec<u8>,
     ) -> Result<bool, IssuerdError> {
-        let mut guard = self.conn.lock().await;
-        match &mut *guard {
-            RedisConn::Single(conn) => {
-                if let Some(expected_value) = expected {
-                    let script = redis::Script::new(
-                        r#"
+        let script = redis::Script::new(match expected {
+            Some(_) => {
+                r#"
                         if redis.call("get", KEYS[1]) == ARGV[1] then
                             redis.call("set", KEYS[1], ARGV[2], "KEEPTTL")
                             return 1
                         else
                             return 0
                         end
-                        "#,
-                    );
-                    let result: i64 = script
-                        .key(key)
-                        .arg(&expected_value)
-                        .arg(&new)
-                        .invoke_async(conn)
-                        .await
-                        .map_err(|e| IssuerdError::ServerError(format!("redis cas failed: {e}")))?;
-                    Ok(result == 1)
-                } else {
-                    let script = redis::Script::new(
-                        r#"
+                        "#
+            }
+            None => {
+                r#"
                         if redis.call("exists", KEYS[1]) == 0 then
                             redis.call("set", KEYS[1], ARGV[1])
                             return 1
                         else
                             return 0
                         end
-                        "#,
-                    );
-                    let result: i64 =
-                        script.key(key).arg(&new).invoke_async(conn).await.map_err(|e| {
-                            IssuerdError::ServerError(format!("redis cas failed: {e}"))
-                        })?;
-                    Ok(result == 1)
-                }
+                        "#
             }
-            RedisConn::Cluster(conn) => {
-                if let Some(expected_value) = expected {
-                    let script = redis::Script::new(
-                        r#"
-                        if redis.call("get", KEYS[1]) == ARGV[1] then
-                            redis.call("set", KEYS[1], ARGV[2], "KEEPTTL")
-                            return 1
-                        else
-                            return 0
-                        end
-                        "#,
-                    );
-                    let result: i64 = script
-                        .key(key)
-                        .arg(&expected_value)
-                        .arg(&new)
-                        .invoke_async(conn)
-                        .await
-                        .map_err(|e| {
-                            IssuerdError::ServerError(format!("redis cluster cas failed: {e}"))
-                        })?;
-                    Ok(result == 1)
-                } else {
-                    let script = redis::Script::new(
-                        r#"
-                        if redis.call("exists", KEYS[1]) == 0 then
-                            redis.call("set", KEYS[1], ARGV[1])
-                            return 1
-                        else
-                            return 0
-                        end
-                        "#,
-                    );
-                    let result: i64 =
-                        script.key(key).arg(&new).invoke_async(conn).await.map_err(|e| {
-                            IssuerdError::ServerError(format!("redis cluster cas failed: {e}"))
-                        })?;
-                    Ok(result == 1)
-                }
-            }
+        });
+        let mut invocation = script.key(key);
+        if let Some(expected_value) = &expected {
+            invocation.arg(expected_value);
+            invocation.arg(&new);
+        } else {
+            invocation.arg(&new);
         }
+        let result: i64 = self.invoke("cas", &invocation).await?;
+        Ok(result == 1)
     }
 
     async fn increment(&self, key: &str, ttl: Option<Duration>) -> Result<u64, IssuerdError> {
@@ -379,36 +348,13 @@ impl DistributedCache for RedisCache {
             return v
             "#,
         );
-        let mut guard = self.conn.lock().await;
-        let result: u64 = match &mut *guard {
-            RedisConn::Single(conn) => {
-                script.key(key).arg(&ttl_millis).invoke_async(conn).await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis increment failed: {e}"))
-                })?
-            }
-            RedisConn::Cluster(conn) => {
-                script.key(key).arg(&ttl_millis).invoke_async(conn).await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis cluster increment failed: {e}"))
-                })?
-            }
-        };
-        Ok(result)
+        let mut invocation = script.key(key);
+        invocation.arg(&ttl_millis);
+        self.invoke("increment", &invocation).await
     }
 
     async fn publish(&self, channel: &str, message: Vec<u8>) -> Result<(), IssuerdError> {
-        let mut guard = self.conn.lock().await;
-        match &mut *guard {
-            RedisConn::Single(conn) => redis::Cmd::publish(channel, message)
-                .query_async::<()>(conn)
-                .await
-                .map_err(|e| IssuerdError::ServerError(format!("redis publish failed: {e}")))?,
-            RedisConn::Cluster(conn) => {
-                redis::Cmd::publish(channel, message).query_async::<()>(conn).await.map_err(
-                    |e| IssuerdError::ServerError(format!("redis cluster publish failed: {e}")),
-                )?
-            }
-        }
-        Ok(())
+        self.query("publish", &redis::Cmd::publish(channel, message)).await
     }
 
     /// Uses `SCAN` with `MATCH <pattern>` and `COUNT 500`, iterating the
@@ -419,33 +365,13 @@ impl DistributedCache for RedisCache {
     /// the result covers only that node's keyspace (best-effort for admin
     /// views); the shipped deployment is single-node.
     async fn scan_keys(&self, pattern: &str) -> Result<Vec<String>, IssuerdError> {
-        let mut guard = self.conn.lock().await;
         let mut cursor = 0u64;
         let mut keys = Vec::new();
         loop {
             // SCAN replies with a (next-cursor, keys) tuple.
-            let (next, batch): (u64, Vec<String>) = match &mut *guard {
-                RedisConn::Single(conn) => redis::cmd("SCAN")
-                    .arg(cursor)
-                    .arg("MATCH")
-                    .arg(pattern)
-                    .arg("COUNT")
-                    .arg(500)
-                    .query_async(conn)
-                    .await
-                    .map_err(|e| IssuerdError::ServerError(format!("redis scan failed: {e}")))?,
-                RedisConn::Cluster(conn) => redis::cmd("SCAN")
-                    .arg(cursor)
-                    .arg("MATCH")
-                    .arg(pattern)
-                    .arg("COUNT")
-                    .arg(500)
-                    .query_async(conn)
-                    .await
-                    .map_err(|e| {
-                        IssuerdError::ServerError(format!("redis cluster scan failed: {e}"))
-                    })?,
-            };
+            let mut cmd = redis::cmd("SCAN");
+            cmd.arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(500);
+            let (next, batch): (u64, Vec<String>) = self.query("scan", &cmd).await?;
             keys.extend(batch);
             cursor = next;
             if cursor == 0 {
@@ -459,30 +385,55 @@ impl DistributedCache for RedisCache {
         channel: &str,
         handler: Box<dyn Fn(Vec<u8>) + Send + Sync>,
     ) -> Result<(), IssuerdError> {
-        match &self.client {
-            Some(client) => {
-                let mut pubsub = client.get_async_pubsub().await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis pubsub create failed: {e}"))
-                })?;
-                pubsub.subscribe(channel).await.map_err(|e| {
-                    IssuerdError::ServerError(format!("redis subscribe failed: {e}"))
-                })?;
-                let channel = channel.to_string();
-                tokio::spawn(async move {
-                    let mut stream = pubsub.into_on_message();
-                    while let Some(msg) = stream.next().await {
-                        let payload: Result<Vec<u8>, _> = msg.get_payload();
-                        if let Ok(payload) = payload {
-                            handler(payload);
-                        }
+        let Some(client) = &self.single_client else {
+            return Err(IssuerdError::ServerError("cluster pub/sub not yet implemented".into()));
+        };
+        let handler: Arc<dyn Fn(Vec<u8>) + Send + Sync> = Arc::from(handler);
+        let client = client.clone();
+        let channel = channel.to_string();
+        tokio::spawn(async move {
+            // The pub/sub connection dies together with the Redis server
+            // (restart, failover); re-establish the subscription instead of
+            // silently stopping event delivery.
+            loop {
+                match pubsub_loop(&client, &channel, &handler).await {
+                    Ok(()) => {
+                        warn!(channel = %channel, "redis pub/sub stream ended; resubscribing")
                     }
-                    warn!(channel = %channel, "Redis pub/sub task ended unexpectedly");
-                });
-                Ok(())
+                    Err(err) => {
+                        warn!(channel = %channel, error = %err, "redis pub/sub interrupted; resubscribing")
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            None => Err(IssuerdError::ServerError("cluster pub/sub not yet implemented".into())),
+        });
+        Ok(())
+    }
+}
+
+/// Run one pub/sub subscription until the stream ends or the connection
+/// breaks; the caller loop resubscribes.
+async fn pubsub_loop(
+    client: &redis::Client,
+    channel: &str,
+    handler: &Arc<dyn Fn(Vec<u8>) + Send + Sync>,
+) -> Result<(), IssuerdError> {
+    let mut pubsub = client
+        .get_async_pubsub()
+        .await
+        .map_err(|e| IssuerdError::ServerError(format!("redis pubsub create failed: {e}")))?;
+    pubsub
+        .subscribe(channel)
+        .await
+        .map_err(|e| IssuerdError::ServerError(format!("redis subscribe failed: {e}")))?;
+    let mut stream = pubsub.into_on_message();
+    while let Some(msg) = stream.next().await {
+        let payload: Result<Vec<u8>, _> = msg.get_payload();
+        if let Ok(payload) = payload {
+            handler(payload);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -525,6 +476,37 @@ mod tests {
         assert!(redacted.contains("redis://***@cache:6379"));
     }
 
+    #[test]
+    fn reconnectable_classifies_connection_and_server_errors() {
+        // Broken pipe / connection reset after a Redis restart must trigger
+        // reconnect-and-retry; server-side errors must surface unchanged.
+        let io: redis::RedisError =
+            (redis::ErrorKind::Io, "I/O error", "broken pipe".to_string()).into();
+        assert!(reconnectable(&io), "broken pipe must be reconnectable: {io}");
+
+        let response: redis::RedisError = (
+            redis::ErrorKind::Server(redis::ServerErrorKind::ResponseError),
+            "response error",
+            "WRONGTYPE Operation against a key holding the wrong kind of value".to_string(),
+        )
+            .into();
+        assert!(
+            !reconnectable(&response),
+            "server-side errors must not trigger a reconnect: {response}"
+        );
+
+        let wrong_type: redis::RedisError = (
+            redis::ErrorKind::UnexpectedReturnType,
+            "unexpected return type",
+            "string value".to_string(),
+        )
+            .into();
+        assert!(
+            !reconnectable(&wrong_type),
+            "type errors must not trigger a reconnect: {wrong_type}"
+        );
+    }
+
     async fn setup_redis() -> (RedisCache, testcontainers::ContainerAsync<GenericImage>) {
         let img = GenericImage::new("redis", "7-alpine")
             .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
@@ -533,6 +515,24 @@ mod tests {
         let host = container.get_host().await.expect("host");
         let port = container.get_host_port_ipv4(6379).await.expect("port");
         let url = format!("redis://{host}:{port}");
+        let cache = RedisCache::connect(&url).await.expect("redis connect");
+        (cache, container)
+    }
+
+    /// Restart regression rigs pin a fixed host port: testcontainers rolls
+    /// the ephemeral published port when a container is stopped and started
+    /// again, which would stale the cache's URL (production Redis addresses
+    /// are stable, so `RedisCache` reconnects to the same URL by design).
+    async fn setup_redis_on_port(
+        host_port: u16,
+    ) -> (RedisCache, testcontainers::ContainerAsync<GenericImage>) {
+        use testcontainers::core::ContainerPort;
+        use testcontainers::ImageExt;
+        let img = GenericImage::new("redis", "7-alpine")
+            .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+            .with_mapped_port(host_port, ContainerPort::Tcp(6379));
+        let container = img.start().await.expect("redis container start");
+        let url = format!("redis://127.0.0.1:{host_port}");
         let cache = RedisCache::connect(&url).await.expect("redis connect");
         (cache, container)
     }
@@ -816,5 +816,78 @@ mod tests {
             let pattern = format!("{}*", issuerd_core::escape_scan_pattern(&prefix));
             assert_eq!(cache.scan_keys(&pattern).await.unwrap(), vec![format!("{prefix}otp")]);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Docker"]
+    async fn redis_reconnects_after_server_restart() {
+        let (cache, container) = setup_redis_on_port(36379).await;
+        cache.set("k", b"v".to_vec(), None).await.unwrap();
+        assert_eq!(cache.get("k").await.unwrap(), Some(b"v".to_vec()));
+
+        container.stop_with_timeout(Some(1)).await.expect("stop redis");
+        // While the server is down every operation surfaces an error (no panic).
+        assert!(cache.get("k").await.is_err());
+
+        container.start().await.expect("start redis");
+
+        // Operations keep failing while Redis is down; once it answers again,
+        // the next call must succeed through the reconnect path without
+        // recreating the cache. Poll readiness instead of racing the server's
+        // startup (Docker Desktop re-binds the published port asynchronously).
+        let mut healed = false;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if cache.get("k").await.is_ok() {
+                healed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert!(healed, "cache did not self-heal after the Redis restart");
+
+        // The new connection keeps working for writes and scripts.
+        cache.set("k2", b"v2".to_vec(), Some(Duration::from_secs(60))).await.unwrap();
+        assert_eq!(cache.get("k2").await.unwrap(), Some(b"v2".to_vec()));
+        assert_eq!(cache.increment("ctr", None).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Docker"]
+    async fn redis_pub_sub_resubscribes_after_server_restart() {
+        let (cache, container) = setup_redis_on_port(36380).await;
+        let received = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&received);
+        cache
+            .subscribe(
+                "chan-restart",
+                Box::new(move |_msg| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cache.publish("chan-restart", b"before".to_vec()).await.unwrap();
+
+        container.stop_with_timeout(Some(1)).await.expect("stop redis");
+        container.start().await.expect("start redis");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut redelivered = false;
+        while Instant::now() < deadline {
+            // Publishes while the server is still coming back fail; keep trying.
+            let _ = cache.publish("chan-restart", b"after".to_vec()).await;
+            if received.load(Ordering::SeqCst) >= 2 {
+                redelivered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert!(
+            redelivered,
+            "expected the handler to receive a message after resubscribe, got {}",
+            received.load(Ordering::SeqCst)
+        );
     }
 }
