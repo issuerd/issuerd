@@ -11,6 +11,21 @@ use futures::StreamExt;
 use issuerd_core::{DistributedCache, IssuerdError};
 use tracing::{error, info, instrument, warn};
 
+/// Bounds on connection setup and in-flight commands. redis-rs applies no
+/// default timeout, so without these a black-holed Redis address (or a dead
+/// peer whose connection never errors) would stall `/ready` and every cache
+/// caller indefinitely while the global connection mutex is held.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Connection configuration for single-node mode (initial connect and every
+/// reconnect after a dropped connection).
+fn connection_config() -> redis::AsyncConnectionConfig {
+    redis::AsyncConnectionConfig::new()
+        .set_connection_timeout(Some(CONNECTION_TIMEOUT))
+        .set_response_timeout(Some(RESPONSE_TIMEOUT))
+}
+
 enum RedisConn {
     Single(redis::aio::MultiplexedConnection),
     Cluster(redis::cluster_async::ClusterConnection),
@@ -80,11 +95,14 @@ impl RedisCache {
             error!(error = %e, "redis client creation failed");
             IssuerdError::ServerError(format!("redis client create failed: {e}"))
         })?;
-        let conn = client.get_multiplexed_async_connection().await.map_err(|e| {
-            let e = sanitized_error(&e, &[redis_url]);
-            error!(error = %e, "redis connection failed");
-            IssuerdError::ServerError(format!("redis connection failed: {e}"))
-        })?;
+        let conn = client
+            .get_multiplexed_async_connection_with_config(&connection_config())
+            .await
+            .map_err(|e| {
+                let e = sanitized_error(&e, &[redis_url]);
+                error!(error = %e, "redis connection failed");
+                IssuerdError::ServerError(format!("redis connection failed: {e}"))
+            })?;
         Ok(Self {
             single_client: Some(client),
             cluster_client: None,
@@ -95,12 +113,16 @@ impl RedisCache {
     #[instrument(skip_all)]
     pub async fn connect_cluster(nodes: &[String]) -> Result<Self, IssuerdError> {
         info!("connecting to Redis cluster");
-        let client = redis::cluster::ClusterClient::new(nodes.to_vec()).map_err(|e| {
-            let urls: Vec<&str> = nodes.iter().map(String::as_str).collect();
-            let e = sanitized_error(&e, &urls);
-            error!(error = %e, "redis cluster client creation failed");
-            IssuerdError::ServerError(format!("redis cluster client create failed: {e}"))
-        })?;
+        let client = redis::cluster::ClusterClient::builder(nodes.to_vec())
+            .connection_timeout(CONNECTION_TIMEOUT)
+            .response_timeout(RESPONSE_TIMEOUT)
+            .build()
+            .map_err(|e| {
+                let urls: Vec<&str> = nodes.iter().map(String::as_str).collect();
+                let e = sanitized_error(&e, &urls);
+                error!(error = %e, "redis cluster client creation failed");
+                IssuerdError::ServerError(format!("redis cluster client create failed: {e}"))
+            })?;
         let conn = client.get_async_connection().await.map_err(|e| {
             let urls: Vec<&str> = nodes.iter().map(String::as_str).collect();
             let e = sanitized_error(&e, &urls);
@@ -124,10 +146,13 @@ impl RedisCache {
                 let client = self.single_client.as_ref().ok_or_else(|| {
                     IssuerdError::ServerError("redis reconnect failed: no client configured".into())
                 })?;
-                let conn = client.get_multiplexed_async_connection().await.map_err(|e| {
-                    error!(error = %e, "redis reconnect failed");
-                    IssuerdError::ServerError(format!("redis reconnect failed: {e}"))
-                })?;
+                let conn = client
+                    .get_multiplexed_async_connection_with_config(&connection_config())
+                    .await
+                    .map_err(|e| {
+                        error!(error = %e, "redis reconnect failed");
+                        IssuerdError::ServerError(format!("redis reconnect failed: {e}"))
+                    })?;
                 *guard = RedisConn::Single(conn);
                 Ok(())
             }
@@ -394,7 +419,9 @@ impl DistributedCache for RedisCache {
         tokio::spawn(async move {
             // The pub/sub connection dies together with the Redis server
             // (restart, failover); re-establish the subscription instead of
-            // silently stopping event delivery.
+            // silently stopping event delivery. Capped exponential backoff
+            // keeps a down server from producing a WARN every second.
+            let mut backoff = Duration::from_millis(250);
             loop {
                 match pubsub_loop(&client, &channel, &handler).await {
                     Ok(()) => {
@@ -404,7 +431,8 @@ impl DistributedCache for RedisCache {
                         warn!(channel = %channel, error = %err, "redis pub/sub interrupted; resubscribing")
                     }
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(5));
             }
         });
         Ok(())
@@ -535,6 +563,22 @@ mod tests {
         let url = format!("redis://127.0.0.1:{host_port}");
         let cache = RedisCache::connect(&url).await.expect("redis connect");
         (cache, container)
+    }
+
+    #[tokio::test]
+    async fn connect_to_unreachable_address_fails_within_connection_timeout() {
+        // TEST-NET-3 (203.0.113.0/24) is reserved and unroutable: the TCP SYN
+        // is dropped. Without a configured connection timeout this connect
+        // would hang indefinitely; it must fail within CONNECTION_TIMEOUT
+        // (plus generous slack for slow CI hosts).
+        let started = Instant::now();
+        let result = RedisCache::connect("redis://203.0.113.1:6379").await;
+        assert!(result.is_err(), "connecting to an unroutable address must fail");
+        assert!(
+            started.elapsed() < CONNECTION_TIMEOUT + Duration::from_secs(20),
+            "connect must be bounded by the configured timeout, took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
