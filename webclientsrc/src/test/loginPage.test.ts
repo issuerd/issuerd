@@ -167,6 +167,31 @@ describe('login page initialization', () => {
   })
 })
 
+describe('login form submission', () => {
+  it('disables the button and rejects duplicate submissions while pending', async () => {
+    await loadLoginPage()
+    const form = document.getElementById('login-form') as HTMLFormElement
+    const submitButton = document.getElementById('login-submit') as HTMLButtonElement
+    const defaultPrevented: boolean[] = []
+    form.addEventListener('submit', (event) => {
+      defaultPrevented.push(event.defaultPrevented)
+      event.preventDefault()
+    })
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+    expect(submitButton.disabled).toBe(true)
+    expect(submitButton.getAttribute('aria-busy')).toBe('true')
+    expect(submitButton.querySelectorAll('.spinner')).toHaveLength(1)
+    expect(submitButton.querySelector('.spinner')?.getAttribute('aria-hidden')).toBe('true')
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+    expect(defaultPrevented).toEqual([false, true])
+    expect(submitButton.querySelectorAll('.spinner')).toHaveLength(1)
+  })
+})
+
 describe('login page context loading', () => {
   it('applies localization and inserts the theme after the inline style', async () => {
     await loadLoginPage({

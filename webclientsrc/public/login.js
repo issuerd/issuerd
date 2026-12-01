@@ -83,6 +83,21 @@
         document.getElementById('execution_id').value = executionId;
         document.getElementById('realm').value = realm;
         document.getElementById('login-form').action = '/api/v1/auth/login?realm=' + encodeURIComponent(realm);
+        var submitting = false;
+        form.addEventListener('submit', function (event) {
+            if (submitting) {
+                event.preventDefault();
+                return;
+            }
+            submitting = true;
+            var submitButton = document.getElementById('login-submit');
+            submitButton.disabled = true;
+            submitButton.setAttribute('aria-busy', 'true');
+            var spinner = document.createElement('span');
+            spinner.className = 'spinner';
+            spinner.setAttribute('aria-hidden', 'true');
+            submitButton.appendChild(spinner);
+        });
     }
 
     // Login context: one request for the theme stylesheet, localized
