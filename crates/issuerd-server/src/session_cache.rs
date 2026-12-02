@@ -307,7 +307,10 @@ pub async fn revoke_remember_token(
         Err(issuerd_core::IssuerdError::InvalidRequest(_)) => return Ok(()),
         Err(e) => return Err(e),
     };
-    let remaining = claims.exp.saturating_add(60).saturating_sub(chrono::Utc::now().timestamp());
+    let remaining = claims
+        .exp
+        .saturating_add(60)
+        .saturating_sub(issuerd_core::Timestamp::now().timestamp());
     if remaining <= 0 {
         return Ok(());
     }
@@ -383,9 +386,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         }

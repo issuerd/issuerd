@@ -279,7 +279,7 @@ fn output(value: impl serde::Serialize) -> Result<Value, McpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use issuerd_core::{
         AccessTokenClaims, Alias, Audience, AuthMethod, Client, ClientAuthenticatorType,
         ClientProtocol, Consent, Credential, CredentialId, CredentialType, Email,
@@ -305,7 +305,7 @@ mod tests {
         let realm = state.storage.get_realm_by_name("master").await.unwrap().unwrap();
         let realm_id = realm.id.clone();
         let user_id = UserId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let user = User {
             id: user_id.clone(),
             realm_id: realm_id.clone(),
@@ -532,9 +532,9 @@ mod tests {
                     auth_method: AuthMethod::Password,
                     remember_me: false,
                     offline: false,
-                    started: Utc::now(),
-                    last_session_refresh: Utc::now(),
-                    auth_time: Utc::now(),
+                    started: Timestamp::now(),
+                    last_session_refresh: Timestamp::now(),
+                    auth_time: Timestamp::now(),
                     impersonator: None,
                     clients: Vec::new(),
                 },

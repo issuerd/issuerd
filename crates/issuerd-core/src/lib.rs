@@ -21,6 +21,7 @@ pub mod provision;
 pub mod roles;
 pub mod scope;
 pub mod service_account;
+pub mod timestamp;
 pub mod traits;
 pub mod typestate;
 pub mod urls;
@@ -69,6 +70,7 @@ pub use provision::{
 };
 pub use roles::{effective_group_roles, effective_user_roles, expand_composites, list_all_roles};
 pub use scope::{Scope, OFFLINE_ACCESS_SCOPE};
+pub use timestamp::{Timestamp, TimestampParseError};
 pub use traits::*;
 pub use webhooks::{
     redact_admin_representation, validate_webhook_filters, validate_webhook_url,

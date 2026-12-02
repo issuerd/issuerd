@@ -31,7 +31,7 @@ fn revoke_path(realm: &str) -> String {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    issuerd_core::Timestamp::now().timestamp()
 }
 
 // ---------------------------------------------------------------------------

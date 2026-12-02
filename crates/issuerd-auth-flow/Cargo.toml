@@ -21,7 +21,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 mockall = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
 argon2 = { workspace = true }
 base64 = { workspace = true }
 subtle = { workspace = true }

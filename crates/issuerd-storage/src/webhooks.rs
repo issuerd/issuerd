@@ -120,7 +120,7 @@ pub async fn publish_admin_event(
 mod tests {
     use super::*;
     use crate::InMemoryStorage;
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
 
     fn realm() -> Realm {
         Realm {
@@ -172,7 +172,7 @@ mod tests {
             event_types: filters.iter().map(|value| value.to_string()).collect(),
             include_representation,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -206,7 +206,7 @@ mod tests {
         let event = Event {
             id: EventId::new("event-1").unwrap(),
             realm_id: realm.id.clone(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: EventType::Login,
             ip_address: None,
             client_id: Some(ClientId::new("client-uuid").unwrap()),
@@ -264,7 +264,7 @@ mod tests {
             resource_path: "realms/demo".to_string(),
             representation: Some(representation),
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         assert_eq!(publish_admin_event(&storage, &event).await.unwrap(), 2);
         let deliveries = storage
@@ -329,7 +329,7 @@ mod tests {
         let event = Event {
             id: EventId::new("event-1").unwrap(),
             realm_id: realm.id,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: EventType::Login,
             ip_address: None,
             client_id: None,

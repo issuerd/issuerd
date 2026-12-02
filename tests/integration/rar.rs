@@ -505,7 +505,7 @@ async fn rar_jar_roundtrip() {
         &serde_json::json!({
             "iss": client.client_id.as_ref(),
             "aud": "http://localhost:8080/realms/rar-jar".to_string(),
-            "exp": chrono::Utc::now().timestamp() + 300,
+            "exp": issuerd_core::Timestamp::now().timestamp() + 300,
             "response_type": "code",
             "client_id": client.client_id.as_ref(),
             "redirect_uri": REDIRECT_URI,

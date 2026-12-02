@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AdminEventQuery, EventQuery, OperationType, Pagination, RealmId, ResourceType, UserId,
 };
@@ -30,13 +30,13 @@ use crate::{
 /// `now - expiration` count as expired even when the caller requested an
 /// earlier start.
 fn clamp_date_from(
-    requested: Option<chrono::DateTime<Utc>>,
+    requested: Option<issuerd_core::Timestamp>,
     expiration_secs: i64,
-) -> Option<chrono::DateTime<Utc>> {
+) -> Option<issuerd_core::Timestamp> {
     if expiration_secs <= 0 {
         return requested;
     }
-    let cutoff = Utc::now() - chrono::Duration::seconds(expiration_secs);
+    let cutoff = Timestamp::now() - time::Duration::seconds(expiration_secs);
     Some(requested.map_or(cutoff, |from| from.max(cutoff)))
 }
 
@@ -48,14 +48,12 @@ fn build_event_query(params: EventQueryParams, expiration_secs: i64) -> EventQue
         date_from: clamp_date_from(
             params
                 .date_from
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-                .map(|dt| dt.with_timezone(&Utc)),
+                .and_then(|s| issuerd_core::Timestamp::parse_from_rfc3339(&s).ok()),
             expiration_secs,
         ),
         date_to: params
             .date_to
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-            .map(|dt| dt.with_timezone(&Utc)),
+            .and_then(|s| issuerd_core::Timestamp::parse_from_rfc3339(&s).ok()),
         pagination: Pagination::new(params.first, params.max),
     }
 }
@@ -68,14 +66,12 @@ fn build_admin_event_query(params: AdminEventQueryParams, expiration_secs: i64) 
         date_from: clamp_date_from(
             params
                 .date_from
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-                .map(|dt| dt.with_timezone(&Utc)),
+                .and_then(|s| issuerd_core::Timestamp::parse_from_rfc3339(&s).ok()),
             expiration_secs,
         ),
         date_to: params
             .date_to
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-            .map(|dt| dt.with_timezone(&Utc)),
+            .and_then(|s| issuerd_core::Timestamp::parse_from_rfc3339(&s).ok()),
         pagination: Pagination::new(params.first, params.max),
     }
 }
@@ -462,7 +458,7 @@ mod tests {
         let ev = issuerd_core::Event {
             id: issuerd_core::EventId::new("event-1").unwrap(),
             realm_id: realm.id.clone(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: issuerd_core::EventType::Login,
             ip_address: None,
             client_id: None,
@@ -504,7 +500,7 @@ mod tests {
         };
         state.storage.create_realm(&realm).await.unwrap();
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let ev = issuerd_core::Event {
             id: issuerd_core::EventId::new("event-1").unwrap(),
             realm_id: realm.id.clone(),
@@ -519,8 +515,8 @@ mod tests {
         };
         state.storage.save_event(&realm.id, &ev).await.unwrap();
 
-        let from = (now - chrono::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let to = (now + chrono::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let from = (now - time::Duration::hours(1)).to_rfc3339();
+        let to = (now + time::Duration::hours(1)).to_rfc3339();
         let uri = format!("/admin/realms/test/events?date_from={from}&date_to={to}");
 
         let response = app
@@ -575,7 +571,7 @@ mod tests {
             resource_path: "users/user-1".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         state.storage.save_admin_event(&ev).await.unwrap();
 
@@ -622,7 +618,7 @@ mod tests {
             resource_path: "users/user-1".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         let ev2 = issuerd_core::AdminEvent {
             id: issuerd_core::EventId::new("ae-2").unwrap(),
@@ -635,7 +631,7 @@ mod tests {
             resource_path: "clients/client-1".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         state.storage.save_admin_event(&ev1).await.unwrap();
         state.storage.save_admin_event(&ev2).await.unwrap();
@@ -689,7 +685,7 @@ mod tests {
             resource_path: "realms/test".to_string(),
             representation: Some(representation),
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         state.storage.save_admin_event(&event).await.unwrap();
 
@@ -755,7 +751,7 @@ mod tests {
     fn sample_event(
         id: &str,
         realm_id: &issuerd_core::RealmId,
-        event_time: chrono::DateTime<Utc>,
+        event_time: issuerd_core::Timestamp,
     ) -> issuerd_core::Event {
         issuerd_core::Event {
             id: issuerd_core::EventId::new(id).unwrap(),
@@ -783,7 +779,7 @@ mod tests {
             resource_path: "users/user-1".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         }
     }
 
@@ -914,12 +910,12 @@ mod tests {
         realm.events_expiration_secs = 3600;
         create_test_realm(&state, realm.clone()).await;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         state
             .storage
             .save_event(
                 &realm.id,
-                &sample_event("ev-old", &realm.id, now - chrono::Duration::days(2)),
+                &sample_event("ev-old", &realm.id, now - time::Duration::days(2)),
             )
             .await
             .unwrap();
@@ -938,7 +934,7 @@ mod tests {
         assert_eq!(reps[0].id.as_deref(), Some("ev-fresh"));
 
         // An explicit date_from older than the cutoff is clamped to the cutoff.
-        let from = (now - chrono::Duration::days(3)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let from = (now - time::Duration::days(3)).to_rfc3339();
         let (status, body) =
             call(app, "GET", &format!("/admin/realms/test/events?date_from={from}&max=50"), None)
                 .await;
@@ -958,12 +954,12 @@ mod tests {
         let realm = test_realm();
         create_test_realm(&state, realm.clone()).await;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         state
             .storage
             .save_event(
                 &realm.id,
-                &sample_event("ev-old", &realm.id, now - chrono::Duration::days(2)),
+                &sample_event("ev-old", &realm.id, now - time::Duration::days(2)),
             )
             .await
             .unwrap();
@@ -991,7 +987,7 @@ mod tests {
         create_test_realm(&state, realm.clone()).await;
         state
             .storage
-            .save_event(&realm.id, &sample_event("ev-1", &realm.id, Utc::now()))
+            .save_event(&realm.id, &sample_event("ev-1", &realm.id, Timestamp::now()))
             .await
             .unwrap();
 
@@ -1134,8 +1130,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         state.storage.create_user(realm_id, &user).await.unwrap();
     }
@@ -1150,7 +1146,7 @@ mod tests {
         create_test_realm(&state, test_realm()).await;
 
         let realm = test_realm();
-        let now = Utc::now();
+        let now = Timestamp::now();
         state
             .storage
             .save_event(&realm.id, &sample_event("ev-1", &realm.id, now))
@@ -1190,12 +1186,12 @@ mod tests {
         realm.events_expiration_secs = 3600;
         create_test_realm(&state, realm.clone()).await;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         state
             .storage
             .save_event(
                 &realm.id,
-                &sample_event("ev-old", &realm.id, now - chrono::Duration::days(2)),
+                &sample_event("ev-old", &realm.id, now - time::Duration::days(2)),
             )
             .await
             .unwrap();
@@ -1257,7 +1253,7 @@ mod tests {
         create_test_realm(&state, realm.clone()).await;
         create_test_user(&state, &realm.id, "user-1", "alice").await;
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         // Existing user: username resolved from storage; session id exposed.
         let mut ev1 = sample_event("ev-1", &realm.id, now);
         ev1.user_id = Some(issuerd_core::UserId::new("user-1").unwrap());

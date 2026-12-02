@@ -32,21 +32,21 @@ yanked = "deny"
 # compatibility change, and the lockfile selects libsqlite3-sys 0.40.0, beyond
 # the required 0.39 fix. No ignore remains for this advisory.
 #
-# Two temporary, narrowly scoped exceptions:
+# RUSTSEC-2026-0543 is not present in the active graph: public models use the
+# UTC Timestamp newtype backed by time, SQLx uses its time integration, and rmcp
+# 3.12 does not enable chrono. Cargo audit still needs a lockfile-only exception
+# for the inactive optional serde_with edge through dev-only testcontainers;
+# cargo deny needs no chrono ignore.
+#
+# One temporary, narrowly scoped exception:
 # - RUSTSEC-2026-0440 is an informational unmaintained-crate notice, not a
 #   vulnerability. astral-tokio-tar is reachable only through the dev-only
 #   testcontainers 0.28.0 dependency and is not shipped in the daemon. There
 #   is no patched testcontainers release yet; upstream replacement work is
 #   https://github.com/testcontainers/testcontainers-rs/pull/1006.
 #   Remove this ignore when a release with the replacement lands.
-# - RUSTSEC-2026-0543 is an informational unmaintained-crate notice, not a
-#   vulnerability. No chrono release can resolve an all-versions unmaintained
-#   notice. rmcp 3.12.0 makes its chrono dependency optional, but Issuerd's
-#   public timestamp models and SQLx integration still use chrono. A future
-#   timestamp migration needs its own compatibility review.
 ignore = [
     { id = "RUSTSEC-2026-0440", reason = "Dev-only via testcontainers 0.28.0; unmaintained notice with replacement pending upstream in testcontainers#1006" },
-    { id = "RUSTSEC-2026-0543", reason = "Informational unmaintained notice only; no patched chrono release exists; rmcp 3.12 makes chrono optional, but Issuerd public models and SQLx still require a separate timestamp migration" },
 ]
 
 # --- License checks ---

@@ -720,7 +720,7 @@ async fn set_user_password(
         id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: CredentialType::Password,
         user_label: Some("Password".to_string()),
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: hash.into_bytes(),
         credential_data,
         priority: 1,
@@ -1440,8 +1440,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm.id, &user).await.unwrap();
         (realm.name.to_string(), user.id.to_string())
@@ -2075,9 +2075,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -2473,7 +2473,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("imported-pbkdf2").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"$pbkdf2-sha256$i=27500$a2V5Y2xvYWstc2FsdA$fZsA3lrhB3Lu++1OVC26KsBFQNHNEbwPfTA1tUW4dEg".to_vec(),
             credential_data: serde_json::json!({
                 "hash_algorithm": "pbkdf2-sha256",
@@ -3182,8 +3182,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &bob).await.unwrap();
 

@@ -149,7 +149,7 @@ fn check_claims(
     // jsonwebtoken does not validate iat: reject objects dated in the future
     // (beyond leeway).
     if let Some(iat) = claims.get("iat").and_then(|v| v.as_i64()) {
-        let now = chrono::Utc::now().timestamp();
+        let now = issuerd_core::Timestamp::now().timestamp();
         if iat > now + requirements.leeway_secs as i64 {
             return Err(invalid());
         }
@@ -177,7 +177,7 @@ mod tests {
     }
 
     fn now() -> i64 {
-        chrono::Utc::now().timestamp()
+        issuerd_core::Timestamp::now().timestamp()
     }
 
     fn valid_claims() -> serde_json::Value {
@@ -347,7 +347,7 @@ mod tests {
     fn iat_at_future_leeway_boundary_accepted() {
         // The future-iat guard is inclusive: `iat` exactly `leeway_secs` ahead
         // of now is still acceptable clock skew. `check_claims` reads
-        // `Utc::now()` itself, so the boundary only holds exactly when
+        // `Timestamp::now()` itself, so the boundary only holds exactly when
         // sign+validate complete within a single wall-clock second — retry
         // until one iteration does (outcome is deterministic once the
         // same-second condition holds; only the attempt count varies).

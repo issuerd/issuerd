@@ -510,7 +510,10 @@ fn step_up_required_response(
     let challenge = format!(
         "DPoP error=\"insufficient_user_authentication\", resource_metadata=\"{metadata}\", algs=\"{algs}\""
     );
-    let expires_in = operation.expires_at.saturating_sub(chrono::Utc::now().timestamp()).max(0);
+    let expires_in = operation
+        .expires_at
+        .saturating_sub(issuerd_core::Timestamp::now().timestamp())
+        .max(0);
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, challenge)],
@@ -1366,7 +1369,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         state
             .storage
             .create_user_session(
@@ -1617,7 +1620,7 @@ mod tests {
         let url = format!("{}/realms/master/mcp", server.base_url);
         let admin = admin_user(&server.state).await;
         let admin_token = issue_token(&server.state, &admin, &["view-realm"], "mcp:read").await;
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let reader = User {
             id: UserId::new("client-reader").unwrap(),
             realm_id: issuerd_core::RealmId::new("master").unwrap(),

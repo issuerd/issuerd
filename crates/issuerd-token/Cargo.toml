@@ -18,7 +18,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 ring = { workspace = true }
 jsonwebtoken = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
 mockall = { workspace = true }
 async-trait = { workspace = true }
 openssl = { workspace = true }

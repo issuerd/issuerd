@@ -5,9 +5,10 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
+use time::OffsetDateTime;
 
 use crate::db_types::to_uuid;
 use crate::postgres::PostgresStorage;
@@ -22,7 +23,7 @@ struct PgWebhookSubscription {
     event_types: serde_json::Value,
     include_representation: bool,
     created_by: Option<uuid::Uuid>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow)]
@@ -35,13 +36,13 @@ struct PgWebhookDelivery {
     payload: String,
     status: String,
     attempts: i32,
-    next_attempt_at: DateTime<Utc>,
+    next_attempt_at: OffsetDateTime,
     lease_owner: Option<String>,
-    lease_expires_at: Option<DateTime<Utc>>,
+    lease_expires_at: Option<OffsetDateTime>,
     last_error: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    delivered_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+    delivered_at: Option<OffsetDateTime>,
 }
 
 fn subscription_from_row(row: PgWebhookSubscription) -> Result<WebhookSubscription, IssuerdError> {
@@ -55,7 +56,7 @@ fn subscription_from_row(row: PgWebhookSubscription) -> Result<WebhookSubscripti
             .map_err(|e| IssuerdError::ServerError(format!("webhook filters: {e}")))?,
         include_representation: row.include_representation,
         created_by: row.created_by.map(|id| UserId::new(id.to_string())).transpose()?,
-        created_at: row.created_at,
+        created_at: row.created_at.into(),
     })
 }
 
@@ -80,13 +81,13 @@ fn delivery_from_row(row: PgWebhookDelivery) -> Result<WebhookDelivery, IssuerdE
         status,
         attempts: u32::try_from(row.attempts)
             .map_err(|_| IssuerdError::ServerError("negative webhook attempts".into()))?,
-        next_attempt_at: row.next_attempt_at,
+        next_attempt_at: row.next_attempt_at.into(),
         lease_owner: row.lease_owner,
-        lease_expires_at: row.lease_expires_at,
+        lease_expires_at: row.lease_expires_at.map(Into::into),
         last_error: row.last_error,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-        delivered_at: row.delivered_at,
+        created_at: row.created_at.into(),
+        updated_at: row.updated_at.into(),
+        delivered_at: row.delivered_at.map(Into::into),
     })
 }
 
@@ -156,7 +157,7 @@ impl PostgresStorage {
         )
         .bind(subscription.include_representation)
         .bind(subscription.created_by.as_ref().map(|id| to_uuid(id.as_ref())).transpose()?)
-        .bind(subscription.created_at)
+        .bind(subscription.created_at.into_offset_date_time())
         .execute(self.pool())
         .await
         .map_err(crate::postgres::sqlx_err)?;
@@ -213,7 +214,7 @@ impl PostgresStorage {
         )
         .bind(subscription.include_representation)
         .bind(subscription.created_by.as_ref().map(|id| to_uuid(id.as_ref())).transpose()?)
-        .bind(subscription.created_at)
+        .bind(subscription.created_at.into_offset_date_time())
         .execute(self.pool())
         .await
         .map_err(crate::postgres::sqlx_err)?;
@@ -249,7 +250,7 @@ impl PostgresStorage {
         if select_subscription(self.pool(), realm, subscription_id).await?.is_none() {
             return Err(IssuerdError::NotFound);
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         let inserted = sqlx::query_scalar::<_, i64>(
             "INSERT INTO webhook_deliveries (
                 id, subscription_id, event_id, payload, status, attempts,
@@ -264,7 +265,7 @@ impl PostgresStorage {
             serde_json::to_string(event)
                 .map_err(|e| IssuerdError::ServerError(format!("webhook payload: {e}")))?,
         )
-        .bind(now)
+        .bind(now.into_offset_date_time())
         .fetch_optional(self.pool())
         .await
         .map_err(crate::postgres::sqlx_err)?;
@@ -277,9 +278,9 @@ impl PostgresStorage {
         limit: u32,
         lease_duration: Duration,
     ) -> Result<Vec<WebhookDeliveryTask>, IssuerdError> {
-        let lease_duration = chrono::Duration::from_std(lease_duration)
+        let lease_duration = time::Duration::try_from(lease_duration)
             .map_err(|e| IssuerdError::InvalidRequest(format!("invalid webhook lease: {e}")))?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let lease_expires_at = now.checked_add_signed(lease_duration).ok_or_else(|| {
             IssuerdError::InvalidRequest("webhook lease overflows timestamp".into())
         })?;
@@ -289,7 +290,7 @@ impl PostgresStorage {
                 status = 'pending', lease_owner = NULL, lease_expires_at = NULL, updated_at = $1
             WHERE status = 'in_progress' AND lease_expires_at <= $1",
         )
-        .bind(now)
+        .bind(now.into_offset_date_time())
         .execute(&mut *tx)
         .await
         .map_err(crate::postgres::sqlx_err)?;
@@ -299,7 +300,7 @@ impl PostgresStorage {
             WHERE d.status = 'pending' AND d.next_attempt_at <= $1 AND s.enabled = TRUE
             ORDER BY d.sequence LIMIT $2 FOR UPDATE OF d SKIP LOCKED",
         )
-        .bind(now)
+        .bind(now.into_offset_date_time())
         .bind(i64::from(limit))
         .fetch_all(&mut *tx)
         .await
@@ -316,8 +317,8 @@ impl PostgresStorage {
             )
             .bind(row.id)
             .bind(&lease_owner)
-            .bind(lease_expires_at)
-            .bind(now)
+            .bind(lease_expires_at.into_offset_date_time())
+            .bind(now.into_offset_date_time())
             .execute(&mut *tx)
             .await
             .map_err(crate::postgres::sqlx_err)?;
@@ -342,7 +343,7 @@ impl PostgresStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
     ) -> Result<(), IssuerdError> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let result = sqlx::query(
             "UPDATE webhook_deliveries SET
                 status = 'delivered', lease_owner = NULL, lease_expires_at = NULL,
@@ -354,7 +355,7 @@ impl PostgresStorage {
         )
         .bind(to_uuid(id.as_ref())?)
         .bind(to_uuid(realm.as_ref())?)
-        .bind(now)
+        .bind(now.into_offset_date_time())
         .bind(lease_owner)
         .execute(self.pool())
         .await
@@ -371,7 +372,7 @@ impl PostgresStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<DateTime<Utc>>,
+        next_attempt_at: Option<Timestamp>,
     ) -> Result<(), IssuerdError> {
         let status = if next_attempt_at.is_some() {
             WebhookDeliveryStatus::Pending
@@ -392,9 +393,9 @@ impl PostgresStorage {
         .bind(to_uuid(id.as_ref())?)
         .bind(to_uuid(realm.as_ref())?)
         .bind(status_name(status))
-        .bind(next_attempt_at)
+        .bind(next_attempt_at.map(Timestamp::into_offset_date_time))
         .bind(error)
-        .bind(Utc::now())
+        .bind(Timestamp::now().into_offset_date_time())
         .bind(lease_owner)
         .execute(self.pool())
         .await
@@ -431,7 +432,7 @@ impl PostgresStorage {
         realm: &RealmId,
         id: &WebhookDeliveryId,
     ) -> Result<(), IssuerdError> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let result = sqlx::query(
             "UPDATE webhook_deliveries SET
                 status = 'pending', attempts = 0, next_attempt_at = $3,
@@ -443,7 +444,7 @@ impl PostgresStorage {
         )
         .bind(to_uuid(id.as_ref())?)
         .bind(to_uuid(realm.as_ref())?)
-        .bind(now)
+        .bind(now.into_offset_date_time())
         .execute(self.pool())
         .await
         .map_err(crate::postgres::sqlx_err)?;
@@ -514,7 +515,7 @@ mod tests {
             event_types: vec!["*".to_string()],
             include_representation: false,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -523,7 +524,7 @@ mod tests {
             &Event {
                 id: EventId::new(issuerd_core::utils::generate_id()).unwrap(),
                 realm_id: realm.clone(),
-                event_time: Utc::now(),
+                event_time: Timestamp::now(),
                 event_type: EventType::Register,
                 ip_address: None,
                 client_id: None,
@@ -605,7 +606,7 @@ mod tests {
                 &id,
                 first[0].delivery.lease_owner.as_deref().unwrap(),
                 "temporary",
-                Some(Utc::now() - chrono::Duration::seconds(1)),
+                Some(Timestamp::now() - time::Duration::seconds(1)),
             )
             .await
             .unwrap();

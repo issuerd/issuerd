@@ -19,7 +19,7 @@
 //! point of use, while reusable tokens (remember-me cookie) skip that step.
 
 use base64::Engine;
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::{
     ActionTokenClaims, Algorithm, CryptoProvider, IssuerdError, KeyId, RealmId, UserId,
 };
@@ -86,7 +86,7 @@ pub async fn verify_action_token(
     if claims.purpose != expected_purpose || claims.realm != realm_id.as_ref() {
         return Err(invalid());
     }
-    if Utc::now().timestamp() > claims.exp + EXP_LEEWAY_SECS {
+    if Timestamp::now().timestamp() > claims.exp + EXP_LEEWAY_SECS {
         return Err(invalid());
     }
     Ok(claims)
@@ -99,7 +99,7 @@ pub fn action_token_claims(
     purpose: &str,
     ttl_secs: i64,
 ) -> ActionTokenClaims {
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().timestamp();
     ActionTokenClaims {
         sub: user_id.to_string(),
         realm: realm_id.to_string(),
@@ -211,21 +211,21 @@ mod tests {
         let crypto = test_crypto();
         // The leeway boundary is inclusive: a token whose `exp` is exactly
         // `EXP_LEEWAY_SECS` in the past (`now == exp + leeway`) must still
-        // verify. `Utc::now()` is read again inside `verify_action_token`, so
+        // verify. `Timestamp::now()` is read again inside `verify_action_token`, so
         // the boundary only holds exactly when issue+verify complete within a
         // single wall-clock second — retry until one iteration does (each
         // attempt is microseconds; the outcome is deterministic once the
         // same-second condition holds, only the attempt count varies).
         for attempt in 0..100 {
             assert!(attempt < 99, "issue+verify did not fit into one wall-clock second");
-            let now = Utc::now().timestamp();
+            let now = Timestamp::now().timestamp();
             let mut claims =
                 action_token_claims(&test_user_id(), &test_realm_id(), "reset-credentials", 900);
             claims.exp = now - EXP_LEEWAY_SECS;
             let token = issue_action_token(&crypto, &claims).await.unwrap();
             let result =
                 verify_action_token(&crypto, &token, "reset-credentials", &test_realm_id()).await;
-            if Utc::now().timestamp() != now {
+            if Timestamp::now().timestamp() != now {
                 continue; // second ticked over mid-check: retry for an exact boundary
             }
             let verified =

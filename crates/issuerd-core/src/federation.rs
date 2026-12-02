@@ -3,7 +3,7 @@
 //
 // User federation SPI: provider types/config, FederationManager, and sync result models.
 
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -74,7 +74,7 @@ pub struct SyncResult {
     pub updated: usize,
     pub removed: usize,
     pub failed: usize,
-    pub last_sync: DateTime<Utc>,
+    pub last_sync: Timestamp,
 }
 
 /// Status of a single SPNEGO authentication step.
@@ -178,7 +178,7 @@ pub trait FederationProvider: Send + Sync {
 
     /// Incremental sync since a given timestamp.
     /// Default: `NotSupported`.
-    async fn sync_users_since(&self, _since: DateTime<Utc>) -> Result<SyncResult, FederationError> {
+    async fn sync_users_since(&self, _since: Timestamp) -> Result<SyncResult, FederationError> {
         Err(FederationError::NotSupported)
     }
 
@@ -242,7 +242,7 @@ mod tests {
             updated: 2,
             removed: 3,
             failed: 4,
-            last_sync: Utc::now(),
+            last_sync: Timestamp::now(),
         };
         assert_eq!(r.added + r.updated + r.removed + r.failed, 10);
     }
@@ -409,7 +409,7 @@ mod tests {
     #[tokio::test]
     async fn default_sync_users_since_returns_not_supported() {
         let provider = MockProvider;
-        let result = provider.sync_users_since(Utc::now()).await;
+        let result = provider.sync_users_since(Timestamp::now()).await;
         assert_eq!(result.unwrap_err(), FederationError::NotSupported);
     }
 

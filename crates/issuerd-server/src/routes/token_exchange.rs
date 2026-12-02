@@ -394,7 +394,7 @@ async fn impersonation_exchange(
     // Persist an impersonation session (the admin-impersonation shape) so
     // logout, session administration, and refresh-time `impersonator`
     // re-injection all work.
-    let now = chrono::Utc::now();
+    let now = issuerd_core::Timestamp::now();
     let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
     let session = issuerd_core::UserSession {
         id: session_id.clone(),
@@ -732,7 +732,7 @@ mod tests {
 
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
         let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session = issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),

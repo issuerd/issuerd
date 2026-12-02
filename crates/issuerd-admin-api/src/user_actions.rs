@@ -12,7 +12,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AuthMethod, EventType, OperationType, Realm, ResourceType, UserId,
     ACTION_TOKEN_PURPOSE_EXECUTE_ACTIONS,
@@ -252,7 +252,7 @@ pub async fn impersonate_user(
             ))
         })?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id())
         .map_err(|e| AdminApiError::Internal(anyhow::anyhow!(e.to_string())))?;
     let session = issuerd_core::UserSession {
@@ -371,7 +371,7 @@ pub async fn impersonate_user(
         id: issuerd_core::EventId::new(issuerd_core::utils::generate_id())
             .map_err(|e| AdminApiError::Internal(anyhow::anyhow!(e.to_string())))?,
         realm_id: realm.id.clone(),
-        event_time: Utc::now(),
+        event_time: Timestamp::now(),
         event_type: EventType::Login,
         ip_address: None,
         client_id: Some(client.id.clone()),
@@ -522,8 +522,8 @@ mod tests {
             federation_link: None,
             attributes: Default::default(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm.id, &user).await.unwrap();
         (realm.name.to_string(), user.id.to_string())
@@ -862,8 +862,8 @@ mod tests {
             federation_link: None,
             attributes: Default::default(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&admin_user.realm_id, &admin_user).await.unwrap();
 

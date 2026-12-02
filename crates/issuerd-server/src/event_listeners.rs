@@ -58,7 +58,7 @@ mod tests {
         let event = Event {
             id: EventId::new("evt-1").unwrap(),
             realm_id: RealmId::new("master").unwrap(),
-            event_time: chrono::Utc::now(),
+            event_time: issuerd_core::Timestamp::now(),
             event_type: EventType::Login,
             ip_address: None,
             client_id: None,
@@ -80,7 +80,7 @@ mod tests {
             resource_path: "backchannel-logout/app".to_string(),
             representation: None,
             error: None,
-            event_time: chrono::Utc::now(),
+            event_time: issuerd_core::Timestamp::now(),
         };
         listener.on_admin_event(&admin_event).await.unwrap();
     }

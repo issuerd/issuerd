@@ -88,7 +88,7 @@ pub async fn initiate(
         Ok(pending) => pending,
         Err(_) => return error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
-    let now = chrono::Utc::now().timestamp();
+    let now = issuerd_core::Timestamp::now().timestamp();
     let expected_resource = realm_mcp_resource(&state.config.issuer_url, realm.name.as_str());
     if pending.expires_at <= now
         || pending.realm_id != realm_id
@@ -120,8 +120,8 @@ pub async fn initiate(
     let expires_in = request.requested_expiry.unwrap_or(remaining).min(remaining).max(1);
     let auth_req_id = secure_id();
     let approval_id = secure_id();
-    let expires_at = chrono::Utc::now()
-        + chrono::Duration::seconds(i64::try_from(expires_in).unwrap_or(i64::MAX));
+    let expires_at = issuerd_core::Timestamp::now()
+        + time::Duration::seconds(i64::try_from(expires_in).unwrap_or(i64::MAX));
     let req_data = CibaAuthReqData {
         auth_req_id: auth_req_id.clone(),
         client_id: client.client_id.to_string(),
@@ -252,7 +252,7 @@ pub async fn issue(
     let Some(dpop_jkt) = dpop_jkt else {
         return error(StatusCode::BAD_REQUEST, "invalid_dpop_proof");
     };
-    let now = chrono::Utc::now().timestamp();
+    let now = issuerd_core::Timestamp::now().timestamp();
     let Some(approval_auth_time) = req_data.approval_auth_time else {
         return error(StatusCode::BAD_REQUEST, "invalid_grant");
     };
@@ -271,7 +271,7 @@ pub async fn issue(
     let realm_id = realm.id.clone();
     let session_id = SessionId::new(persisted_uuid(&realm_id, &req_data.auth_req_id, "session"))
         .expect("deterministic CIBA session IDs are UUIDs");
-    let auth_time = chrono::DateTime::from_timestamp(approval_auth_time, 0)
+    let auth_time = issuerd_core::Timestamp::from_timestamp(approval_auth_time, 0)
         .expect("approval timestamp came from the system clock");
     let approval_auth_method = match req_data
         .approval_amr
@@ -475,7 +475,7 @@ pub async fn poll(
     if req_data.realm_id != realm_id.0 || req_data.client_id != client.client_id.to_string() {
         return error(StatusCode::BAD_REQUEST, "invalid_grant");
     }
-    if req_data.expires_at <= chrono::Utc::now() {
+    if req_data.expires_at <= issuerd_core::Timestamp::now() {
         return error(StatusCode::BAD_REQUEST, "expired_token");
     }
     if req_data.resource.as_deref() != request.resource.as_deref() {
@@ -515,9 +515,9 @@ async fn poll_locked(
     ip: IpAddr,
 ) -> Response {
     let realm_id = realm.id.clone();
-    let now = chrono::Utc::now();
+    let now = issuerd_core::Timestamp::now();
     if req_data.last_polled_at.is_some_and(|last| {
-        now.signed_duration_since(last).num_seconds() < req_data.poll_interval_secs as i64
+        now.signed_duration_since(last).whole_seconds() < req_data.poll_interval_secs as i64
     }) {
         req_data.poll_interval_secs = req_data.poll_interval_secs.saturating_add(5);
         let bytes = match serde_json::to_vec(&req_data) {
@@ -590,8 +590,8 @@ async fn issue_legacy(
     let offline = scope.iter().any(|scope| scope == OFFLINE_ACCESS_SCOPE);
     let auth_time = req_data
         .approval_auth_time
-        .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
-        .unwrap_or_else(chrono::Utc::now);
+        .and_then(|timestamp| issuerd_core::Timestamp::from_timestamp(timestamp, 0))
+        .unwrap_or_else(issuerd_core::Timestamp::now);
     let session = UserSession {
         id: session_id.clone(),
         realm_id: realm_id.clone(),
@@ -601,8 +601,8 @@ async fn issue_legacy(
         remember_me: false,
         offline,
         ip_address: ip,
-        started: chrono::Utc::now(),
-        last_session_refresh: chrono::Utc::now(),
+        started: issuerd_core::Timestamp::now(),
+        last_session_refresh: issuerd_core::Timestamp::now(),
         auth_time,
         impersonator: None,
         clients: vec![ClientSession {
@@ -612,7 +612,7 @@ async fn issue_legacy(
             redirect_uri: None,
             state: None,
             auth_method: AuthMethod::Ciba,
-            timestamp: chrono::Utc::now(),
+            timestamp: issuerd_core::Timestamp::now(),
         }],
     };
     if let Err(response) = persist_session(&state, &realm_id, &session, false).await {
@@ -821,7 +821,7 @@ mod tests {
     }
 
     fn user(realm: &Realm, username: &str) -> User {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         User {
             id: UserId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             realm_id: realm.id.clone(),
@@ -851,9 +851,9 @@ mod tests {
                     .unwrap(),
                 sub: fixture.admin.id.clone(),
                 aud: Audience::new(fixture.client.client_id.as_str()).unwrap(),
-                exp: chrono::Utc::now().timestamp() + 300,
-                iat: chrono::Utc::now().timestamp(),
-                nbf: chrono::Utc::now().timestamp(),
+                exp: issuerd_core::Timestamp::now().timestamp() + 300,
+                iat: issuerd_core::Timestamp::now().timestamp(),
+                nbf: issuerd_core::Timestamp::now().timestamp(),
                 scope: Scope::parse(scope),
                 typ: JwtType::Bearer,
                 azp: Some(fixture.client.client_id.to_string()),
@@ -893,7 +893,7 @@ mod tests {
     }
 
     async fn sso_headers(fixture: &Fixture) -> HeaderMap {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session_id = SessionId::new(uuid::Uuid::new_v4().to_string()).unwrap();
         let session = UserSession {
             id: session_id.clone(),
@@ -977,7 +977,7 @@ mod tests {
                 arguments,
                 fixture.resource.clone(),
                 Some("origin-jkt".into()),
-                chrono::Utc::now().timestamp(),
+                issuerd_core::Timestamp::now().timestamp(),
             )
             .await
             .unwrap()
@@ -1305,7 +1305,7 @@ mod tests {
                     wrong_arguments,
                     fixture.resource.clone(),
                     Some("origin-jkt".into()),
-                    chrono::Utc::now().timestamp(),
+                    issuerd_core::Timestamp::now().timestamp(),
                 )
                 .await,
             Err(issuerd_mcp::McpError::OperationBindingMismatch)
@@ -1317,7 +1317,7 @@ mod tests {
                 arguments.clone(),
                 fixture.resource.clone(),
                 Some("origin-jkt".into()),
-                chrono::Utc::now().timestamp(),
+                issuerd_core::Timestamp::now().timestamp(),
             )
             .await
             .unwrap();
@@ -1328,7 +1328,7 @@ mod tests {
                 arguments,
                 fixture.resource.clone(),
                 Some("origin-jkt".into()),
-                chrono::Utc::now().timestamp(),
+                issuerd_core::Timestamp::now().timestamp(),
             )
             .await
             .unwrap();
@@ -1525,7 +1525,11 @@ mod tests {
         };
         let permit = fixture
             .executor
-            .preflight("users_delete", final_auth.clone(), chrono::Utc::now().timestamp() as u64)
+            .preflight(
+                "users_delete",
+                final_auth.clone(),
+                issuerd_core::Timestamp::now().timestamp() as u64,
+            )
             .await
             .unwrap();
         let arguments = json!({"id": target.id.to_string(), "confirmation": "DELETE"})
@@ -1540,7 +1544,7 @@ mod tests {
                         arguments.clone(),
                         fixture.resource.clone(),
                         Some("origin-jkt".into()),
-                        chrono::Utc::now().timestamp(),
+                        issuerd_core::Timestamp::now().timestamp(),
                     )
                     .await,
                 Err(issuerd_mcp::McpError::Conflict(_))
@@ -1688,7 +1692,7 @@ mod tests {
                 arguments,
                 fixture.resource.clone(),
                 Some("origin-jkt".into()),
-                chrono::Utc::now().timestamp(),
+                issuerd_core::Timestamp::now().timestamp(),
             )
             .await
             .unwrap()

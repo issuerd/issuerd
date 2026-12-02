@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use async_trait::async_trait;
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AuthContext, AuthStepResult, Challenge, Credential, CredentialId, CredentialType, DisplayName,
     DistributedCache, Email, IssuerdError, RealmId, RequiredActionResult, Storage, User, UserId,
@@ -340,7 +340,7 @@ impl UsernamePasswordAuthenticator {
         realm_id: &issuerd_core::RealmId,
         fed: &issuerd_core::FederatedUser,
     ) -> Result<issuerd_core::User, IssuerdError> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let user = issuerd_core::User {
             id: issuerd_core::UserId::new(issuerd_core::utils::generate_id()).unwrap(),
             realm_id: realm_id.clone(),
@@ -676,7 +676,7 @@ impl issuerd_core::Authenticator for SpnegoFlowAuthenticator {
                     if let Ok(Some((_, federated_user))) =
                         self.federation_manager.find_user(&context.realm_id, &username).await
                     {
-                        let now = Utc::now();
+                        let now = Timestamp::now();
                         let user = User {
                             id: UserId::new(issuerd_core::utils::generate_id()).unwrap(),
                             realm_id: context.realm_id.clone(),
@@ -1185,7 +1185,7 @@ impl RegistrationAuthenticator {
         // Newtype validation rejects malformed input before anything is
         // persisted; the user value also feeds the policy's not_username /
         // not_email rules below.
-        let now = Utc::now();
+        let now = Timestamp::now();
         let optional_name = |key: &str| {
             Self::form_value(context, key)
                 .filter(|v| !v.trim().is_empty())
@@ -1429,7 +1429,7 @@ pub async fn set_user_password(
         id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: CredentialType::Password,
         user_label: Some("Password".to_string()),
-        created_date: Utc::now(),
+        created_date: Timestamp::now(),
         secret_data: hash.into_bytes(),
         credential_data,
         priority: 1,
@@ -2002,7 +2002,7 @@ impl issuerd_core::RequiredAction for ConfigureTotpRequiredAction {
             id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: CredentialType::Totp,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: secret.into_bytes(),
             credential_data: json!({
                 "algorithm": policy.algorithm,
@@ -2110,7 +2110,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use issuerd_core::{
         AccessTokenClaims, Algorithm, AuthContext, Authenticator, Client, ClientAuthenticatorType,
         ClientId, ClientProtocol, Credential, CredentialId, CredentialType, Email,
@@ -2148,8 +2148,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -2538,7 +2538,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -2565,7 +2565,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -2626,7 +2626,7 @@ mod tests {
             id: CredentialId::new("cred-totp").unwrap(),
             credential_type: CredentialType::Totp,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: secret_b32.as_bytes().to_vec(),
             credential_data: match last_used_step {
                 Some(step) => json!({"last_used_step": step}),
@@ -2785,7 +2785,7 @@ mod tests {
             id: CredentialId::new("cred-totp").unwrap(),
             credential_type: CredentialType::Totp,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: b"secret".to_vec(),
             credential_data: json!({}),
             priority: 1,
@@ -2824,7 +2824,7 @@ mod tests {
             id: CredentialId::new("cred-webauthn").unwrap(),
             credential_type: CredentialType::WebAuthn,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: b"passkey".to_vec(),
             credential_data: json!({}),
             priority: 1,
@@ -2972,7 +2972,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id", "temporary": true}),
             priority: 1,
@@ -3033,7 +3033,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -3110,7 +3110,7 @@ mod tests {
             id: CredentialId::new("cred-current").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("currentpass").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id", "temporary": true}),
             priority: 1,
@@ -3360,7 +3360,7 @@ mod tests {
             id: CredentialId::new("cred-stale").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("stalepass").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -3398,7 +3398,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("stalepass").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -4027,7 +4027,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -4090,7 +4090,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -4244,7 +4244,7 @@ mod tests {
             id: CredentialId::new("cred-pw").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -4385,7 +4385,7 @@ mod tests {
             id: CredentialId::new("cred-totp").unwrap(),
             credential_type: CredentialType::Totp,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: vec![0x80, 0x81, 0x82], // invalid utf8
             credential_data: json!({}),
             priority: 1,
@@ -4630,7 +4630,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -5295,7 +5295,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -5858,7 +5858,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: vec![0x80, 0x81, 0x82], // invalid utf8
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -5883,7 +5883,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: b"not-a-valid-hash".to_vec(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -5960,7 +5960,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data,
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -6123,7 +6123,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("password").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -6235,7 +6235,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("hunter2").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -6262,7 +6262,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash_password("oldpass").into_bytes(),
             credential_data: json!({"hash_algorithm": "argon2id"}),
             priority: 1,

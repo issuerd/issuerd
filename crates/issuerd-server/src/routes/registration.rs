@@ -1413,7 +1413,7 @@ mod tests {
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
 
         // A registered user whose credentials the resumed flow would accept.
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let user = issuerd_core::User {
             id: issuerd_core::UserId::new(issuerd_core::utils::generate_id()).unwrap(),
             realm_id: realm_id.clone(),

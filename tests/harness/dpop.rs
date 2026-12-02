@@ -86,7 +86,7 @@ impl ProofOpts {
             htm: htm.into(),
             htu: htu.into(),
             jti: issuerd_core::utils::generate_id(),
-            iat: chrono::Utc::now().timestamp(),
+            iat: issuerd_core::Timestamp::now().timestamp(),
             ath: None,
             typ: "dpop+jwt".to_string(),
             nonce: None,

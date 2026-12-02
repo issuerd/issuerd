@@ -59,7 +59,8 @@ async fn age_session(
         .await
         .unwrap()
         .expect("session must exist");
-    session.last_session_refresh = chrono::Utc::now() - chrono::Duration::seconds(age_secs);
+    session.last_session_refresh =
+        issuerd_core::Timestamp::now() - time::Duration::seconds(age_secs);
     harness.storage.update_user_session(realm_id, &session).await.unwrap();
 }
 

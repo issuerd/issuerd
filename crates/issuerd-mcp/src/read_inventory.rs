@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AdminEventQuery, ClaimTarget, ClientProtocol, EventQuery, FlowConfig, IdentityProviderConfig,
     JwkKty, StoredSigningKey,
@@ -580,24 +580,20 @@ fn parse_enum<T: DeserializeOwned>(
         .transpose()
 }
 
-fn parse_date(value: Option<&str>, field: &str) -> Result<Option<DateTime<Utc>>, McpError> {
+fn parse_date(value: Option<&str>, field: &str) -> Result<Option<Timestamp>, McpError> {
     value
         .map(|value| {
-            DateTime::parse_from_rfc3339(value)
-                .map(|date| date.with_timezone(&Utc))
+            Timestamp::parse_from_rfc3339(value)
                 .map_err(|_| McpError::InvalidInput(format!("{field} must be RFC 3339")))
         })
         .transpose()
 }
 
-fn clamp_date_from(
-    requested: Option<DateTime<Utc>>,
-    expiration_secs: i64,
-) -> Option<DateTime<Utc>> {
+fn clamp_date_from(requested: Option<Timestamp>, expiration_secs: i64) -> Option<Timestamp> {
     if expiration_secs <= 0 {
         return requested;
     }
-    let cutoff = Utc::now() - chrono::Duration::seconds(expiration_secs);
+    let cutoff = Timestamp::now() - time::Duration::seconds(expiration_secs);
     Some(requested.map_or(cutoff, |from| from.max(cutoff)))
 }
 
@@ -659,9 +655,7 @@ mod tests {
     fn event_dates_are_strict_and_retention_clamps() {
         assert!(parse_date(Some("not-a-date"), "dateFrom").is_err());
         assert!(parse_date(Some("2026-10-30T12:00:00Z"), "dateFrom").unwrap().is_some());
-        let old = DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let old = Timestamp::parse_from_rfc3339("2020-01-01T00:00:00Z").unwrap();
         assert!(clamp_date_from(Some(old), 60).unwrap() > old);
     }
 

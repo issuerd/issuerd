@@ -335,7 +335,7 @@ async fn load(
         };
     if req_data.operation.is_none()
         || req_data.realm_id != realm.id.0
-        || req_data.expires_at <= chrono::Utc::now()
+        || req_data.expires_at <= issuerd_core::Timestamp::now()
     {
         return Err(Box::new(error(StatusCode::BAD_REQUEST, "expired_token")));
     }
@@ -355,7 +355,9 @@ async fn authenticate(
     if req_data.user_id.as_deref() != Some(session.user_id.as_ref()) {
         return Err(Box::new(error(StatusCode::UNAUTHORIZED, "access_denied")));
     }
-    let age = chrono::Utc::now().timestamp().saturating_sub(session.auth_time.timestamp());
+    let age = issuerd_core::Timestamp::now()
+        .timestamp()
+        .saturating_sub(session.auth_time.timestamp());
     if !(0..=300).contains(&age) {
         return Ok(None);
     }

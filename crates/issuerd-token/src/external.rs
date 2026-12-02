@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn valid_claims() -> serde_json::Value {
-        let now = chrono::Utc::now().timestamp();
+        let now = issuerd_core::Timestamp::now().timestamp();
         serde_json::json!({
             "iss": ISSUER,
             "sub": "ext-sub-1",
@@ -347,7 +347,7 @@ mod tests {
     async fn future_nbf_rejected() {
         let fx = fixture().await;
         let mut claims = valid_claims();
-        let now = chrono::Utc::now().timestamp();
+        let now = issuerd_core::Timestamp::now().timestamp();
         claims["nbf"] = serde_json::json!(now + 3600);
         let token = fx.sign(claims).await;
         assert!(matches!(
@@ -402,7 +402,7 @@ mod tests {
     async fn expired_token_rejected() {
         let fx = fixture().await;
         let mut claims = valid_claims();
-        let now = chrono::Utc::now().timestamp();
+        let now = issuerd_core::Timestamp::now().timestamp();
         claims["exp"] = serde_json::json!(now - 3600);
         let token = fx.sign(claims).await;
         match validate_external_id_token(&fx.jwks, &token, &requirements()) {

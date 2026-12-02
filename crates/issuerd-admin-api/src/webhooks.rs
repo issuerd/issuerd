@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -213,7 +213,7 @@ pub async fn create_webhook(
         event_types: body.event_types.unwrap_or_else(|| vec!["*".to_string()]),
         include_representation: body.include_representation.unwrap_or(false),
         created_by: Some(auth.claims.sub.clone()),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
     };
     subscription.validate()?;
     state.storage.create_webhook_subscription(&realm.id, &subscription).await?;
@@ -517,7 +517,7 @@ mod tests {
             event_types: filters.iter().map(|value| value.to_string()).collect(),
             include_representation: false,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -526,7 +526,7 @@ mod tests {
             &Event {
                 id: EventId::new(issuerd_core::utils::generate_id()).unwrap(),
                 realm_id: realm.clone(),
-                event_time: Utc::now(),
+                event_time: Timestamp::now(),
                 event_type: EventType::Register,
                 ip_address: None,
                 client_id: None,

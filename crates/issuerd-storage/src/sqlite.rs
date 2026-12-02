@@ -18,7 +18,7 @@ use tracing::{error, info, instrument};
 
 use crate::db_types::*;
 use crate::migration::SQLITE_BUSY;
-use crate::sqlite_types::{SqliteConsent, SqliteUserSession};
+use crate::sqlite_types::{sqlite_datetime, SqliteConsent, SqliteUserSession};
 
 #[cfg(unix)]
 fn secure_owner_only(path: &Path) -> Result<(), IssuerdError> {
@@ -623,7 +623,7 @@ impl Storage for SqliteStorage {
             .bind(&pg.federation_link)
             .bind(&pg.attributes)
             .bind(&pg.required_actions)
-            .bind(pg.created_at)
+            .bind(sqlite_datetime(pg.created_at))
             .bind(pg.username.to_lowercase())
             .bind(pg.email.as_ref().map(|value| value.to_lowercase()))
         )?;
@@ -664,7 +664,7 @@ impl Storage for SqliteStorage {
                     .push_bind(&pg.federation_link)
                     .push_bind(&pg.attributes)
                     .push_bind(&pg.required_actions)
-                    .push_bind(pg.created_at)
+                    .push_bind(sqlite_datetime(pg.created_at))
                     .push_bind(pg.username.to_lowercase())
                     .push_bind(pg.email.as_ref().map(|value| value.to_lowercase()));
             });
@@ -968,7 +968,7 @@ impl Storage for SqliteStorage {
             .bind(pg.user_id)
             .bind(&pg.credential_type)
             .bind(&pg.user_label)
-            .bind(pg.created_date)
+            .bind(sqlite_datetime(pg.created_date))
             .bind(&pg.secret_data)
             .bind(&pg.credential_data)
             .bind(pg.priority)
@@ -996,7 +996,7 @@ impl Storage for SqliteStorage {
             .bind(pg.id)
             .bind(&pg.credential_type)
             .bind(&pg.user_label)
-            .bind(pg.created_date)
+            .bind(sqlite_datetime(pg.created_date))
             .bind(&pg.secret_data)
             .bind(&pg.credential_data)
             .bind(pg.priority)
@@ -1191,9 +1191,9 @@ impl Storage for SqliteStorage {
             .bind(&pg.auth_method)
             .bind(pg.remember_me)
             .bind(pg.offline)
-            .bind(pg.started)
-            .bind(pg.last_session_refresh)
-            .bind(pg.auth_time)
+            .bind(sqlite_datetime(pg.started))
+            .bind(sqlite_datetime(pg.last_session_refresh))
+            .bind(sqlite_datetime(pg.auth_time))
             .bind(pg.impersonator)
         )?;
 
@@ -1212,7 +1212,7 @@ impl Storage for SqliteStorage {
                 .bind(&cs.redirect_uri)
                 .bind(&cs.state)
                 .bind(&cs.auth_method)
-                .bind(cs.timestamp)
+                .bind(sqlite_datetime(cs.timestamp))
             )?;
         }
 
@@ -1246,9 +1246,9 @@ impl Storage for SqliteStorage {
             .bind(&pg.auth_method)
             .bind(pg.remember_me)
             .bind(pg.offline)
-            .bind(pg.started)
-            .bind(pg.last_session_refresh)
-            .bind(pg.auth_time)
+            .bind(sqlite_datetime(pg.started))
+            .bind(sqlite_datetime(pg.last_session_refresh))
+            .bind(sqlite_datetime(pg.auth_time))
             .bind(pg.impersonator)
         )?;
 
@@ -1277,7 +1277,7 @@ impl Storage for SqliteStorage {
                 .bind(&cs.redirect_uri)
                 .bind(&cs.state)
                 .bind(&cs.auth_method)
-                .bind(cs.timestamp)
+                .bind(sqlite_datetime(cs.timestamp))
             )?;
         }
 
@@ -2180,8 +2180,8 @@ impl Storage for SqliteStorage {
             .bind(&pg.granted_scopes)
             .bind(&pg.granted_realm_roles)
             .bind(&pg.granted_client_roles)
-            .bind(pg.created_at)
-            .bind(pg.last_updated_at)
+            .bind(sqlite_datetime(pg.created_at))
+            .bind(sqlite_datetime(pg.last_updated_at))
         )?;
         Ok(())
     }
@@ -2394,7 +2394,7 @@ impl Storage for SqliteStorage {
             .bind(&link.external_subject)
             .bind(&link.external_username)
             .bind(&link.stored_refresh_token)
-            .bind(link.created_at)
+            .bind(sqlite_datetime(link.created_at))
         )?;
         Ok(())
     }
@@ -2521,7 +2521,7 @@ impl Storage for SqliteStorage {
             )
             .bind(pg.id)
             .bind(pg.realm_id)
-            .bind(pg.event_time)
+            .bind(sqlite_datetime(pg.event_time))
             .bind(&pg.event_type)
             .bind(&pg.ip_address)
             .bind(pg.client_id)
@@ -2558,8 +2558,8 @@ impl Storage for SqliteStorage {
         )
         .bind(to_uuid(realm.as_ref())?)
         .bind(event_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(sqlite_datetime))
+        .bind(query.date_to.map(sqlite_datetime))
         .bind(client_id_opt)
         .bind(user_id_opt)
         .bind(query.pagination.max as i64)
@@ -2589,8 +2589,8 @@ impl Storage for SqliteStorage {
         )
         .bind(to_uuid(realm.as_ref())?)
         .bind(event_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(sqlite_datetime))
+        .bind(query.date_to.map(sqlite_datetime))
         .bind(client_id_opt)
         .bind(user_id_opt)
         .fetch_one(self.pool())
@@ -2627,7 +2627,7 @@ impl Storage for SqliteStorage {
             .bind(&pg.resource_path)
             .bind(&pg.representation)
             .bind(&pg.error)
-            .bind(pg.event_time)
+            .bind(sqlite_datetime(pg.event_time))
         )?;
         Ok(())
     }
@@ -2662,8 +2662,8 @@ impl Storage for SqliteStorage {
         .bind(to_uuid(realm.as_ref())?)
         .bind(operation_type_opt)
         .bind(resource_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(sqlite_datetime))
+        .bind(query.date_to.map(sqlite_datetime))
         .bind(auth_user_id_opt)
         .bind(query.pagination.max as i64)
         .bind(query.pagination.first as i64)
@@ -2701,8 +2701,8 @@ impl Storage for SqliteStorage {
         .bind(to_uuid(realm.as_ref())?)
         .bind(operation_type_opt)
         .bind(resource_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(sqlite_datetime))
+        .bind(query.date_to.map(sqlite_datetime))
         .bind(auth_user_id_opt)
         .fetch_one(self.pool())
         .await
@@ -2783,7 +2783,7 @@ impl Storage for SqliteStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<chrono::DateTime<chrono::Utc>>,
+        next_attempt_at: Option<issuerd_core::Timestamp>,
     ) -> Result<(), IssuerdError> {
         SqliteStorage::fail_webhook_delivery(self, realm, id, lease_owner, error, next_attempt_at)
             .await
@@ -2881,7 +2881,7 @@ impl Storage for SqliteStorage {
             )
             .bind(&pg.kid)
             .bind(&pg.alg)
-            .bind(pg.created_at)
+            .bind(sqlite_datetime(pg.created_at))
             .bind(&pg.private_der)
             .bind(&pg.public_jwk)
             .bind(pg.active)
@@ -2928,7 +2928,7 @@ impl Storage for SqliteStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use std::collections::HashMap;
 
     async fn setup_sqlite() -> (SqliteStorage, tempfile::TempDir) {
@@ -3204,7 +3204,7 @@ mod tests {
             redirect_uri: Some(issuerd_core::RedirectUri::new("https://app.example.com").unwrap()),
             state: Some("xyz".to_string()),
             auth_method: AuthMethod::Password,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         });
 
         storage.create_user_session(&realm.id, &session).await.unwrap();
@@ -3318,10 +3318,14 @@ mod tests {
     async fn sqlite_signing_key_roundtrip() {
         let (storage, _tempdir) = setup_sqlite().await;
 
-        let older =
-            test_signing_key("key-1", chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap());
-        let newer =
-            test_signing_key("key-2", chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap());
+        let older = test_signing_key(
+            "key-1",
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
+        );
+        let newer = test_signing_key(
+            "key-2",
+            issuerd_core::Timestamp::from_timestamp(1_800_000_000, 0).unwrap(),
+        );
 
         // Insert newest first to prove list ordering is not insertion order.
         storage.create_signing_key(&newer).await.unwrap();
@@ -3346,7 +3350,7 @@ mod tests {
         for i in 0..10 {
             let mut ev = test_event(&realm.id, EventType::Login);
             ev.id = EventId::new(uuid::Uuid::new_v4().to_string()).unwrap();
-            ev.event_time = Utc::now() + chrono::Duration::milliseconds(i as i64 * 10);
+            ev.event_time = Timestamp::now() + time::Duration::milliseconds(i as i64 * 10);
             storage.save_event(&realm.id, &ev).await.unwrap();
         }
 
@@ -3524,22 +3528,22 @@ mod tests {
 
         let mut ev1 = test_event(&realm.id, EventType::Login);
         ev1.id = EventId::new(uuid::Uuid::new_v4().to_string()).unwrap();
-        ev1.event_time = Utc::now() - chrono::Duration::hours(1);
+        ev1.event_time = Timestamp::now() - time::Duration::hours(1);
         ev1.client_id = Some(client.id.clone());
         ev1.user_id = Some(user.id.clone());
         storage.save_event(&realm.id, &ev1).await.unwrap();
 
         let mut ev2 = test_event(&realm.id, EventType::Logout);
         ev2.id = EventId::new(uuid::Uuid::new_v4().to_string()).unwrap();
-        ev2.event_time = Utc::now();
+        ev2.event_time = Timestamp::now();
         storage.save_event(&realm.id, &ev2).await.unwrap();
 
         let query = EventQuery {
             event_type: Some(EventType::Login),
             client_id: Some(client.id.clone()),
             user_id: Some(user.id.clone()),
-            date_from: Some(Utc::now() - chrono::Duration::minutes(90)),
-            date_to: Some(Utc::now() - chrono::Duration::minutes(30)),
+            date_from: Some(Timestamp::now() - time::Duration::minutes(90)),
+            date_to: Some(Timestamp::now() - time::Duration::minutes(30)),
             pagination: Pagination::default(),
         };
         let results = storage.query_events(&realm.id, &query).await.unwrap();
@@ -4012,7 +4016,7 @@ mod tests {
             external_subject: "external-subject".into(),
             external_username: Some("external-user".into()),
             stored_refresh_token: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         storage.create_identity_provider_link(&realm.id, &link).await.unwrap();
         assert!(storage
@@ -4083,15 +4087,15 @@ mod tests {
             resource_path: format!("users/{}", user.id),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         storage.save_admin_event(&admin_event).await.unwrap();
         let admin_query = AdminEventQuery {
             operation_type: Some(OperationType::Create),
             resource_type: Some(ResourceType::User),
             auth_user_id: Some(user.id.clone()),
-            date_from: Some(Utc::now() - chrono::Duration::minutes(1)),
-            date_to: Some(Utc::now() + chrono::Duration::minutes(1)),
+            date_from: Some(Timestamp::now() - time::Duration::minutes(1)),
+            date_to: Some(Timestamp::now() + time::Duration::minutes(1)),
             pagination: Pagination::default(),
         };
         assert_eq!(storage.query_admin_events(&realm.id, &admin_query).await.unwrap().len(), 1);
@@ -4116,7 +4120,7 @@ mod tests {
         };
         assert_eq!(storage.count_admin_events(&realm.id, &all_admin_events).await.unwrap(), 0);
 
-        let mut key = test_signing_key("rotation", Utc::now());
+        let mut key = test_signing_key("rotation", Timestamp::now());
         storage.create_signing_key(&key).await.unwrap();
         key.active = false;
         storage.update_signing_key(&key).await.unwrap();

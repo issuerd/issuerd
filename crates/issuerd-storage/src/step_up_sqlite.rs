@@ -235,11 +235,11 @@ async fn execute_grant_once(
         }
         McpStepUpExecutionStatus::Active => {}
     }
-    if grant.expires_at <= chrono::Utc::now().timestamp() {
+    if grant.expires_at <= issuerd_core::Timestamp::now().timestamp() {
         tx.rollback().await.map_err(sqlx_error)?;
         return Err(IssuerdError::InvalidGrant);
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = issuerd_core::Timestamp::now().timestamp();
     let transition = sqlx::query(
         "UPDATE mcp_step_up_grants SET status = 'executing', updated_at = ?2 WHERE token_jti = ?1 AND status = 'active'",
     )
@@ -260,7 +260,7 @@ async fn execute_grant_once(
                 "UPDATE mcp_step_up_grants SET status = 'failed_definite', updated_at = ?2 WHERE token_jti = ?1",
             )
             .bind(token_jti.as_ref())
-            .bind(chrono::Utc::now().timestamp())
+            .bind(issuerd_core::Timestamp::now().timestamp())
             .execute(&mut *tx)
             .await
             .map_err(sqlx_error)?;
@@ -276,7 +276,7 @@ async fn execute_grant_once(
     )
     .bind(token_jti.as_ref())
     .bind(&result_json)
-    .bind(chrono::Utc::now().timestamp())
+    .bind(issuerd_core::Timestamp::now().timestamp())
     .execute(&mut *tx)
     .await
     .map_err(sqlx_error)?;

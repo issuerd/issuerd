@@ -1072,7 +1072,7 @@ impl Storage for JsonFileStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<chrono::DateTime<chrono::Utc>>,
+        next_attempt_at: Option<issuerd_core::Timestamp>,
     ) -> Result<(), IssuerdError> {
         JsonFileStorage::fail_webhook_delivery(self, realm, id, lease_owner, error, next_attempt_at)
             .await
@@ -1241,8 +1241,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         }
     }
 
@@ -1431,7 +1431,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: vec![],
             credential_data: serde_json::json!(null),
             priority: 0,
@@ -1455,9 +1455,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -1529,8 +1529,8 @@ mod tests {
             granted_scopes: Scope::empty(),
             granted_realm_roles: vec![],
             granted_client_roles: HashMap::new(),
-            created_at: chrono::Utc::now(),
-            last_updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            last_updated_at: issuerd_core::Timestamp::now(),
         };
         storage.create_consent(&realm.id, &consent).await.unwrap();
         let consents = storage.get_consents(&realm.id, &user.id).await.unwrap();
@@ -1578,7 +1578,7 @@ mod tests {
         let event = Event {
             id: EventId::new("event-1").unwrap(),
             realm_id: realm.id.clone(),
-            event_time: chrono::Utc::now(),
+            event_time: issuerd_core::Timestamp::now(),
             event_type: EventType::Login,
             ip_address: None,
             client_id: None,
@@ -1712,7 +1712,7 @@ mod tests {
             resource_path: "/realms/test".to_string(),
             representation: None,
             error: None,
-            event_time: chrono::Utc::now(),
+            event_time: issuerd_core::Timestamp::now(),
         };
         storage.save_admin_event(&admin_event).await.unwrap();
         let admin_events = storage
@@ -1905,7 +1905,7 @@ mod tests {
     }
 
     fn full_user(realm_id: &RealmId) -> User {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         User {
             id: UserId::new("user-1").unwrap(),
             realm_id: realm_id.clone(),
@@ -2060,7 +2060,7 @@ mod tests {
             id: CredentialId::new(id).unwrap(),
             credential_type: cred_type,
             user_label: Some(format!("{id}-label")),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: format!("{id}-secret").into_bytes(),
             credential_data: serde_json::json!({"id": id}),
             priority,
@@ -2137,7 +2137,7 @@ mod tests {
     }
 
     fn sample_session(id: &str, realm_id: &RealmId, user_id: &UserId) -> UserSession {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         UserSession {
             id: SessionId::new(id).unwrap(),
             realm_id: realm_id.clone(),
@@ -2196,7 +2196,7 @@ mod tests {
         StoredSigningKey {
             kid: KeyId::new(kid).unwrap(),
             alg: Algorithm::EdDsa,
-            created_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
             private_der: vec![1, 2, 3, 4],
             public_jwk: Jwk {
                 kty: JwkKty::Okp,
@@ -2220,7 +2220,7 @@ mod tests {
         let realm_id = RealmId::new("realm-1").unwrap();
         let user_id = UserId::new("user-1").unwrap();
         let client_id = ClientId::new("client-1").unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
 
         let user = full_user(&realm_id);
         let client = full_client(&realm_id);
@@ -2639,7 +2639,7 @@ mod tests {
         let realm_id = RealmId::new("realm-1").unwrap();
         let user_id = UserId::new("user-1").unwrap();
         let client_id = ClientId::new("client-1").unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
 
         // Updated entities (constructed values asserted after reload).
         let mut updated_client = full_client(&realm_id);

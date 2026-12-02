@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AccessTokenClaims, Acr, Algorithm, Audience, Client, ClientIdentifier, CryptoProvider,
     IdTokenClaims, IntrospectionResponse, Issuer, IssuerdError, Jwk, JwkKty, JwkSet, JwsType,
@@ -328,7 +328,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
         token_jti: Option<&issuerd_core::JwtId>,
     ) -> Result<AccessToken, IssuerdError> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         let claims = AccessTokenClaims {
             jti: token_jti.cloned().unwrap_or_else(|| {
                 issuerd_core::JwtId::new(issuerd_core::utils::generate_id()).unwrap()
@@ -429,7 +429,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         authorization_details: Option<&[serde_json::Value]>,
         resource: Option<&str>,
     ) -> Result<RefreshToken, IssuerdError> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         let lifespan = if offline {
             realm.offline_session_idle_timeout.get()
         } else {
@@ -479,14 +479,14 @@ impl<C: CryptoProvider> TokenManager<C> {
         client: &Client,
         realm: &Realm,
         nonce: Option<&str>,
-        auth_time: chrono::DateTime<Utc>,
+        auth_time: issuerd_core::Timestamp,
         session_id: &SessionId,
         access_token: Option<&AccessToken>,
         code: Option<&str>,
         acr_values: Option<&[String]>,
         claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
     ) -> Result<IdToken, IssuerdError> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         let alg = self.signing_alg_for_realm(realm);
         // Per-client override (OIDC registration §2
         // `id_token_signed_response_alg`): a registered algorithm pins the
@@ -566,7 +566,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         realm: &Realm,
         session_id: Option<&SessionId>,
     ) -> Result<LogoutToken, IssuerdError> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         let claims = LogoutTokenClaims {
             iss: self.issuer_for_realm(realm),
             // The logout token's sub must match the (possibly
@@ -602,7 +602,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         client_id: &str,
         params: &[(String, String)],
     ) -> Result<String, IssuerdError> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         let mut claims = serde_json::Map::with_capacity(params.len() + 4);
         for (key, value) in params {
             claims.insert(key.clone(), serde_json::Value::String(value.clone()));
@@ -647,7 +647,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         }
 
         // jsonwebtoken 9 does not validate iat; check manually.
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         if claims.iat > now + self.clock_skew.as_secs() as i64 {
             return Err(IssuerdError::InvalidToken);
         }
@@ -684,7 +684,7 @@ impl<C: CryptoProvider> TokenManager<C> {
             return Err(IssuerdError::InvalidToken);
         }
 
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         if claims.iat > now + self.clock_skew.as_secs() as i64 {
             return Err(IssuerdError::InvalidToken);
         }
@@ -715,7 +715,7 @@ impl<C: CryptoProvider> TokenManager<C> {
             self.decode_token::<IdTokenClaims>(token, true, Some(client.client_id.as_str()))?;
 
         // jsonwebtoken 9 does not validate iat; check manually.
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         if claims.iat > now + self.clock_skew.as_secs() as i64 {
             return Err(IssuerdError::InvalidToken);
         }
@@ -755,7 +755,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         let (claims, _, _) = self.decode_token::<IdTokenClaims>(token, true, None)?;
 
         // jsonwebtoken 9 does not validate iat; check manually.
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         if claims.iat > now + self.clock_skew.as_secs() as i64 {
             return Err(IssuerdError::InvalidToken);
         }
@@ -930,7 +930,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         alg: Algorithm,
     ) -> Result<String, IssuerdError> {
         let alg = self.active_alg_strict(alg).await?;
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         let mut full = claims.clone();
         full.insert(
             "iss".to_string(),
@@ -1239,7 +1239,7 @@ pub trait TokenIssuer: Send + Sync {
         client: &Client,
         realm: &Realm,
         nonce: Option<&str>,
-        auth_time: chrono::DateTime<chrono::Utc>,
+        auth_time: issuerd_core::Timestamp,
         session_id: &SessionId,
         access_token: Option<&AccessToken>,
         code: Option<&str>,
@@ -1413,7 +1413,7 @@ impl<C: CryptoProvider + 'static> TokenIssuer for TokenManager<C> {
         client: &Client,
         realm: &Realm,
         nonce: Option<&str>,
-        auth_time: chrono::DateTime<chrono::Utc>,
+        auth_time: issuerd_core::Timestamp,
         session_id: &SessionId,
         access_token: Option<&AccessToken>,
         code: Option<&str>,
@@ -1519,7 +1519,7 @@ fn decode_es512_claims<T: serde::de::DeserializeOwned>(
     let payload = URL_SAFE_NO_PAD.decode(parts[1]).map_err(|_| IssuerdError::InvalidToken)?;
     let probe: ClaimsProbe =
         serde_json::from_slice(&payload).map_err(|_| IssuerdError::InvalidToken)?;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().timestamp();
     if let Some(exp) = probe.exp {
         if now > exp + leeway_secs as i64 {
             return Err(IssuerdError::InvalidToken);
@@ -1560,7 +1560,7 @@ fn map_jwt_alg(alg: jsonwebtoken::Algorithm) -> Result<Algorithm, IssuerdError> 
 mod tests {
     use super::*;
     use crate::crypto_provider::{CryptoConfig, KeyStore, RingCryptoProvider};
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use issuerd_core::{
         AuthMethod, Base64Url, ClientAuthenticatorType, ClientId, ClientProtocol, DisplayName,
         Email, JwkKty, JwkSet, JwkUse, JwtType, KeyId, RealmId, Scope, SecondsNonZero, SessionId,
@@ -1583,8 +1583,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -1712,7 +1712,7 @@ mod tests {
         assert_eq!(payload["aud"], "my-app");
         assert_eq!(payload["code"], "code-123");
         assert_eq!(payload["state"], "s-1");
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         let exp = payload["exp"].as_i64().unwrap();
         assert!(exp > now && exp <= now + 60);
         assert!(payload["iat"].as_i64().unwrap() <= now);
@@ -1929,7 +1929,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 Some("nonce-123"),
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 Some(&access_token),
                 Some("auth-code"),
@@ -1975,7 +1975,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -2015,7 +2015,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -2072,7 +2072,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -2129,7 +2129,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -2212,7 +2212,7 @@ mod tests {
         let client = test_client();
         let realm = test_realm();
         let session_id = SessionId::new("s1").unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // No overlay — payload contains none of the profile-family claims,
         // even though the user has names and an e-mail address.
@@ -2305,7 +2305,7 @@ mod tests {
         let client = test_client();
         let realm = test_realm();
         let session_id = SessionId::new("s1").unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let profile_keys = [
             "name",
@@ -2419,7 +2419,7 @@ mod tests {
         let client = test_client();
         let realm = test_realm();
         let session_id = SessionId::new("s1").unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // Phone-only overlay — phone claims on the wire, address absent.
         let mut overlay = serde_json::Map::new();
@@ -2534,7 +2534,7 @@ mod tests {
         let client = test_client();
         let realm = test_realm();
         let session_id = SessionId::new("s1").unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // acr_values provided — first value is emitted
         let id_token = tm
@@ -2690,7 +2690,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &session_id,
                 None,
                 None,
@@ -2708,7 +2708,7 @@ mod tests {
                 &client_pinned_alg("RS256"),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &session_id,
                 None,
                 None,
@@ -2727,7 +2727,7 @@ mod tests {
                 &client_pinned_alg("ES256"),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &session_id,
                 None,
                 None,
@@ -2744,7 +2744,7 @@ mod tests {
                 &client_pinned_alg("not-an-alg"),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &session_id,
                 None,
                 None,
@@ -3004,9 +3004,9 @@ mod tests {
             iss: Issuer::new(iss).unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("aud").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
-            nbf: Utc::now().timestamp() - 1,
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
+            nbf: Timestamp::now().timestamp() - 1,
             scope: issuerd_core::Scope::parse("openid"),
             typ: JwtType::Bearer,
             azp: None,
@@ -3077,9 +3077,9 @@ mod tests {
             iss: Issuer::new(iss).unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("my-app").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
-            auth_time: Some(Utc::now().timestamp()),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
+            auth_time: Some(Timestamp::now().timestamp()),
             nonce: None,
             acr: None,
             amr: None,
@@ -3167,9 +3167,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now(),
+            last_session_refresh: Timestamp::now(),
+            auth_time: Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -3709,7 +3709,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 Some("nonce-123"),
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -3749,7 +3749,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 Some("nonce-123"),
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -3788,7 +3788,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -3831,9 +3831,9 @@ mod tests {
             iss: Issuer::new("https://issuer/realms/test").unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("evil-app").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
-            auth_time: Some(Utc::now().timestamp()),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
+            auth_time: Some(Timestamp::now().timestamp()),
             nonce: None,
             acr: None,
             amr: None,
@@ -3881,7 +3881,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -3929,7 +3929,7 @@ mod tests {
                 &test_client(),
                 &realm,
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -4002,7 +4002,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 Some("nonce-123"),
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -4064,7 +4064,7 @@ mod tests {
         );
 
         // Manually create claims with iat in the future.
-        let future_iat = Utc::now().timestamp() + 3600;
+        let future_iat = Timestamp::now().timestamp() + 3600;
         let claims = AccessTokenClaims {
             jti: issuerd_core::JwtId::new("jti").unwrap(),
             iss: Issuer::new("https://issuer").unwrap(),
@@ -4095,9 +4095,9 @@ mod tests {
             iss: Issuer::new(iss).unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("my-app").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
-            auth_time: Some(Utc::now().timestamp()),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
+            auth_time: Some(Timestamp::now().timestamp()),
             nonce: None,
             acr: None,
             amr: None,
@@ -4134,7 +4134,7 @@ mod tests {
 
         // A structurally valid realm issuer, so ONLY the iat guard can reject.
         let mut claims = access_claims_with_issuer("https://issuer/realms/test");
-        claims.iat = Utc::now().timestamp() + 3600;
+        claims.iat = Timestamp::now().timestamp() + 3600;
         claims.exp = claims.iat + 300;
         let (token, _) = tm.sign_claims(&claims, Algorithm::Rs256).await.unwrap();
         assert!(
@@ -4158,14 +4158,14 @@ mod tests {
 
         // The future-iat guard is inclusive at the boundary: with zero skew a
         // token issued THIS second (iat == now) must still validate. The
-        // validator reads `Utc::now()` itself, so the boundary only holds
+        // validator reads `Timestamp::now()` itself, so the boundary only holds
         // exactly when issue+validate complete within a single wall-clock
         // second — retry until one iteration does (outcome is deterministic
         // once the same-second condition holds; only the attempt count
         // varies).
         for attempt in 0..100 {
             assert!(attempt < 99, "issue+validate did not fit into one wall-clock second");
-            let started = Utc::now().timestamp();
+            let started = Timestamp::now().timestamp();
             let token = tm
                 .issue_access_token(
                     &test_user(),
@@ -4177,7 +4177,7 @@ mod tests {
                 .await
                 .unwrap();
             let result = tm.validate_access_token(&token.token);
-            if Utc::now().timestamp() != started {
+            if Timestamp::now().timestamp() != started {
                 continue; // second ticked over mid-check: retry for an exact boundary
             }
             assert!(
@@ -4203,7 +4203,7 @@ mod tests {
 
         for attempt in 0..100 {
             assert!(attempt < 99, "issue+validate did not fit into one wall-clock second");
-            let started = Utc::now().timestamp();
+            let started = Timestamp::now().timestamp();
             let token = tm
                 .issue_refresh_token_with_resource(
                     &test_user(),
@@ -4219,7 +4219,7 @@ mod tests {
                 .await
                 .unwrap();
             let result = tm.validate_refresh_token(&token.token);
-            if Utc::now().timestamp() != started {
+            if Timestamp::now().timestamp() != started {
                 continue; // second ticked over mid-check: retry for an exact boundary
             }
             assert!(
@@ -4245,14 +4245,14 @@ mod tests {
 
         for attempt in 0..100 {
             assert!(attempt < 99, "issue+validate did not fit into one wall-clock second");
-            let started = Utc::now().timestamp();
+            let started = Timestamp::now().timestamp();
             let token = tm
                 .issue_id_token(
                     &test_user(),
                     &test_client(),
                     &test_realm(),
                     None,
-                    Utc::now(),
+                    Timestamp::now(),
                     &SessionId::new("s1").unwrap(),
                     None,
                     None,
@@ -4262,7 +4262,7 @@ mod tests {
                 .await
                 .unwrap();
             let result = tm.validate_id_token(&token.token, &test_client(), None);
-            if Utc::now().timestamp() != started {
+            if Timestamp::now().timestamp() != started {
                 continue; // second ticked over mid-check: retry for an exact boundary
             }
             assert!(
@@ -4288,7 +4288,7 @@ mod tests {
 
         // A structurally valid realm issuer, so ONLY the iat guard can reject.
         let mut claims = id_claims_with_issuer("https://issuer/realms/test");
-        claims.iat = Utc::now().timestamp() + 3600;
+        claims.iat = Timestamp::now().timestamp() + 3600;
         claims.exp = claims.iat + 300;
         let (token, _) = tm.sign_claims(&claims, Algorithm::Rs256).await.unwrap();
         assert!(
@@ -4312,14 +4312,14 @@ mod tests {
 
         for attempt in 0..100 {
             assert!(attempt < 99, "issue+validate did not fit into one wall-clock second");
-            let started = Utc::now().timestamp();
+            let started = Timestamp::now().timestamp();
             let token = tm
                 .issue_id_token(
                     &test_user(),
                     &test_client(),
                     &test_realm(),
                     None,
-                    Utc::now(),
+                    Timestamp::now(),
                     &SessionId::new("s1").unwrap(),
                     None,
                     None,
@@ -4329,7 +4329,7 @@ mod tests {
                 .await
                 .unwrap();
             let result = tm.validate_id_token_hint(&token.token);
-            if Utc::now().timestamp() != started {
+            if Timestamp::now().timestamp() != started {
                 continue; // second ticked over mid-check: retry for an exact boundary
             }
             assert!(
@@ -4558,9 +4558,9 @@ mod tests {
             iss: Issuer::new("https://issuer/realms/test").unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("my-app").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
-            auth_time: Some(Utc::now().timestamp()),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
+            auth_time: Some(Timestamp::now().timestamp()),
             nonce: None,
             acr: None,
             amr: None,
@@ -4668,7 +4668,7 @@ mod tests {
                 &test_client(),
                 &test_realm(),
                 None,
-                Utc::now(),
+                Timestamp::now(),
                 &SessionId::new("s1").unwrap(),
                 None,
                 None,
@@ -4823,8 +4823,8 @@ mod tests {
             iss: Issuer::new("https://issuer/realms/test").unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("aud").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp() + 1000, // future iat
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp() + 1000, // future iat
             scope: issuerd_core::Scope::parse("openid"),
             typ: JwtType::Refresh,
             sid: SessionId::new("s1").unwrap(),
@@ -4859,8 +4859,8 @@ mod tests {
             iss: Issuer::new("https://evil/realms/test").unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("aud").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
             scope: issuerd_core::Scope::parse("openid"),
             typ: JwtType::Refresh,
             sid: SessionId::new("s1").unwrap(),
@@ -4895,8 +4895,8 @@ mod tests {
             iss: Issuer::new(iss).unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("aud").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
             scope: issuerd_core::Scope::parse("openid"),
             typ: JwtType::Refresh,
             sid: SessionId::new("s1").unwrap(),
@@ -4948,9 +4948,9 @@ mod tests {
             iss: Issuer::new("https://issuer/realms/test").unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("my-app").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp() + 1000, // future iat
-            auth_time: Some(Utc::now().timestamp()),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp() + 1000, // future iat
+            auth_time: Some(Timestamp::now().timestamp()),
             nonce: None,
             acr: None,
             amr: None,
@@ -4999,9 +4999,9 @@ mod tests {
             iss: Issuer::new("https://evil/realms/test").unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("my-app").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
-            auth_time: Some(Utc::now().timestamp()),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
+            auth_time: Some(Timestamp::now().timestamp()),
             nonce: None,
             acr: None,
             amr: None,
@@ -5050,9 +5050,9 @@ mod tests {
             iss: Issuer::new("https://issuer/realms/test").unwrap(),
             sub: UserId::new("user-1").unwrap(),
             aud: Audience::new("my-app").unwrap(),
-            exp: Utc::now().timestamp() + 300,
-            iat: Utc::now().timestamp(),
-            auth_time: Some(Utc::now().timestamp()),
+            exp: Timestamp::now().timestamp() + 300,
+            iat: Timestamp::now().timestamp(),
+            auth_time: Some(Timestamp::now().timestamp()),
             nonce: None, // missing nonce
             acr: None,
             amr: None,
@@ -5114,11 +5114,11 @@ mod tests {
     async fn multi_alg_tm() -> (TokenManager<RingCryptoProvider>, Vec<(String, Algorithm)>) {
         let eddsa = KeyStore::generate_key(Algorithm::EdDsa, 2048).unwrap();
         let mut rsa = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
-        rsa.created_at = eddsa.created_at + chrono::Duration::seconds(1);
+        rsa.created_at = eddsa.created_at + time::Duration::seconds(1);
         let mut es256 = KeyStore::generate_key(Algorithm::Es256, 2048).unwrap();
-        es256.created_at = eddsa.created_at + chrono::Duration::seconds(2);
+        es256.created_at = eddsa.created_at + time::Duration::seconds(2);
         let mut es512 = KeyStore::generate_key(Algorithm::Es512, 2048).unwrap();
-        es512.created_at = eddsa.created_at + chrono::Duration::seconds(3);
+        es512.created_at = eddsa.created_at + time::Duration::seconds(3);
         let kids = vec![
             (eddsa.kid.to_string(), Algorithm::EdDsa),
             (rsa.kid.to_string(), Algorithm::Rs256),
@@ -5232,7 +5232,7 @@ mod tests {
         // after an admin disables the realm-pinned algorithm's only key.
         let rsa = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
         let mut es256 = KeyStore::generate_key(Algorithm::Es256, 2048).unwrap();
-        es256.created_at = rsa.created_at + chrono::Duration::seconds(1);
+        es256.created_at = rsa.created_at + time::Duration::seconds(1);
         let rsa_kid = rsa.kid.to_string();
         let es256_kid = es256.kid.to_string();
         let stored = vec![rsa.to_stored(true), es256.to_stored(false)];
@@ -5359,7 +5359,7 @@ mod tests {
                 &test_client(),
                 &realm,
                 Some("nonce-1"),
-                Utc::now(),
+                Timestamp::now(),
                 &session,
                 Some(&access),
                 None,
@@ -5450,7 +5450,7 @@ mod tests {
     async fn es512_future_nbf_token_rejected() {
         let (tm, _) = multi_alg_tm().await;
         let mut claims = access_claims_with_issuer("https://issuer/realms/test");
-        claims.nbf = Utc::now().timestamp() + 3600;
+        claims.nbf = Timestamp::now().timestamp() + 3600;
         let (token, _) = tm.sign_claims(&claims, Algorithm::Es512).await.unwrap();
         assert!(matches!(tm.validate_access_token(&token), Err(IssuerdError::InvalidToken)));
     }
@@ -5485,7 +5485,7 @@ mod tests {
         // margins absorb execution-time drift, so no boundary retry needed).
         let (tm, _) = multi_alg_tm().await;
         let mut claims = access_claims_with_issuer("https://issuer/realms/test");
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         claims.iat = now - 90;
         claims.nbf = now - 90;
         claims.exp = now - 30;
@@ -5501,7 +5501,7 @@ mod tests {
         // case runs with a nonzero skew on purpose.
         let (tm, _) = multi_alg_tm().await;
         let mut claims = access_claims_with_issuer("https://issuer/realms/test");
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().timestamp();
         claims.iat = now - 3600;
         claims.nbf = now - 3600;
         claims.exp = now - 3300;
@@ -5512,7 +5512,7 @@ mod tests {
     #[tokio::test]
     async fn es512_expiry_at_leeway_boundary_accepted() {
         // The expiry check is inclusive: `now == exp + leeway` still
-        // validates. `decode_es512_claims` reads `Utc::now()` itself, so the
+        // validates. `decode_es512_claims` reads `Timestamp::now()` itself, so the
         // boundary only holds exactly when sign+validate complete within a
         // single wall-clock second — retry until one iteration does (outcome
         // is deterministic once the same-second condition holds; only the
@@ -5520,14 +5520,14 @@ mod tests {
         let (tm, _) = multi_alg_tm().await;
         for attempt in 0..100 {
             assert!(attempt < 99, "sign+validate did not fit into one wall-clock second");
-            let started = Utc::now().timestamp();
+            let started = Timestamp::now().timestamp();
             let mut claims = access_claims_with_issuer("https://issuer/realms/test");
             claims.iat = started - 120;
             claims.nbf = started - 120;
             claims.exp = started - 60;
             let (token, _) = tm.sign_claims(&claims, Algorithm::Es512).await.unwrap();
             let result = tm.validate_access_token(&token);
-            if Utc::now().timestamp() != started {
+            if Timestamp::now().timestamp() != started {
                 continue; // second ticked over mid-check: retry for an exact boundary
             }
             assert!(result.is_ok(), "exp exactly at the leeway boundary must be accepted");
@@ -5542,14 +5542,14 @@ mod tests {
         let (tm, _) = multi_alg_tm().await;
         for attempt in 0..100 {
             assert!(attempt < 99, "sign+validate did not fit into one wall-clock second");
-            let started = Utc::now().timestamp();
+            let started = Timestamp::now().timestamp();
             let mut claims = access_claims_with_issuer("https://issuer/realms/test");
             claims.nbf = started + 60;
             claims.iat = started;
             claims.exp = started + 300;
             let (token, _) = tm.sign_claims(&claims, Algorithm::Es512).await.unwrap();
             let result = tm.validate_access_token(&token);
-            if Utc::now().timestamp() != started {
+            if Timestamp::now().timestamp() != started {
                 continue; // second ticked over mid-check: retry for an exact boundary
             }
             assert!(result.is_ok(), "nbf exactly at the future skew boundary must be accepted");

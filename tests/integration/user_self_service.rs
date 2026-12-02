@@ -348,7 +348,8 @@ async fn sso_idle_timeout_rejects_refresh_and_deletes_session() {
     assert!(!session.remember_me);
 
     // Push the session past the realm's SSO idle timeout (default 1800 s).
-    session.last_session_refresh = chrono::Utc::now() - chrono::Duration::seconds(1800 + 60);
+    session.last_session_refresh =
+        issuerd_core::Timestamp::now() - time::Duration::seconds(1800 + 60);
     harness.storage.update_user_session(&realm_id, &session).await.unwrap();
 
     let resp = harness
@@ -391,7 +392,7 @@ async fn refresh_within_idle_window_extends_session() {
 
     // Well within the idle window: the refresh must succeed and bump
     // `last_session_refresh` back to ~now.
-    let rewound = chrono::Utc::now() - chrono::Duration::seconds(60);
+    let rewound = issuerd_core::Timestamp::now() - time::Duration::seconds(60);
     session.last_session_refresh = rewound;
     harness.storage.update_user_session(&realm_id, &session).await.unwrap();
 
@@ -410,9 +411,9 @@ async fn refresh_within_idle_window_extends_session() {
 
     let session = harness.storage.get_user_session(&realm_id, &session.id).await.unwrap().unwrap();
     assert!(
-        session.last_session_refresh > rewound + chrono::Duration::seconds(30),
+        session.last_session_refresh > rewound + time::Duration::seconds(30),
         "last_session_refresh not bumped: {}",
-        session.last_session_refresh
+        session.last_session_refresh.to_rfc3339()
     );
 }
 
@@ -428,7 +429,8 @@ async fn remembered_session_survives_plain_sso_idle_on_cookie() {
 
     // Past the plain SSO idle timeout (1800 s) but far inside the remember-me
     // window (604800 s): the session cookie must still authenticate.
-    session.last_session_refresh = chrono::Utc::now() - chrono::Duration::seconds(1800 + 60);
+    session.last_session_refresh =
+        issuerd_core::Timestamp::now() - time::Duration::seconds(1800 + 60);
     harness.storage.update_user_session(&realm.id, &session).await.unwrap();
 
     let resp = get_authorize_with_cookie(
@@ -456,7 +458,8 @@ async fn remembered_session_survives_plain_sso_idle_on_cookie() {
         cookie_value(&cookies, &sso_cookie_name(&realm.id)).expect("issuerd_session cookie");
     let mut plain_session = session_for_sso_cookie(&harness, &realm.id, &plain_sso).await;
     assert!(!plain_session.remember_me);
-    plain_session.last_session_refresh = chrono::Utc::now() - chrono::Duration::seconds(1800 + 60);
+    plain_session.last_session_refresh =
+        issuerd_core::Timestamp::now() - time::Duration::seconds(1800 + 60);
     harness.storage.update_user_session(&realm.id, &plain_session).await.unwrap();
 
     let resp = get_authorize_with_cookie(
@@ -1444,7 +1447,7 @@ async fn reset_credentials_expired_token_is_rejected() {
     let user = harness.create_user("rs-expired", "mike", "Password123!").await;
 
     // Craft an already-expired token (past the 60 s verification leeway).
-    let now = chrono::Utc::now().timestamp();
+    let now = issuerd_core::Timestamp::now().timestamp();
     let claims = issuerd_core::ActionTokenClaims {
         sub: user.id.to_string(),
         realm: realm.id.to_string(),
@@ -1872,8 +1875,8 @@ async fn account_consents_list_and_revoke() {
         granted_scopes: issuerd_core::Scope::parse("openid profile email"),
         granted_realm_roles: vec![],
         granted_client_roles: std::collections::HashMap::new(),
-        created_at: chrono::Utc::now(),
-        last_updated_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
+        last_updated_at: issuerd_core::Timestamp::now(),
     };
     harness.storage.create_consent(&realm.id, &consent).await.unwrap();
 
@@ -1885,8 +1888,10 @@ async fn account_consents_list_and_revoke() {
     // The API exposes the human client_id, not the internal UUID.
     assert_eq!(entries[0]["client_id"], client.client_id.to_string());
     assert_eq!(entries[0]["granted_scopes"], serde_json::json!(["email", "openid", "profile"]));
-    chrono::DateTime::parse_from_rfc3339(entries[0]["created_at"].as_str().unwrap()).unwrap();
-    chrono::DateTime::parse_from_rfc3339(entries[0]["last_updated_at"].as_str().unwrap()).unwrap();
+    issuerd_core::Timestamp::parse_from_rfc3339(entries[0]["created_at"].as_str().unwrap())
+        .unwrap();
+    issuerd_core::Timestamp::parse_from_rfc3339(entries[0]["last_updated_at"].as_str().unwrap())
+        .unwrap();
 
     // Revoke: 204 and the storage row is gone; a repeat revoke is still 204.
     let path = format!("/realms/acct-consent/account/api/consents/{}", client.client_id);

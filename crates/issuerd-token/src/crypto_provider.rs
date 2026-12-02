@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::{
     Algorithm, Base64Url, CryptoProvider, IssuerdError, Jwk, JwkKty, JwkSet, JwkUse, KeyId,
     StoredSigningKey,
@@ -60,7 +60,7 @@ pub struct KeyStore {
 pub struct SigningKey {
     pub kid: KeyId,
     pub alg: Algorithm,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// PKCS#8 DER-encoded private key (or raw secret for HMAC).
     pub private_der: Vec<u8>,
     /// Public key represented as a JWK.
@@ -140,7 +140,7 @@ impl KeyStore {
     /// Generate a new signing key for the given algorithm.
     pub fn generate_key(alg: Algorithm, rsa_bits: u32) -> Result<SigningKey, IssuerdError> {
         let kid = KeyId::new(issuerd_core::utils::generate_id()).unwrap();
-        let created_at = Utc::now();
+        let created_at = Timestamp::now();
 
         let (private_der, public_jwk) = match alg {
             Algorithm::Rs256 | Algorithm::Rs384 | Algorithm::Rs512 => {
@@ -188,7 +188,7 @@ impl KeyStore {
             // persistence: PostgreSQL `timestamptz` truncates to microseconds,
             // so a sub-microsecond offset would collapse into a tie on reload
             // and leave "newest active key" selection to the kid coin flip.
-            mti_rsa.created_at = primary.created_at - chrono::Duration::seconds(1);
+            mti_rsa.created_at = primary.created_at - time::Duration::seconds(1);
         }
         Ok(vec![mti_rsa, primary])
     }
@@ -860,7 +860,7 @@ mod tests {
     async fn get_active_public_keys_excludes_passive_keys() {
         let active = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
         let mut passive = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
-        passive.created_at = active.created_at + chrono::Duration::seconds(1);
+        passive.created_at = active.created_at + time::Duration::seconds(1);
         let provider = RingCryptoProvider::from_signing_keys(
             CryptoConfig::default(),
             &[active.to_stored(true), passive.to_stored(false)],
@@ -893,7 +893,7 @@ mod tests {
     async fn active_signing_algorithms_excludes_symmetric() {
         let rsa = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
         let mut hmac = KeyStore::generate_key(Algorithm::Hs256, 2048).unwrap();
-        hmac.created_at = rsa.created_at + chrono::Duration::seconds(1);
+        hmac.created_at = rsa.created_at + time::Duration::seconds(1);
         let provider = RingCryptoProvider::from_signing_keys(
             CryptoConfig::default(),
             &[rsa.to_stored(true), hmac.to_stored(true)],
@@ -1156,7 +1156,7 @@ mod tests {
         let rsa = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap().to_stored(true);
         // Ensure a strictly later created_at for deterministic ordering.
         let mut es = KeyStore::generate_key(Algorithm::Es256, 2048).unwrap();
-        es.created_at = rsa.created_at + chrono::Duration::seconds(1);
+        es.created_at = rsa.created_at + time::Duration::seconds(1);
         let es = es.to_stored(true);
         let old_rsa = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap().to_stored(false);
         provider.reload_keys(&[rsa, es, old_rsa]).unwrap();
@@ -1175,7 +1175,7 @@ mod tests {
         // stored order. Feeding the NEWEST key first proves the sort happens.
         let rsa = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
         let mut es = KeyStore::generate_key(Algorithm::Es256, 2048).unwrap();
-        es.created_at = rsa.created_at + chrono::Duration::seconds(1);
+        es.created_at = rsa.created_at + time::Duration::seconds(1);
         let provider = RingCryptoProvider::from_signing_keys(
             CryptoConfig::default(),
             &[es.to_stored(true), rsa.to_stored(true)],
@@ -1576,9 +1576,9 @@ mod tests {
         let passive_key = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
 
         let mut stored_active = active_key.to_stored(true);
-        stored_active.created_at = Utc::now();
+        stored_active.created_at = Timestamp::now();
         let mut stored_passive = passive_key.to_stored(false);
-        stored_passive.created_at = Utc::now() - chrono::Duration::hours(1);
+        stored_passive.created_at = Timestamp::now() - time::Duration::hours(1);
 
         // Insert newest last to prove the keystore ordering is deterministic
         // regardless of input order.
@@ -1601,10 +1601,10 @@ mod tests {
         let passive_key = KeyStore::generate_key(Algorithm::Rs256, 2048).unwrap();
 
         let mut stored_active = active_key.to_stored(true);
-        stored_active.created_at = Utc::now() - chrono::Duration::hours(2);
+        stored_active.created_at = Timestamp::now() - time::Duration::hours(2);
         let mut stored_passive = passive_key.to_stored(false);
         // Passive key is NEWER than the active one; it must still lose.
-        stored_passive.created_at = Utc::now();
+        stored_passive.created_at = Timestamp::now();
 
         let store = KeyStore::from_stored_keys(&[stored_active, stored_passive]);
         let jwks = store.public_jwks();

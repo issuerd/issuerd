@@ -644,7 +644,7 @@ async fn finish_linking(
         external_subject: identity.subject.clone(),
         external_username: identity.username.clone().or(identity.email.clone()),
         stored_refresh_token: settings.store_tokens().then_some(external_refresh_token).flatten(),
-        created_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
     };
     match state.storage.create_identity_provider_link(&realm.id, &link).await {
         Ok(()) => Redirect::to(&account_url(&format!("linked={alias}"))).into_response(),
@@ -797,7 +797,7 @@ async fn finish_login(
                 external_subject: identity.subject.clone(),
                 external_username: identity.username.clone().or(identity.email.clone()),
                 stored_refresh_token: store_tokens.then_some(external_refresh_token).flatten(),
-                created_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
             };
             if let Err(e) = state.storage.create_identity_provider_link(&realm.id, &link).await {
                 warn!(error = %e, "auto-link failed");
@@ -984,7 +984,7 @@ async fn finalize_brokered_login(
         &pending,
         &user.id,
         &session_id,
-        chrono::Utc::now(),
+        issuerd_core::Timestamp::now(),
         true,
         AuthMethod::IdentityProvider,
         "identity_provider",
@@ -1152,7 +1152,7 @@ async fn create_brokered_user(
         required_actions.push("VERIFY_EMAIL".to_string());
     }
 
-    let now = chrono::Utc::now();
+    let now = issuerd_core::Timestamp::now();
     let mut user = User {
         id: UserId::new(issuerd_core::utils::generate_id())?,
         realm_id: realm.id.clone(),
@@ -1215,7 +1215,7 @@ async fn create_link_for_new_user(
         external_subject: identity.subject.clone(),
         external_username: identity.username.clone().or(identity.email.clone()),
         stored_refresh_token: external_refresh_token,
-        created_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
     };
     match state.storage.create_identity_provider_link(&realm.id, &link).await {
         Ok(()) => Ok(()),
@@ -1762,7 +1762,7 @@ async fn link_via_password_submit(
         external_subject: entry.identity.subject.clone(),
         external_username: entry.identity.username.clone().or(entry.identity.email.clone()),
         stored_refresh_token: entry.external_refresh_token.clone(),
-        created_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
     };
     if let Err(e) = state.storage.create_identity_provider_link(&realm.id, &link).await {
         warn!(error = %e, "link-via-password failed");
@@ -1909,7 +1909,7 @@ mod tests {
     }
 
     fn broker_user(realm_id: &RealmId, username: &str, enabled: bool) -> User {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         User {
             id: UserId::new(issuerd_core::utils::generate_id()).unwrap(),
             realm_id: realm_id.clone(),
@@ -3770,7 +3770,7 @@ mod tests {
                     external_subject: "ext-sub-1".to_string(),
                     external_username: None,
                     stored_refresh_token: None,
-                    created_at: chrono::Utc::now(),
+                    created_at: issuerd_core::Timestamp::now(),
                 },
             )
             .await
@@ -3816,7 +3816,7 @@ mod tests {
                     external_subject: "ext-sub-1".to_string(),
                     external_username: None,
                     stored_refresh_token: None,
-                    created_at: chrono::Utc::now(),
+                    created_at: issuerd_core::Timestamp::now(),
                 },
             )
             .await
@@ -3882,7 +3882,7 @@ mod tests {
             external_subject: "ext-sub-1".to_string(),
             external_username: None,
             stored_refresh_token: None,
-            created_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
         }
     }
 

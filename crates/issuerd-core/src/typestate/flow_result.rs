@@ -6,7 +6,7 @@
 use std::marker::PhantomData;
 use std::net::IpAddr;
 
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 
 use crate::ids::{ClientId, SessionId, UserId};
 use crate::models::AuthMethod;
@@ -19,7 +19,7 @@ use super::{SessionAuthorized, TypedSession};
 pub struct TypedFlowResult<A: ActionState> {
     pub user_id: UserId,
     pub session_id: SessionId,
-    pub auth_time: DateTime<Utc>,
+    pub auth_time: Timestamp,
     pub required_actions: A::ListType,
 }
 
@@ -29,7 +29,7 @@ impl TypedFlowResult<ActionsPending> {
         Self {
             user_id,
             session_id,
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             required_actions: actions,
         }
     }
@@ -51,7 +51,7 @@ impl TypedFlowResult<ActionsCleared> {
         Self {
             user_id,
             session_id,
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             required_actions: (),
         }
     }
@@ -61,11 +61,7 @@ impl TypedFlowResult<ActionsCleared> {
     /// Used by the required-action continuation: the user authenticated at
     /// the start of the flow, so tokens issued after the last action clears
     /// must keep the original `auth_time`, not the completion time.
-    pub fn new_cleared_at(
-        user_id: UserId,
-        session_id: SessionId,
-        auth_time: DateTime<Utc>,
-    ) -> Self {
+    pub fn new_cleared_at(user_id: UserId, session_id: SessionId, auth_time: Timestamp) -> Self {
         Self {
             user_id,
             session_id,

@@ -385,7 +385,7 @@ mod tests {
             expected_ath: None,
             max_age_secs: 300,
             leeway_secs: 60,
-            now: chrono::Utc::now().timestamp(),
+            now: issuerd_core::Timestamp::now().timestamp(),
             expected_nonce: None,
         }
     }
@@ -514,7 +514,7 @@ mod tests {
             "jti": issuerd_core::utils::generate_id(),
             "htm": "POST",
             "htu": HTU,
-            "iat": chrono::Utc::now().timestamp(),
+            "iat": issuerd_core::Timestamp::now().timestamp(),
         })
     }
 

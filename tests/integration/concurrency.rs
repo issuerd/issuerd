@@ -282,8 +282,8 @@ async fn concurrent_user_creation_unique_constraint() {
                 federation_link: None,
                 attributes: std::collections::HashMap::new(),
                 required_actions: Vec::new(),
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
+                updated_at: issuerd_core::Timestamp::now(),
             };
             match h.storage.create_user(&user.realm_id, &user).await {
                 Ok(_) => 201u16,

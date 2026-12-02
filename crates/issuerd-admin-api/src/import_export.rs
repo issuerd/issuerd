@@ -88,8 +88,8 @@ fn prepare_credential(
     }
     let created_date = rep
         .created_date
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .unwrap_or_else(chrono::Utc::now);
+        .and_then(issuerd_core::Timestamp::from_timestamp_millis)
+        .unwrap_or_else(issuerd_core::Timestamp::now);
     if is_imported_password_type(&rep.credential_type) {
         let id = match rep.id.as_deref() {
             Some(id) => password_credential_uuid(username, id)?.to_string(),
@@ -1144,7 +1144,7 @@ mod tests {
         username: &str,
         email: Option<&str>,
     ) -> issuerd_core::User {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let user = issuerd_core::User {
             id: issuerd_core::UserId::new(issuerd_core::utils::generate_id()).unwrap(),
             realm_id: realm_id.clone(),
@@ -1688,7 +1688,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: secret.as_bytes().to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "pbkdf2-sha256"}),
             priority: 1,
@@ -1805,7 +1805,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("66666666-6666-4666-8666-666666666666").unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: secret.as_bytes().to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "pbkdf2-sha256"}),
             priority: 1,
@@ -1850,7 +1850,7 @@ mod tests {
                 id: issuerd_core::CredentialId::new(id).unwrap(),
                 credential_type: issuerd_core::CredentialType::Password,
                 user_label: None,
-                created_date: chrono::Utc::now(),
+                created_date: issuerd_core::Timestamp::now(),
                 secret_data: secret.as_bytes().to_vec(),
                 credential_data: serde_json::json!({"hash_algorithm": "pbkdf2-sha256"}),
                 priority: 1,
@@ -1882,7 +1882,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("55555555-5555-4555-8555-555555555555").unwrap(),
             credential_type: issuerd_core::CredentialType::Totp,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"totp-secret".to_vec(),
             credential_data: serde_json::json!({"digits": 6}),
             priority: 1,
@@ -2068,7 +2068,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("old-password").unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: old_hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -2082,7 +2082,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("totp-1").unwrap(),
             credential_type: issuerd_core::CredentialType::Totp,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"preserve-totp".to_vec(),
             credential_data: serde_json::json!({"digits": 6}),
             priority: 1,
@@ -2721,7 +2721,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("cred-1").unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"argon2id-user-hash".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 0,

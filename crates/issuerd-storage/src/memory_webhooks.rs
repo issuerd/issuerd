@@ -6,8 +6,8 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use dashmap::DashMap;
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 
 use crate::memory::InMemoryStorage;
@@ -49,8 +49,8 @@ impl MemoryWebhookState {
     }
 }
 
-fn lease_expiry(now: DateTime<Utc>, duration: Duration) -> Result<DateTime<Utc>, IssuerdError> {
-    let duration = chrono::Duration::from_std(duration)
+fn lease_expiry(now: Timestamp, duration: Duration) -> Result<Timestamp, IssuerdError> {
+    let duration = time::Duration::try_from(duration)
         .map_err(|e| IssuerdError::InvalidRequest(format!("invalid webhook lease: {e}")))?;
     now.checked_add_signed(duration)
         .ok_or_else(|| IssuerdError::InvalidRequest("webhook lease overflows timestamp".into()))
@@ -171,7 +171,7 @@ impl InMemoryStorage {
         {
             return Ok(false);
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         let delivery = WebhookDelivery {
             sequence: self.webhooks.next_sequence.fetch_add(1, Ordering::Relaxed) + 1,
             id: WebhookDeliveryId::new(issuerd_core::utils::generate_id())?,
@@ -200,7 +200,7 @@ impl InMemoryStorage {
         lease_duration: Duration,
     ) -> Result<Vec<WebhookDeliveryTask>, IssuerdError> {
         let _guard = self.webhooks.lock.lock().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let lease_expires_at = lease_expiry(now, lease_duration)?;
         for mut delivery in self.webhooks.deliveries.iter_mut() {
             if delivery.status == WebhookDeliveryStatus::InProgress
@@ -259,7 +259,7 @@ impl InMemoryStorage {
         {
             return Err(IssuerdError::Conflict);
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         delivery.status = WebhookDeliveryStatus::Delivered;
         delivery.lease_owner = None;
         delivery.lease_expires_at = None;
@@ -276,7 +276,7 @@ impl InMemoryStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<DateTime<Utc>>,
+        next_attempt_at: Option<Timestamp>,
     ) -> Result<(), IssuerdError> {
         let _guard = self.webhooks.lock.lock().await;
         let (mut delivery, _) = subscription_for_delivery(&self.webhooks, realm, id)?;
@@ -295,7 +295,7 @@ impl InMemoryStorage {
         delivery.lease_owner = None;
         delivery.lease_expires_at = None;
         delivery.last_error = Some(error.to_string());
-        delivery.updated_at = Utc::now();
+        delivery.updated_at = Timestamp::now();
         self.webhooks.deliveries.insert(id.clone(), delivery);
         Ok(())
     }
@@ -341,7 +341,7 @@ impl InMemoryStorage {
         if delivery.status == WebhookDeliveryStatus::InProgress {
             return Err(IssuerdError::Conflict);
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         delivery.status = WebhookDeliveryStatus::Pending;
         delivery.attempts = 0;
         delivery.next_attempt_at = now;
@@ -421,7 +421,7 @@ mod tests {
             event_types: vec!["*".to_string()],
             include_representation: false,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -429,7 +429,7 @@ mod tests {
         let event = Event {
             id: EventId::new("event-1").unwrap(),
             realm_id: realm_id(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: EventType::Register,
             ip_address: None,
             client_id: None,
@@ -535,7 +535,7 @@ mod tests {
                 &id,
                 recovered[0].delivery.lease_owner.as_deref().unwrap(),
                 "temporary",
-                Some(Utc::now() - chrono::Duration::seconds(1)),
+                Some(Timestamp::now() - time::Duration::seconds(1)),
             )
             .await
             .unwrap();

@@ -309,7 +309,7 @@ mod tests {
     }
 
     fn now() -> i64 {
-        chrono::Utc::now().timestamp()
+        issuerd_core::Timestamp::now().timestamp()
     }
 
     fn object_claims() -> serde_json::Value {

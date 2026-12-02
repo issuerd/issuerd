@@ -1,7 +1,6 @@
-# Advisory ignores for `cargo audit` — keep in sync with the `ignore` list in
-# deny.toml (cargo deny and cargo audit read separate config files).
-#
-# Two temporary exceptions are documented below and mirrored in deny.toml.
+# Advisory ignores for `cargo audit`. Rationales are kept in sync with deny.toml;
+# cargo audit additionally needs RUSTSEC-2026-0543 for its lockfile-only scan,
+# while cargo deny already sees the active graph without chrono.
 # Previously resolved advisories that once carried (or nearly carried) ignores:
 #
 # - RUSTSEC-2026-0367 / -0368 / -0369 (zip extraction): resolved for real —
@@ -32,17 +31,18 @@
 # compatibility change, and the lockfile selects libsqlite3-sys 0.40.0, beyond
 # the required 0.39 fix. No ignore remains for this advisory.
 #
+# RUSTSEC-2026-0543 is not an active dependency: public models use the UTC
+# Timestamp newtype backed by time, SQLx uses its time integration, and rmcp
+# 3.12 does not enable chrono. The lockfile still records chrono as an inactive
+# optional serde_with edge through dev-only testcontainers 0.28.0, even after a
+# clean resolution. No Issuerd target compiles it. Remove this tooling exception
+# when upstream drops the optional edge or Cargo stops recording it.
+#
 # RUSTSEC-2026-0440 is an informational unmaintained notice, not a
 # vulnerability. astral-tokio-tar is reachable only through dev-only
 # testcontainers 0.28.0 and is not shipped in the daemon. No patched
 # testcontainers release exists yet; remove this ignore when
 # https://github.com/testcontainers/testcontainers-rs/pull/1006 ships.
-#
-# RUSTSEC-2026-0543 is an informational unmaintained notice, not a
-# vulnerability. No chrono release can resolve an all-versions unmaintained
-# notice. rmcp 3.12.0 makes its chrono dependency optional, but Issuerd's
-# public timestamp models and SQLx integration still use chrono. A future
-# timestamp migration needs its own compatibility review.
 ignore = [
     "RUSTSEC-2026-0440",
     "RUSTSEC-2026-0543",

@@ -311,8 +311,8 @@ mod tests {
             federation_link: None,
             attributes: Default::default(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm.id, &user).await.unwrap();
         (realm.name.to_string(), user.id.to_string())
@@ -330,7 +330,7 @@ mod tests {
             id: CredentialId::new(id).unwrap(),
             credential_type: cred_type,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: secret.as_bytes().to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority,

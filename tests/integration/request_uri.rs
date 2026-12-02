@@ -75,7 +75,7 @@ fn object_claims(harness: &TestHarness, realm: &str, client_id: &str) -> serde_j
     serde_json::json!({
         "iss": client_id,
         "aud": format!("{}/realms/{realm}", harness.base_url),
-        "exp": chrono::Utc::now().timestamp() + 300,
+        "exp": issuerd_core::Timestamp::now().timestamp() + 300,
         "response_type": "code",
         "client_id": client_id,
         "redirect_uri": REDIRECT_URI,

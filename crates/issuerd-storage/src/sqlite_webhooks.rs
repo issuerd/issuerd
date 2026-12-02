@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 use sqlx::{QueryBuilder, Sqlite, SqlitePool, Transaction};
 
@@ -45,8 +45,8 @@ struct SqliteWebhookDelivery {
     delivered_at: Option<i64>,
 }
 
-fn timestamp(value: i64) -> Result<DateTime<Utc>, IssuerdError> {
-    DateTime::from_timestamp_millis(value)
+fn timestamp(value: i64) -> Result<Timestamp, IssuerdError> {
+    Timestamp::from_timestamp_millis(value)
         .ok_or_else(|| IssuerdError::ServerError(format!("invalid webhook timestamp: {value}")))
 }
 
@@ -266,7 +266,7 @@ impl SqliteStorage {
         if select_subscription(self.pool(), realm, subscription_id).await?.is_none() {
             return Err(IssuerdError::NotFound);
         }
-        let now = Utc::now().timestamp_millis();
+        let now = Timestamp::now().timestamp_millis();
         let inserted = with_busy_retry(|| async {
             sqlx::query_scalar::<_, i64>(
                 "INSERT INTO webhook_deliveries (
@@ -297,9 +297,9 @@ impl SqliteStorage {
         limit: u32,
         lease_duration: Duration,
     ) -> Result<Vec<WebhookDeliveryTask>, IssuerdError> {
-        let lease_duration = chrono::Duration::from_std(lease_duration)
+        let lease_duration = time::Duration::try_from(lease_duration)
             .map_err(|e| IssuerdError::InvalidRequest(format!("invalid webhook lease: {e}")))?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let now_ms = now.timestamp_millis();
         let lease_expires_at = now
             .checked_add_signed(lease_duration)
@@ -366,7 +366,7 @@ impl SqliteStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
     ) -> Result<(), IssuerdError> {
-        let now = Utc::now().timestamp_millis();
+        let now = Timestamp::now().timestamp_millis();
         let result = with_busy_retry(|| async {
             sqlx::query(
                 "UPDATE webhook_deliveries SET
@@ -398,7 +398,7 @@ impl SqliteStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<DateTime<Utc>>,
+        next_attempt_at: Option<Timestamp>,
     ) -> Result<(), IssuerdError> {
         let status = if next_attempt_at.is_some() {
             WebhookDeliveryStatus::Pending
@@ -423,7 +423,7 @@ impl SqliteStorage {
             .bind(status_name(status))
             .bind(next_attempt_at)
             .bind(error)
-            .bind(Utc::now().timestamp_millis())
+            .bind(Timestamp::now().timestamp_millis())
             .bind(lease_owner)
             .execute(self.pool())
             .await
@@ -462,7 +462,7 @@ impl SqliteStorage {
         realm: &RealmId,
         id: &WebhookDeliveryId,
     ) -> Result<(), IssuerdError> {
-        let now = Utc::now().timestamp_millis();
+        let now = Timestamp::now().timestamp_millis();
         let result = with_busy_retry(|| async {
             sqlx::query(
                 "UPDATE webhook_deliveries SET
@@ -548,7 +548,7 @@ mod tests {
             event_types: vec!["*".to_string()],
             include_representation: false,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -557,7 +557,7 @@ mod tests {
             &Event {
                 id: EventId::new(issuerd_core::utils::generate_id()).unwrap(),
                 realm_id: realm.clone(),
-                event_time: Utc::now(),
+                event_time: Timestamp::now(),
                 event_type: EventType::Register,
                 ip_address: None,
                 client_id: None,
@@ -620,7 +620,7 @@ mod tests {
                 &id,
                 first[0].delivery.lease_owner.as_deref().unwrap(),
                 "temporary",
-                Some(Utc::now() - chrono::Duration::seconds(1)),
+                Some(Timestamp::now() - time::Duration::seconds(1)),
             )
             .await
             .unwrap();

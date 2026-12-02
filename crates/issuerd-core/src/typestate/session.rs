@@ -6,7 +6,7 @@
 use std::marker::PhantomData;
 use std::net::IpAddr;
 
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 
 use crate::error::IssuerdError;
 use crate::ids::{ClientId, ClientSessionId, SessionId, UserId};
@@ -23,7 +23,7 @@ pub struct TypedSession<State: SessionState> {
     pub user_id: UserId,
     pub client_id: ClientId,
     pub session_id: SessionId,
-    pub auth_time: DateTime<Utc>,
+    pub auth_time: Timestamp,
     pub auth_method: AuthMethod,
     pub remember_me: bool,
     pub ip_address: IpAddr,
@@ -37,7 +37,7 @@ impl TypedSession<SessionAnonymous> {
             user_id,
             client_id,
             session_id: SessionId::new(crate::utils::generate_id()).unwrap(),
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             auth_method: AuthMethod::Password,
             remember_me: false,
             ip_address: ip,
@@ -332,9 +332,9 @@ mod tests {
             auth_method: AuthMethod::Spnego,
             remember_me: true,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: crate::Timestamp::now(),
+            last_session_refresh: crate::Timestamp::now(),
+            auth_time: crate::Timestamp::now(),
             impersonator: None,
             clients: vec![ClientSession {
                 id: ClientSessionId::new("cs1").unwrap(),
@@ -343,7 +343,7 @@ mod tests {
                 redirect_uri: None,
                 state: None,
                 auth_method: AuthMethod::Spnego,
-                timestamp: chrono::Utc::now(),
+                timestamp: crate::Timestamp::now(),
             }],
         };
         let typed = TypedSession::<SessionAuthenticated>::from_user_session(session);
@@ -364,9 +364,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: crate::Timestamp::now(),
+            last_session_refresh: crate::Timestamp::now(),
+            auth_time: crate::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -406,9 +406,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: crate::Timestamp::now(),
+            last_session_refresh: crate::Timestamp::now(),
+            auth_time: crate::Timestamp::now(),
             impersonator: None,
             clients: vec![ClientSession {
                 id: ClientSessionId::new("cs2").unwrap(),
@@ -417,7 +417,7 @@ mod tests {
                 redirect_uri: None,
                 state: None,
                 auth_method: AuthMethod::Password,
-                timestamp: chrono::Utc::now(),
+                timestamp: crate::Timestamp::now(),
             }],
         };
         let typed = TypedSession::<SessionAuthorized>::from_user_session(session);

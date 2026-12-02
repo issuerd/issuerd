@@ -442,7 +442,7 @@ pub mod tests {
             _client: &Client,
             _realm: &issuerd_core::Realm,
             _nonce: Option<&str>,
-            auth_time: chrono::DateTime<chrono::Utc>,
+            auth_time: issuerd_core::Timestamp,
             _session_id: &issuerd_core::SessionId,
             _access_token: Option<&issuerd_token::AccessToken>,
             _code: Option<&str>,

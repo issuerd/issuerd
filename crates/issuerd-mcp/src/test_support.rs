@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{TimeZone, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AccessTokenClaims, Audience, AuthMethod, Client, ClientAuthenticatorType, ClientId,
     ClientIdentifier, ClientProtocol, ClientSession, ClientSessionId, Credential, CredentialId,
@@ -95,7 +95,7 @@ pub fn realm() -> Realm {
 }
 
 pub fn user(id: &str, username: &str, email: &str) -> User {
-    let timestamp = Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+    let timestamp = Timestamp::from_timestamp(1_700_000_000, 0).unwrap();
     User {
         id: UserId::new(id).unwrap(),
         realm_id: RealmId::new(REALM_ID).unwrap(),
@@ -194,7 +194,7 @@ pub fn credential(
         id: CredentialId::new(id).unwrap(),
         credential_type,
         user_label: Some("fixture credential".into()),
-        created_date: Utc.timestamp_opt(created_at, 0).unwrap(),
+        created_date: Timestamp::from_timestamp(created_at, 0).unwrap(),
         secret_data: CREDENTIAL_SECRET.as_bytes().to_vec(),
         credential_data: serde_json::json!({
             "temporary": true,
@@ -205,7 +205,7 @@ pub fn credential(
 }
 
 pub fn session(id: &str, user_id: &str, last_refresh: i64) -> UserSession {
-    let timestamp = Utc.timestamp_opt(last_refresh, 0).unwrap();
+    let timestamp = Timestamp::from_timestamp(last_refresh, 0).unwrap();
     let id = SessionId::new(id).unwrap();
     UserSession {
         id: id.clone(),

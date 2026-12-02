@@ -1217,7 +1217,7 @@ async fn audit_registration_event(
         resource_path: format!("clients/{}", client.id),
         representation: None,
         error: None,
-        event_time: chrono::Utc::now(),
+        event_time: issuerd_core::Timestamp::now(),
     };
     if realm.admin_events_enabled {
         if let Err(e) = state.storage.save_admin_event(&event).await {

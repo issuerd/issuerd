@@ -755,7 +755,7 @@ fn validate_action_lifespan(lifespan: Option<i64>, password_reset: bool) -> Resu
     }
     let duration = std::time::Duration::from_secs(lifespan as u64);
     let timestamp_overflow =
-        lifespan > i64::MAX - chrono::Utc::now().timestamp().saturating_add(60);
+        lifespan > i64::MAX - issuerd_core::Timestamp::now().timestamp().saturating_add(60);
     if timestamp_overflow || std::time::Instant::now().checked_add(duration).is_none() {
         return Err(McpError::InvalidInput("lifespan is too large".into()));
     }
@@ -873,7 +873,7 @@ fn admin_error(error: AdminApiError) -> McpError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use issuerd_core::{
         AccessTokenClaims, AdminEventQuery, Audience, AuthMethod, ClientIdentifier, Issuer, JwtId,
         JwtType, Pagination, RealmAccess, RealmId, RealmName, Role, RoleId, Scope, UserId,
@@ -1049,7 +1049,7 @@ mod tests {
             id: issuerd_core::CredentialId::new("legacy-non-uuid-credential").unwrap(),
             credential_type: issuerd_core::CredentialType::Totp,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: b"test-only-totp-secret".to_vec(),
             credential_data: json!({"temporary": false}),
             priority: 0,
@@ -1308,7 +1308,7 @@ mod tests {
         .unwrap();
 
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         fixture
             .state
             .storage
@@ -1533,7 +1533,7 @@ mod tests {
                     .unwrap(),
             );
         let user_uuid = UserId::new(&user_id).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         for _ in 0..105 {
             fixture
                 .state

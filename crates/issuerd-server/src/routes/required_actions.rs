@@ -81,7 +81,7 @@ pub struct PendingActionsData {
     pub pending: PendingAuthData,
     pub user_id: String,
     pub session_id: String,
-    pub auth_time: chrono::DateTime<chrono::Utc>,
+    pub auth_time: issuerd_core::Timestamp,
     /// Original method for brokered/SPNEGO logins; legacy password entries
     /// predate these fields and use the password fallback at completion.
     #[serde(default)]
@@ -1918,7 +1918,7 @@ pub async fn execute_actions_handler(
         pending,
         user_id: user_id.0.clone(),
         session_id: issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap().0,
-        auth_time: chrono::Utc::now(),
+        auth_time: issuerd_core::Timestamp::now(),
         auth_method: None,
         method_label: None,
         remaining_actions: continuation.actions.clone(),
@@ -2012,7 +2012,7 @@ async fn finish_continuation(
 mod tests {
     use super::*;
     use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use issuerd_core::{
         Credential, CredentialId, CredentialType, DisplayName, Email, UserId, Username,
     };
@@ -2030,8 +2030,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: actions.iter().map(|s| s.to_string()).collect(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -2046,7 +2046,7 @@ mod tests {
             id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id", "temporary": true}),
             priority: 1,
@@ -3368,7 +3368,7 @@ mod tests {
             pending: test_pending(&realm_id),
             user_id: "user-1".to_string(),
             session_id: issuerd_core::utils::generate_id(),
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             auth_method: None,
             method_label: None,
             remaining_actions: vec![],
@@ -3424,7 +3424,7 @@ mod tests {
             pending: test_pending(realm_id),
             user_id: UserId::new(issuerd_core::utils::generate_id()).unwrap().0,
             session_id: issuerd_core::utils::generate_id(),
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             auth_method: None,
             method_label: None,
             remaining_actions: actions.iter().map(|s| s.to_string()).collect(),

@@ -682,7 +682,7 @@ async fn add_totp_credential(
         id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: issuerd_core::CredentialType::Totp,
         user_label: None,
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: b"JBSWY3DPEHPK3PXP".to_vec(),
         credential_data: serde_json::json!({"algorithm": "HmacSHA1", "digits": 6, "period": 30}),
         priority,
@@ -1414,7 +1414,7 @@ async fn events_config_gating_expiration_and_clear() {
     let old = issuerd_core::Event {
         id: issuerd_core::EventId::new(issuerd_core::utils::generate_id()).unwrap(),
         realm_id: realm_id.clone(),
-        event_time: chrono::Utc::now() - chrono::Duration::hours(2),
+        event_time: issuerd_core::Timestamp::now() - time::Duration::hours(2),
         event_type: issuerd_core::EventType::Login,
         ip_address: None,
         client_id: None,
@@ -1602,8 +1602,8 @@ async fn seed_master_realm(storage: &Arc<dyn issuerd_core::Storage>) {
         federation_link: None,
         attributes: HashMap::new(),
         required_actions: Vec::new(),
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
+        updated_at: issuerd_core::Timestamp::now(),
     };
     storage.create_user(&realm.id, &admin_user).await.unwrap();
 
@@ -1615,7 +1615,7 @@ async fn seed_master_realm(storage: &Arc<dyn issuerd_core::Storage>) {
         id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: issuerd_core::CredentialType::Password,
         user_label: Some("Password".to_string()),
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: hash.into_bytes(),
         credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
         priority: 1,
@@ -1893,8 +1893,8 @@ async fn failed_login_persists_internal_client_id_on_postgres() {
         federation_link: None,
         attributes: std::collections::HashMap::new(),
         required_actions: Vec::new(),
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
+        updated_at: issuerd_core::Timestamp::now(),
     };
     storage.create_user(&realm.id, &user).await.unwrap();
     use argon2::password_hash::rand_core::OsRng;
@@ -1905,7 +1905,7 @@ async fn failed_login_persists_internal_client_id_on_postgres() {
         id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: issuerd_core::CredentialType::Password,
         user_label: Some("Password".to_string()),
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: hash.into_bytes(),
         credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
         priority: 1,
@@ -1978,7 +1978,7 @@ async fn not_before_rejects_stale_tokens_everywhere() {
 
     // Push the realm's not_before cutoff into the future: every outstanding
     // token predates it.
-    let cutoff = chrono::Utc::now().timestamp() + 3600;
+    let cutoff = issuerd_core::Timestamp::now().timestamp() + 3600;
     put_realm_field(&harness, "nb-test", &admin, "notBefore", serde_json::json!(cutoff)).await;
 
     // userinfo rejects the stale access token...

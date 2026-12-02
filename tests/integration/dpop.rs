@@ -224,7 +224,7 @@ async fn proof_rejection_matrix() {
     let harness = TestHarness::new().await;
     let fx = fixture(&harness).await;
     let key = dpop_key();
-    let now = chrono::Utc::now().timestamp();
+    let now = issuerd_core::Timestamp::now().timestamp();
 
     let cases = vec![
         // htm mismatch

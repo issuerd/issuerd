@@ -72,7 +72,7 @@ pub(crate) async fn emit_oidc_event(
     let event = issuerd_core::Event {
         id: issuerd_core::EventId::new(issuerd_core::utils::generate_id()).unwrap(),
         realm_id: realm_id.clone(),
-        event_time: chrono::Utc::now(),
+        event_time: issuerd_core::Timestamp::now(),
         event_type,
         ip_address: Some(*ip),
         client_id,
@@ -477,7 +477,7 @@ pub struct AuthCodeData {
     pub code_challenge: Option<issuerd_core::Base64Url>,
     pub code_challenge_method: Option<issuerd_core::PkceCodeChallengeMethod>,
     pub session_id: Option<String>,
-    pub auth_time: Option<chrono::DateTime<chrono::Utc>>,
+    pub auth_time: Option<issuerd_core::Timestamp>,
     pub acr_values: Vec<String>,
     pub claims: Option<serde_json::Value>,
     /// RAR authorization details attached to the grant.
@@ -497,7 +497,7 @@ impl AuthCodeData {
         pending: &PendingAuthData,
         user_id: &issuerd_core::UserId,
         session_id: &issuerd_core::SessionId,
-        auth_time: chrono::DateTime<chrono::Utc>,
+        auth_time: issuerd_core::Timestamp,
     ) -> Self {
         Self {
             realm_id: pending.realm_id.clone(),
@@ -607,9 +607,9 @@ pub struct DeviceCodeData {
     pub scope: Vec<String>,
     pub user_id: Option<String>,
     pub authorized: bool,
-    pub last_polled_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_polled_at: Option<issuerd_core::Timestamp>,
     /// Absolute expiry; polling must not extend it.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: issuerd_core::Timestamp,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -623,9 +623,9 @@ pub struct CibaAuthReqData {
     pub denied: bool,
     pub binding_message: Option<String>,
     pub client_notification_token: Option<String>,
-    pub last_polled_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_polled_at: Option<issuerd_core::Timestamp>,
     /// Absolute expiry; polling/approval must not extend it.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: issuerd_core::Timestamp,
     #[serde(default)]
     pub resource: Option<String>,
     #[serde(default)]
@@ -651,10 +651,8 @@ fn default_ciba_poll_interval() -> u64 {
 }
 
 /// Remaining TTL for a device/CIBA cache entry, or `None` once expired.
-pub(crate) fn remaining_ttl(
-    expires_at: chrono::DateTime<chrono::Utc>,
-) -> Option<std::time::Duration> {
-    (expires_at - chrono::Utc::now()).to_std().ok()
+pub(crate) fn remaining_ttl(expires_at: issuerd_core::Timestamp) -> Option<std::time::Duration> {
+    std::time::Duration::try_from(expires_at - issuerd_core::Timestamp::now()).ok()
 }
 
 /// Registration-page counterpart of the login-page challenge redirect: when
@@ -820,8 +818,8 @@ pub(crate) async fn resolve_session_from_cookie(
     } else {
         realm.sso_session_idle_timeout.get()
     };
-    let idle = chrono::Duration::seconds(idle_secs as i64);
-    if chrono::Utc::now() - session.last_session_refresh > idle {
+    let idle = time::Duration::seconds(idle_secs as i64);
+    if issuerd_core::Timestamp::now() - session.last_session_refresh > idle {
         debug!(realm = %realm_id, session_id = %session.id, "SSO session idle timeout exceeded; deleting session");
         let _ = state.storage.delete_user_session(realm_id, &session.id).await;
         crate::session_cache::invalidate_session(state, realm_id, &session.id).await;
@@ -1330,7 +1328,8 @@ async fn handle_auth_request(
             existing_session.as_ref().is_some_and(|sess| {
                 // Clamp at zero: a future auth_time (clock skew) must not wrap
                 // into a huge elapsed value and force spurious re-auth.
-                let elapsed = (chrono::Utc::now() - sess.auth_time).num_seconds().max(0) as u64;
+                let elapsed =
+                    (issuerd_core::Timestamp::now() - sess.auth_time).whole_seconds().max(0) as u64;
                 elapsed > max_age
             })
         });
@@ -1374,7 +1373,8 @@ async fn handle_auth_request(
     let force_reauth = auth_req.prompt.contains(&Prompt::Login)
         || auth_req.max_age.is_some_and(|max_age| {
             existing_session.as_ref().is_some_and(|sess| {
-                let elapsed = (chrono::Utc::now() - sess.auth_time).num_seconds().max(0) as u64;
+                let elapsed =
+                    (issuerd_core::Timestamp::now() - sess.auth_time).whole_seconds().max(0) as u64;
                 elapsed > max_age
             })
         });
@@ -1543,7 +1543,7 @@ async fn handle_auth_request(
                 .attributes
                 .get("remember_me_auth_time")
                 .and_then(|s| s.parse::<i64>().ok())
-                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0));
+                .and_then(|ts| issuerd_core::Timestamp::from_timestamp(ts, 0));
 
             // Required actions pending (temporary password, unverified email,
             // admin-assigned actions detected during SSO/cookie auth): pause
@@ -1938,7 +1938,7 @@ pub(crate) async fn mint_authorization_artifacts(
     user: &issuerd_core::User,
     pending: &PendingAuthData,
     session_id: &issuerd_core::SessionId,
-    auth_time: chrono::DateTime<chrono::Utc>,
+    auth_time: issuerd_core::Timestamp,
 ) -> Result<AuthorizationArtifacts, MintFailure> {
     // Gated at the authorization endpoint; anything reaching here parses.
     let response_type = pending
@@ -2100,8 +2100,8 @@ pub(crate) async fn finish_sso_login(
     pending: &PendingAuthData,
     existing_session: Option<issuerd_core::UserSession>,
     session_id: &issuerd_core::SessionId,
-    result_auth_time: chrono::DateTime<chrono::Utc>,
-    auth_time: chrono::DateTime<chrono::Utc>,
+    result_auth_time: issuerd_core::Timestamp,
+    auth_time: issuerd_core::Timestamp,
     ip: std::net::IpAddr,
     remember_me_reauth: bool,
 ) -> Response {
@@ -2340,7 +2340,7 @@ pub async fn device_auth_handler(
         user_id: None,
         authorized: false,
         last_polled_at: None,
-        expires_at: chrono::Utc::now() + chrono::Duration::seconds(expires_in as i64),
+        expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(expires_in as i64),
     };
 
     let cache_value = serde_json::to_vec(&code_data).unwrap();
@@ -2888,7 +2888,7 @@ pub async fn ciba_auth_handler(
         binding_message: ciba_req.binding_message.clone(),
         client_notification_token: ciba_req.client_notification_token.clone(),
         last_polled_at: None,
-        expires_at: chrono::Utc::now() + chrono::Duration::seconds(expires_in as i64),
+        expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(expires_in as i64),
         resource: None,
         operation: None,
         requested_acr_values: Some(ciba_req.acr_values.clone()),
@@ -3585,7 +3585,7 @@ async fn token_handler_inner(
                         state.cache.get(&format!("used_auth_code:{code}")).await
                     {
                         if let Ok(used) = serde_json::from_slice::<UsedAuthCode>(&bytes) {
-                            let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
+                            let now_secs = issuerd_core::Timestamp::now().timestamp().max(0) as u64;
                             let access_ttl = used.access_exp.saturating_sub(now_secs);
                             if access_ttl > 0 {
                                 if let Err(e) = state
@@ -3781,7 +3781,7 @@ async fn token_handler_inner(
                 .as_deref()
                 .and_then(|s| SessionId::new(s).ok())
                 .unwrap_or_else(|| SessionId::new(issuerd_core::utils::generate_id()).unwrap());
-            let auth_time = code_data.auth_time.unwrap_or_else(chrono::Utc::now);
+            let auth_time = code_data.auth_time.unwrap_or_else(issuerd_core::Timestamp::now);
             let scope = code_data.scope.clone();
             if scope.iter().any(|s| s == issuerd_core::MCP_SCOPE_STEP_UP) {
                 return (
@@ -3840,7 +3840,7 @@ async fn token_handler_inner(
                 redirect_uri,
                 state: code_data.state.clone(),
                 auth_method: AuthMethod::Password,
-                timestamp: chrono::Utc::now(),
+                timestamp: issuerd_core::Timestamp::now(),
             };
             // The login ceremony (password form, remember-cookie re-auth,
             // SSO resume) already persisted the session this code points at,
@@ -3854,7 +3854,7 @@ async fn token_handler_inner(
                     if !session.clients.iter().any(|cs| cs.client_id == client.id) {
                         session.clients.push(new_client_session);
                     }
-                    session.last_session_refresh = chrono::Utc::now();
+                    session.last_session_refresh = issuerd_core::Timestamp::now();
                     if let Err(resp) = persist_session(&state, &realm_id, &session, true).await {
                         return resp;
                     }
@@ -3872,8 +3872,8 @@ async fn token_handler_inner(
                         remember_me: false,
                         offline: false,
                         ip_address: ip,
-                        started: chrono::Utc::now(),
-                        last_session_refresh: chrono::Utc::now(),
+                        started: issuerd_core::Timestamp::now(),
+                        last_session_refresh: issuerd_core::Timestamp::now(),
                         auth_time,
                         impersonator: None,
                         clients: vec![new_client_session],
@@ -3905,8 +3905,8 @@ async fn token_handler_inner(
                     remember_me: session.remember_me,
                     offline: true,
                     ip_address: ip,
-                    started: chrono::Utc::now(),
-                    last_session_refresh: chrono::Utc::now(),
+                    started: issuerd_core::Timestamp::now(),
+                    last_session_refresh: issuerd_core::Timestamp::now(),
                     auth_time,
                     impersonator: None,
                     clients: session
@@ -4061,7 +4061,7 @@ async fn token_handler_inner(
             // The entry (and the revocation markers derived from it) must
             // outlive the issued tokens, so the TTL is sized from token
             // expiry rather than a fixed window.
-            let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
+            let now_secs = issuerd_core::Timestamp::now().timestamp().max(0) as u64;
             let access_exp = now_secs + realm.access_token_lifespan.get();
             let refresh_lifespan = if offline {
                 realm.offline_session_idle_timeout.get()
@@ -4312,9 +4312,9 @@ async fn token_handler_inner(
                 remember_me: false,
                 offline,
                 ip_address: ip,
-                started: chrono::Utc::now(),
-                last_session_refresh: chrono::Utc::now(),
-                auth_time: chrono::Utc::now(),
+                started: issuerd_core::Timestamp::now(),
+                last_session_refresh: issuerd_core::Timestamp::now(),
+                auth_time: issuerd_core::Timestamp::now(),
                 impersonator: None,
                 clients: vec![issuerd_core::ClientSession {
                     id: issuerd_core::ClientSessionId::new(issuerd_core::utils::generate_id())
@@ -4324,7 +4324,7 @@ async fn token_handler_inner(
                     redirect_uri: None,
                     state: None,
                     auth_method: AuthMethod::Password,
-                    timestamp: chrono::Utc::now(),
+                    timestamp: issuerd_core::Timestamp::now(),
                 }],
             };
             if let Err(resp) = persist_session(&state, &realm_id, &session, false).await {
@@ -4396,7 +4396,7 @@ async fn token_handler_inner(
                         &client,
                         &realm,
                         None,
-                        chrono::Utc::now(),
+                        issuerd_core::Timestamp::now(),
                         &session_id,
                         Some(&access_token),
                         None,
@@ -4597,8 +4597,8 @@ async fn token_handler_inner(
             } else {
                 realm.sso_session_idle_timeout.get()
             };
-            let idle = chrono::Duration::seconds(idle_secs as i64);
-            if chrono::Utc::now() - session.last_session_refresh > idle {
+            let idle = time::Duration::seconds(idle_secs as i64);
+            if issuerd_core::Timestamp::now() - session.last_session_refresh > idle {
                 warn!(realm = %realm_id, offline = session.offline, "refresh rejected: session idle timeout exceeded");
                 let _ = state.storage.delete_user_session(&realm_id, &session.id).await;
                 crate::session_cache::invalidate_session(&state, &realm_id, &session.id).await;
@@ -4610,7 +4610,7 @@ async fn token_handler_inner(
             }
 
             // A valid refresh extends the SSO idle window.
-            session.last_session_refresh = chrono::Utc::now();
+            session.last_session_refresh = issuerd_core::Timestamp::now();
             let _ = state.storage.update_user_session(&realm_id, &session).await;
 
             let scope = if token_req.scope.is_empty() {
@@ -4910,8 +4910,8 @@ async fn token_handler_inner(
                 federation_link: None,
                 attributes: std::collections::HashMap::new(),
                 required_actions: Vec::new(),
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
+                updated_at: issuerd_core::Timestamp::now(),
             };
             let (token_user, overlay) = match &service_account {
                 Some(sa_user) => {
@@ -5010,9 +5010,9 @@ async fn token_handler_inner(
             };
 
             // Slow-down check: if polled too recently, return slow_down
-            let now = chrono::Utc::now();
+            let now = issuerd_core::Timestamp::now();
             if let Some(last_polled) = code_data.last_polled_at {
-                let interval = chrono::Duration::seconds(5);
+                let interval = time::Duration::seconds(5);
                 if now - last_polled < interval {
                     return (
                         StatusCode::BAD_REQUEST,
@@ -5180,9 +5180,9 @@ async fn token_handler_inner(
                 remember_me: false,
                 offline,
                 ip_address: ip,
-                started: chrono::Utc::now(),
-                last_session_refresh: chrono::Utc::now(),
-                auth_time: chrono::Utc::now(),
+                started: issuerd_core::Timestamp::now(),
+                last_session_refresh: issuerd_core::Timestamp::now(),
+                auth_time: issuerd_core::Timestamp::now(),
                 impersonator: None,
                 clients: vec![issuerd_core::ClientSession {
                     id: issuerd_core::ClientSessionId::new(issuerd_core::utils::generate_id())
@@ -5192,7 +5192,7 @@ async fn token_handler_inner(
                     redirect_uri: None,
                     state: None,
                     auth_method: AuthMethod::Password,
-                    timestamp: chrono::Utc::now(),
+                    timestamp: issuerd_core::Timestamp::now(),
                 }],
             };
             if let Err(resp) = persist_session(&state, &realm_id, &session, false).await {
@@ -5263,7 +5263,7 @@ async fn token_handler_inner(
                         &device_client,
                         &realm,
                         None,
-                        chrono::Utc::now(),
+                        issuerd_core::Timestamp::now(),
                         &session_id,
                         Some(&access_token),
                         None,
@@ -6314,7 +6314,7 @@ async fn logout_inner(
     // 24h window.
     if let Some(refresh_token) = params.get("refresh_token") {
         if let Ok(validated) = state.token_service.validate_refresh_token(refresh_token) {
-            let now = chrono::Utc::now().timestamp();
+            let now = issuerd_core::Timestamp::now().timestamp();
             let remaining = validated.claims.exp - now;
             if remaining > 0 {
                 if let Err(e) = state
@@ -7299,8 +7299,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -7355,7 +7355,7 @@ mod tests {
             .unwrap();
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session = issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),
@@ -8313,8 +8313,8 @@ mod tests {
             federation_link: Some("ldap-1".to_string()),
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
         // A local credential must only ever be consulted when the provider
@@ -8326,7 +8326,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -8393,7 +8393,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Totp,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"JBSWY3DPEHPK3PXP".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 10,
@@ -8508,7 +8508,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::WebAuthn,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"not-a-real-credential".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 10,
@@ -9919,8 +9919,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&user.realm_id, &user).await.unwrap();
 
@@ -9935,7 +9935,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -10131,7 +10131,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -10191,7 +10191,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -10332,7 +10332,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -10505,7 +10505,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -10957,9 +10957,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -11051,9 +11051,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -11147,9 +11147,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -11368,9 +11368,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -11467,9 +11467,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -11938,9 +11938,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -12053,9 +12053,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now() - chrono::Duration::seconds(2),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now() - time::Duration::seconds(2),
             impersonator: None,
             clients: vec![],
         };
@@ -12133,9 +12133,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now() - chrono::Duration::seconds(2),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now() - time::Duration::seconds(2),
             impersonator: None,
             clients: vec![],
         };
@@ -12223,9 +12223,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -12424,8 +12424,8 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
                 .collect(),
                 required_actions: Vec::new(),
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
+                updated_at: issuerd_core::Timestamp::now(),
             };
             state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -12440,7 +12440,7 @@ mod tests {
                 id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
                 credential_type: issuerd_core::CredentialType::Password,
                 user_label: Some("Password".to_string()),
-                created_date: chrono::Utc::now(),
+                created_date: issuerd_core::Timestamp::now(),
                 secret_data: hash.into_bytes(),
                 credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
                 priority: 1,
@@ -12517,8 +12517,8 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
             .collect(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -12533,7 +12533,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -12641,8 +12641,8 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
             .collect(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -12657,7 +12657,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -12769,8 +12769,8 @@ mod tests {
             federation_link: None,
             attributes: Default::default(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user1).await.unwrap();
         let salt = argon2::password_hash::SaltString::generate(
@@ -12784,7 +12784,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -12804,8 +12804,8 @@ mod tests {
             federation_link: None,
             attributes: Default::default(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user2).await.unwrap();
         let salt = argon2::password_hash::SaltString::generate(
@@ -12819,7 +12819,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -13049,7 +13049,7 @@ mod tests {
             authorized: false,
             denied: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13312,7 +13312,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13348,7 +13348,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13390,8 +13390,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -13404,7 +13404,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13444,8 +13444,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -13453,7 +13453,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"not_valid_utf8_\xff".to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -13464,7 +13464,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password2".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"not_a_valid_hash".to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 2,
@@ -13480,7 +13480,7 @@ mod tests {
             user_id: None,
             authorized: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13592,7 +13592,7 @@ mod tests {
             authorized: false,
             denied: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13641,7 +13641,7 @@ mod tests {
             authorized: false,
             denied: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13680,8 +13680,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&mallory.realm_id, &mallory).await.unwrap();
 
@@ -13706,7 +13706,7 @@ mod tests {
             authorized: false,
             denied: false,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -13855,8 +13855,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -13893,8 +13893,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -13902,7 +13902,7 @@ mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"not_a_valid_hash_string".to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -14105,7 +14105,7 @@ mod tests {
             .unwrap();
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session = issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),
@@ -14177,7 +14177,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let mk_session = |offline: bool| issuerd_core::UserSession {
             id: issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap(),
             realm_id: realm_id.clone(),
@@ -14274,7 +14274,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let offline_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
         let session = issuerd_core::UserSession {
             id: offline_id.clone(),
@@ -14390,9 +14390,9 @@ mod tests {
             iss: issuerd_core::Issuer::new("http://localhost:8080/realms/master").unwrap(),
             sub: issuerd_core::UserId::new(sub).unwrap(),
             aud: issuerd_core::Audience::new(azp).unwrap(),
-            exp: chrono::Utc::now().timestamp() + 300,
-            iat: chrono::Utc::now().timestamp(),
-            nbf: chrono::Utc::now().timestamp(),
+            exp: issuerd_core::Timestamp::now().timestamp() + 300,
+            iat: issuerd_core::Timestamp::now().timestamp(),
+            nbf: issuerd_core::Timestamp::now().timestamp(),
             scope: Scope::parse("openid"),
             typ: issuerd_core::JwtType::Bearer,
             azp: Some(azp.to_string()),
@@ -14416,7 +14416,7 @@ mod tests {
     }
 
     fn mcp_test_session(sid: &issuerd_core::SessionId) -> issuerd_core::UserSession {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         issuerd_core::UserSession {
             id: sid.clone(),
             realm_id: RealmId::new("master").unwrap(),
@@ -14781,7 +14781,7 @@ mod tests {
             .unwrap();
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session = issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),
@@ -14911,7 +14911,7 @@ mod tests {
             .unwrap();
 
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session = issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),
@@ -14974,7 +14974,7 @@ mod tests {
             .unwrap();
 
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session = issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),
@@ -15042,7 +15042,7 @@ mod tests {
             user_id: Some("nonexistent-user".to_string()),
             authorized: true,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -15080,7 +15080,7 @@ mod tests {
             user_id: Some("admin".to_string()),
             authorized: true,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -15459,7 +15459,7 @@ mod tests {
     async fn bump_master_not_before(state: &Arc<ServerState>) {
         let realm_id = RealmId::new("master").unwrap();
         let mut realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
-        realm.not_before = chrono::Utc::now().timestamp() + 3600;
+        realm.not_before = issuerd_core::Timestamp::now().timestamp() + 3600;
         state.storage.update_realm(&realm).await.unwrap();
         // Mirrors the admin route's synchronous invalidation of the
         // realm-by-name cache (`resolve_issuer_realm`); a direct storage
@@ -15621,7 +15621,7 @@ mod tests {
             event_types: vec!["USER.LOGIN".to_string()],
             include_representation: false,
             created_by: None,
-            created_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
         };
         state
             .storage
@@ -15835,8 +15835,8 @@ mod tests {
     /// the session id plus headers carrying its `issuerd_session` cookie.
     async fn sso_cookie_with_times(
         state: &Arc<ServerState>,
-        auth_time: chrono::DateTime<chrono::Utc>,
-        last_refresh: chrono::DateTime<chrono::Utc>,
+        auth_time: issuerd_core::Timestamp,
+        last_refresh: issuerd_core::Timestamp,
     ) -> (SessionId, axum::http::HeaderMap) {
         let realm_id = RealmId::new("master").unwrap();
         let user = state
@@ -15888,7 +15888,7 @@ mod tests {
     #[tokio::test]
     async fn session_cookie_rejects_disabled_user_with_live_session() {
         let state = setup_state().await;
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let (_sid, headers) = sso_cookie_with_times(&state, now, now).await;
         let realm_id = RealmId::new("master").unwrap();
         let mut user = state
@@ -16042,7 +16042,8 @@ mod tests {
 
         // Session idle for longer than the realm's SSO idle window: the
         // cookie must not resolve and the session must be reaped.
-        let stale_refresh = chrono::Utc::now() - chrono::Duration::seconds(idle as i64 + 60);
+        let stale_refresh =
+            issuerd_core::Timestamp::now() - time::Duration::seconds(idle as i64 + 60);
         let (stale_sid, stale_headers) =
             sso_cookie_with_times(&state, stale_refresh, stale_refresh).await;
         let resolved = resolve_session_from_cookie(&state, &stale_headers, &realm).await;
@@ -16053,7 +16054,7 @@ mod tests {
         );
 
         // Control: a freshly refreshed session resolves fine.
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let (_fresh_sid, fresh_headers) = sso_cookie_with_times(&state, now, now).await;
         assert!(resolve_session_from_cookie(&state, &fresh_headers, &realm).await.is_some());
     }
@@ -16066,7 +16067,7 @@ mod tests {
         let state = setup_state().await;
         let realm_id = RealmId::new("master").unwrap();
         let realm = state.storage.get_realm(&realm_id).await.unwrap().unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let (sid, sso_headers) = sso_cookie_with_times(&state, now, now).await;
         assert!(resolve_session_from_cookie(&state, &sso_headers, &realm).await.is_some());
 
@@ -16164,9 +16165,9 @@ mod tests {
     #[tokio::test]
     async fn auth_prompt_none_max_age_boundary_allows_sso() {
         let state = setup_state().await;
-        let one_second_ago = chrono::Utc::now() - chrono::Duration::seconds(1);
+        let one_second_ago = issuerd_core::Timestamp::now() - time::Duration::seconds(1);
         let (_sid, headers) =
-            sso_cookie_with_times(&state, one_second_ago, chrono::Utc::now()).await;
+            sso_cookie_with_times(&state, one_second_ago, issuerd_core::Timestamp::now()).await;
 
         let mut params = valid_code_auth_params();
         params.insert("prompt".to_string(), "none".to_string());
@@ -16185,9 +16186,9 @@ mod tests {
     #[tokio::test]
     async fn auth_max_age_boundary_does_not_force_reauth() {
         let state = setup_state().await;
-        let one_second_ago = chrono::Utc::now() - chrono::Duration::seconds(1);
+        let one_second_ago = issuerd_core::Timestamp::now() - time::Duration::seconds(1);
         let (_sid, headers) =
-            sso_cookie_with_times(&state, one_second_ago, chrono::Utc::now()).await;
+            sso_cookie_with_times(&state, one_second_ago, issuerd_core::Timestamp::now()).await;
 
         let mut params = valid_code_auth_params();
         params.insert("max_age".to_string(), "1".to_string());
@@ -16718,7 +16719,7 @@ mod tests {
         remember_me: bool,
         clients: Vec<issuerd_core::ClientSession>,
     ) -> issuerd_core::UserSession {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),
@@ -16748,7 +16749,7 @@ mod tests {
             redirect_uri: None,
             state: None,
             auth_method: AuthMethod::Password,
-            timestamp: chrono::Utc::now(),
+            timestamp: issuerd_core::Timestamp::now(),
         }
     }
 
@@ -16775,7 +16776,7 @@ mod tests {
         state.storage.create_user_session(&realm_id, &existing).await.unwrap();
 
         let pending = pending_code_flow();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let response = finish_sso_login(
             &state,
             &realm,
@@ -16820,7 +16821,7 @@ mod tests {
         state.storage.create_user_session(&realm_id, &existing).await.unwrap();
 
         let pending = pending_code_flow();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let response = finish_sso_login(
             &state,
             &realm,
@@ -16878,7 +16879,7 @@ mod tests {
         state.storage.create_user_session(&realm_id, &existing).await.unwrap();
 
         let pending = pending_code_flow();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let response = finish_sso_login(
             &state,
             &realm,
@@ -17057,7 +17058,7 @@ mod tests {
             binding_message: None,
             client_notification_token: None,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         };
         state
             .cache
@@ -17262,7 +17263,7 @@ mod tests {
             .find(|s| !s.offline)
             .expect("the password grant created an online session");
         session.last_session_refresh =
-            chrono::Utc::now() - chrono::Duration::seconds(idle as i64 + 60);
+            issuerd_core::Timestamp::now() - time::Duration::seconds(idle as i64 + 60);
         let session_id = session.id.clone();
         state.storage.update_user_session(&realm_id, &session).await.unwrap();
 
@@ -17618,7 +17619,7 @@ mod tests {
         let cache = Arc::new(RecordingCache::default());
         let state = state_with_recording_cache(cache.clone()).await;
 
-        let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
+        let now_secs = issuerd_core::Timestamp::now().timestamp().max(0) as u64;
         let used = UsedAuthCode {
             access_token: "expired-access".to_string(),
             refresh_token: Some("expired-refresh".to_string()),
@@ -17965,7 +17966,7 @@ mod tests {
             user_id: Some("admin".to_string()),
             authorized: true,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         }
     }
 
@@ -18022,7 +18023,7 @@ mod tests {
             binding_message: None,
             client_notification_token: None,
             last_polled_at: None,
-            expires_at: chrono::Utc::now() + chrono::Duration::seconds(600),
+            expires_at: issuerd_core::Timestamp::now() + time::Duration::seconds(600),
         }
     }
 
@@ -18212,7 +18213,7 @@ mod tests {
         let mut entry = approved_ciba_entry("ciba-pace-1", "ciba-pace-client");
         entry.authorized = false;
         // Last polled well beyond the 5s interval.
-        entry.last_polled_at = Some(chrono::Utc::now() - chrono::Duration::seconds(10));
+        entry.last_polled_at = Some(issuerd_core::Timestamp::now() - time::Duration::seconds(10));
         state
             .cache
             .set(
@@ -18253,7 +18254,7 @@ mod tests {
         let access_token = json["access_token"].as_str().unwrap().to_string();
         let refresh_token = json["refresh_token"].as_str().unwrap().to_string();
 
-        set_master_not_before(&state, chrono::Utc::now().timestamp() - 3600).await;
+        set_master_not_before(&state, issuerd_core::Timestamp::now().timestamp() - 3600).await;
 
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("authorization", format!("Bearer {access_token}").parse().unwrap());
@@ -18396,7 +18397,7 @@ mod tests {
         let mut client = confidential_client("squat-uuid", "squat-client", "s3cr3t");
         client.service_accounts_enabled = true;
         state.storage.create_client(&realm_id, &client).await.unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let squatter = issuerd_core::User {
             id: issuerd_core::UserId::new("attacker").unwrap(),
             realm_id: realm_id.clone(),
@@ -18490,7 +18491,7 @@ mod tests {
             &self,
             _token: &str,
         ) -> Result<issuerd_core::ValidatedRefreshToken, IssuerdError> {
-            let now = chrono::Utc::now().timestamp();
+            let now = issuerd_core::Timestamp::now().timestamp();
             Ok(issuerd_core::ValidatedRefreshToken {
                 claims: issuerd_core::RefreshTokenClaims {
                     jti: issuerd_core::JwtId::new("stub-jti").unwrap(),
@@ -18585,7 +18586,7 @@ mod tests {
     async fn logout_destroys_both_token_and_cookie_sessions() {
         let state = setup_state().await;
         let realm_id = RealmId::new("master").unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
 
         let (sid_a, _) = sso_cookie_with_times(&state, now, now).await;
         let (sid_b, cookie) = sso_cookie_with_times(&state, now, now).await;

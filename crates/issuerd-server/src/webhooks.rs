@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 use tokio::sync::watch;
 use tracing::{debug, warn};
@@ -132,7 +132,7 @@ impl WebhookWorker {
     async fn deliver(&self, task: WebhookDeliveryTask) -> Result<(), IssuerdError> {
         let realm = task.subscription.realm_id.clone();
         let delivery_id = task.delivery.id.clone();
-        let timestamp = Utc::now().timestamp();
+        let timestamp = Timestamp::now().timestamp();
         let signature = sign_webhook(&task.subscription.secret, timestamp, &task.delivery.payload);
         let event_id = task.delivery.event_id.to_string();
         let headers = [
@@ -180,10 +180,10 @@ impl WebhookWorker {
         let next_attempt_at = if retry {
             let backoff =
                 delivery_backoff(task.delivery.attempts, &task.delivery.event_id, retry_after);
-            let backoff = chrono::Duration::from_std(backoff)
+            let backoff = time::Duration::try_from(backoff)
                 .map_err(|e| IssuerdError::ServerError(format!("webhook backoff: {e}")))?;
             Some(
-                Utc::now()
+                Timestamp::now()
                     .checked_add_signed(backoff)
                     .ok_or_else(|| IssuerdError::ServerError("webhook backoff overflow".into()))?,
             )
@@ -437,7 +437,7 @@ mod delivery_tests {
             event_types: vec!["*".to_string()],
             include_representation: false,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -446,7 +446,7 @@ mod delivery_tests {
             &Event {
                 id: EventId::new(uuid::Uuid::nil().to_string()).unwrap(),
                 realm_id: RealmId::new("master").unwrap(),
-                event_time: Utc::now(),
+                event_time: Timestamp::now(),
                 event_type: EventType::Login,
                 ip_address: None,
                 client_id: None,
@@ -652,7 +652,7 @@ mod delivery_tests {
         assert_eq!(worker.process_batch().await.unwrap(), 1);
         assert!(
             history(&storage).await[0].next_attempt_at
-                > Utc::now() + chrono::Duration::milliseconds(1500)
+                > Timestamp::now() + time::Duration::milliseconds(1500)
         );
         assert_eq!(worker.process_batch().await.unwrap(), 0);
         assert_eq!(requests.lock().unwrap().len(), 1);

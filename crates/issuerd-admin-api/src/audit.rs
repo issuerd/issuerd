@@ -3,7 +3,7 @@
 //
 // Admin audit-event emission with per-realm events configuration gating.
 
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AdminEvent, ClientId, EventId, IssuerdError, OperationType, RealmId, ResourceType,
 };
@@ -86,7 +86,7 @@ pub async fn emit_admin_event(
         resource_path: resource_path.to_string(),
         representation,
         error: None,
-        event_time: Utc::now(),
+        event_time: Timestamp::now(),
     };
     // Persistence stays non-fatal — the mutation the event describes has
     // already happened — but a failure must be visible in the logs.
@@ -125,7 +125,7 @@ pub async fn emit_admin_event_error(
         resource_path: resource_path.to_string(),
         representation: None,
         error: Some(error.to_string()),
-        event_time: Utc::now(),
+        event_time: Timestamp::now(),
     };
     if store_event {
         // Non-fatal, but logged (see emit_admin_event).
@@ -394,7 +394,7 @@ mod tests {
             event_types: vec!["ADMIN.USER.CREATE".to_string()],
             include_representation: true,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         state
             .storage
@@ -442,7 +442,7 @@ mod tests {
             event_types: vec!["ADMIN.*".to_string()],
             include_representation: true,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         state
             .storage

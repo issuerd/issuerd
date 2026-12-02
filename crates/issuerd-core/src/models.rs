@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -2314,10 +2314,10 @@ pub struct User {
     /// authentication; each action is removed once completed.
     #[serde(default)]
     pub required_actions: Vec<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// Last modification time. Set equal to `created_at` on creation and
-    /// bumped to `Utc::now()` by every storage `update_user` call.
-    pub updated_at: DateTime<Utc>,
+    /// bumped to `Timestamp::now()` by every storage `update_user` call.
+    pub updated_at: Timestamp,
 }
 
 // ---------------------------------------------------------------------------
@@ -2501,7 +2501,7 @@ pub struct Credential {
     pub id: CredentialId,
     pub credential_type: CredentialType,
     pub user_label: Option<String>,
-    pub created_date: DateTime<Utc>,
+    pub created_date: Timestamp,
     pub secret_data: Vec<u8>,
     pub credential_data: serde_json::Value,
     pub priority: i32,
@@ -2554,9 +2554,9 @@ pub struct UserSession {
     /// windows, and survive SSO session expiry/logout.
     #[serde(default)]
     pub offline: bool,
-    pub started: DateTime<Utc>,
-    pub last_session_refresh: DateTime<Utc>,
-    pub auth_time: DateTime<Utc>,
+    pub started: Timestamp,
+    pub last_session_refresh: Timestamp,
+    pub auth_time: Timestamp,
     /// Administrator who impersonated this session; `None` for
     /// regular user logins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2573,7 +2573,7 @@ pub struct ClientSession {
     pub redirect_uri: Option<RedirectUri>,
     pub state: Option<String>,
     pub auth_method: AuthMethod,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 // ---------------------------------------------------------------------------
@@ -2597,8 +2597,8 @@ pub struct Consent {
     pub granted_scopes: Scope,
     pub granted_realm_roles: Vec<RoleName>,
     pub granted_client_roles: HashMap<ClientId, Vec<RoleName>>,
-    pub created_at: DateTime<Utc>,
-    pub last_updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub last_updated_at: Timestamp,
 }
 
 /// Identity-provider type identifier.
@@ -3359,7 +3359,7 @@ pub struct Jwk {
 pub struct StoredSigningKey {
     pub kid: KeyId,
     pub alg: Algorithm,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// PKCS#8 DER-encoded private key (raw secret bytes for HMAC keys).
     pub private_der: Vec<u8>,
     /// Public half of the key as a JWK (published via JWKS).
@@ -3383,8 +3383,8 @@ impl Drop for StoredSigningKey {
 mod tests {
     use super::*;
 
-    fn now() -> DateTime<Utc> {
-        Utc::now()
+    fn now() -> Timestamp {
+        Timestamp::now()
     }
 
     /// Recorded JSON exactly as a pre-envelope-encryption version wrote a

@@ -135,7 +135,7 @@ impl BackchannelLogoutDispatcher {
             resource_path: format!("backchannel-logout/{client_name}"),
             representation: Some(format!("session={session_id}")),
             error,
-            event_time: chrono::Utc::now(),
+            event_time: issuerd_core::Timestamp::now(),
         };
         if realm.admin_events_enabled {
             let _ = self.storage.save_admin_event(&event).await;
@@ -399,8 +399,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         storage.create_user(&realm.id, &user).await.unwrap();
 
@@ -420,7 +420,7 @@ mod tests {
             redirect_uri: None,
             state: None,
             auth_method: AuthMethod::Password,
-            timestamp: chrono::Utc::now(),
+            timestamp: issuerd_core::Timestamp::now(),
         };
         let session = UserSession {
             id: session_id.clone(),
@@ -431,9 +431,9 @@ mod tests {
             remember_me: false,
             offline: false,
             ip_address: "127.0.0.1".parse().unwrap(),
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![
                 client_session(&empty_uri),
@@ -523,7 +523,7 @@ mod tests {
             _client: &Client,
             _realm: &Realm,
             _nonce: Option<&str>,
-            _auth_time: chrono::DateTime<chrono::Utc>,
+            _auth_time: issuerd_core::Timestamp,
             _session_id: &SessionId,
             _access_token: Option<&AccessToken>,
             _code: Option<&str>,
@@ -577,8 +577,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         }
     }
 
@@ -593,9 +593,9 @@ mod tests {
             remember_me: false,
             offline: false,
             ip_address: "127.0.0.1".parse().unwrap(),
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: clients
                 .iter()
@@ -606,7 +606,7 @@ mod tests {
                     redirect_uri: None,
                     state: None,
                     auth_method: AuthMethod::Password,
-                    timestamp: chrono::Utc::now(),
+                    timestamp: issuerd_core::Timestamp::now(),
                 })
                 .collect(),
         }
