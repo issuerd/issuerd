@@ -42,7 +42,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{IdentityProviderConfig, ProviderId, User};
@@ -68,7 +68,7 @@ pub struct IdentityProviderLink {
     /// enabled. Never exposed through any API response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored_refresh_token: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 // ---------------------------------------------------------------------------
@@ -1093,8 +1093,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 

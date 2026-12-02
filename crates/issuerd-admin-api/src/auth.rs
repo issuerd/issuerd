@@ -1274,7 +1274,7 @@ mod tests {
     }
 
     fn admin_session(id: &str) -> issuerd_core::UserSession {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         issuerd_core::UserSession {
             id: issuerd_core::SessionId::new(id).unwrap(),
             realm_id: tenant_realm().id,

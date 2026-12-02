@@ -155,8 +155,8 @@ mod tests {
         routing::{delete, get},
         Router,
     };
-    use chrono::Utc;
     use issuerd_core::AuthMethod;
+    use issuerd_core::Timestamp;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -191,8 +191,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         state.storage.create_user(&realm.id, &user).await.unwrap();
 
@@ -205,9 +205,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now(),
+            last_session_refresh: Timestamp::now(),
+            auth_time: Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };

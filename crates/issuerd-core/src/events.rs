@@ -3,7 +3,7 @@
 //
 // Audit event models: user events, admin events, and their type enumerations.
 
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -13,7 +13,7 @@ use crate::ids::{ClientId, EventId, RealmId, SessionId, UserId};
 pub struct Event {
     pub id: EventId,
     pub realm_id: RealmId,
-    pub event_time: DateTime<Utc>,
+    pub event_time: Timestamp,
     pub event_type: EventType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip_address: Option<std::net::IpAddr>,
@@ -46,7 +46,7 @@ pub struct AdminEvent {
     pub representation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    pub event_time: DateTime<Utc>,
+    pub event_time: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -109,7 +109,7 @@ pub enum EventType {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use crate::Timestamp;
 
     fn roundtrip<
         T: serde::Serialize + for<'de> serde::Deserialize<'de> + PartialEq + std::fmt::Debug,
@@ -126,7 +126,7 @@ mod tests {
         let e = Event {
             id: EventId::new("event-1").unwrap(),
             realm_id: RealmId::new("realm-1").unwrap(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: EventType::Login,
             ip_address: Some("127.0.0.1".parse().unwrap()),
             client_id: Some(ClientId::new("client-1").unwrap()),
@@ -155,7 +155,7 @@ mod tests {
             resource_path: " realms/realm-1 ".to_string(),
             representation: Some("{}".to_string()),
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         roundtrip(&e);
     }

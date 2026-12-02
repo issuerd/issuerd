@@ -3,7 +3,7 @@
 //
 // Generic JWT wrapper and typed access/ID/refresh token containers.
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::{
     AccessTokenClaims, Algorithm, IdTokenClaims, JwsHeader, JwsType, KeyId, RefreshTokenClaims,
     UserId,
@@ -62,8 +62,8 @@ pub struct RefreshTokenMeta {
     pub realm_id: issuerd_core::RealmId,
     pub client_id: issuerd_core::ClientId,
     pub scope: String,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 #[cfg(test)]
@@ -87,8 +87,8 @@ mod tests {
             realm_id: RealmId::new("realm-1").unwrap(),
             client_id: ClientId::new("client-1").unwrap(),
             scope: "openid profile".to_string(),
-            issued_at: Utc::now(),
-            expires_at: Utc::now(),
+            issued_at: Timestamp::now(),
+            expires_at: Timestamp::now(),
         };
 
         let json = serde_json::to_string(&meta).unwrap();

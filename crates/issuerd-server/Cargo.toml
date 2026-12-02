@@ -49,7 +49,7 @@ include_dir = { workspace = true }
 mime_guess = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }

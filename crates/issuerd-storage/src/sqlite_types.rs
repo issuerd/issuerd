@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Dmitry Andreev. <da@issuerd.org>
 
-use chrono::{DateTime, Utc};
-use issuerd_core::{Consent, IssuerdError, UserSession};
+use issuerd_core::{Consent, IssuerdError, Timestamp, UserSession};
 use serde_json::Value;
+use time::OffsetDateTime;
 
 use crate::db_types::{PgConsent, PgUserSession};
+
+/// Match the SQLx chrono encoder's RFC 3339 text so mixed old/new rows retain
+/// the same lexical ordering and range-comparison behavior.
+pub(crate) fn sqlite_datetime(value: impl Into<OffsetDateTime>) -> String {
+    let mut formatted = Timestamp::from(value.into()).to_rfc3339();
+    formatted.replace_range(formatted.len() - 1.., "+00:00");
+    formatted
+}
 
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct SqliteConsent {
@@ -15,8 +23,8 @@ pub(crate) struct SqliteConsent {
     pub(crate) granted_scopes: Value,
     pub(crate) granted_realm_roles: Value,
     pub(crate) granted_client_roles: Value,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) last_updated_at: DateTime<Utc>,
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) last_updated_at: OffsetDateTime,
 }
 
 impl TryFrom<SqliteConsent> for Consent {
@@ -65,9 +73,9 @@ pub(crate) struct SqliteUserSession {
     pub(crate) auth_method: Option<String>,
     pub(crate) remember_me: bool,
     pub(crate) offline: bool,
-    pub(crate) started: DateTime<Utc>,
-    pub(crate) last_session_refresh: DateTime<Utc>,
-    pub(crate) auth_time: DateTime<Utc>,
+    pub(crate) started: OffsetDateTime,
+    pub(crate) last_session_refresh: OffsetDateTime,
+    pub(crate) auth_time: OffsetDateTime,
     pub(crate) impersonator: Option<uuid::Uuid>,
 }
 
@@ -116,5 +124,25 @@ impl TryFrom<&UserSession> for SqliteUserSession {
                 .map(|id| crate::db_types::to_uuid(id.as_ref()))
                 .transpose()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_datetime_matches_legacy_chrono_encoding() {
+        let cases = [
+            (0, "2023-11-14T22:13:20+00:00"),
+            (1, "2023-11-14T22:13:20.000000001+00:00"),
+            (100_000_000, "2023-11-14T22:13:20.100+00:00"),
+            (123_400_000, "2023-11-14T22:13:20.123400+00:00"),
+            (123_456_789, "2023-11-14T22:13:20.123456789+00:00"),
+        ];
+        for (nanoseconds, expected) in cases {
+            let timestamp = Timestamp::from_timestamp(1_700_000_000, nanoseconds).unwrap();
+            assert_eq!(sqlite_datetime(timestamp), expected);
+        }
     }
 }

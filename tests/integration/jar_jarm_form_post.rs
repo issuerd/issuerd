@@ -55,7 +55,7 @@ fn jar_claims(client_id: &str, realm: &str) -> serde_json::Value {
     serde_json::json!({
         "iss": client_id,
         "aud": issuer(realm),
-        "exp": chrono::Utc::now().timestamp() + 300,
+        "exp": issuerd_core::Timestamp::now().timestamp() + 300,
         "response_type": "code",
         "client_id": client_id,
         "redirect_uri": REDIRECT_URI,

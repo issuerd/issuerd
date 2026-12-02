@@ -1816,8 +1816,8 @@ mod tests {
                 federation_link: None,
                 attributes: std::collections::HashMap::new(),
                 required_actions: vec![],
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
+                updated_at: issuerd_core::Timestamp::now(),
             };
             state.storage.create_user(&realm.id, &user).await.unwrap();
             if name != "carol" {

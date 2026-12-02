@@ -452,7 +452,7 @@ mod tests {
     use super::*;
 
     fn user(realm: &Realm) -> User {
-        let now = chrono::Utc::now();
+        let now = crate::Timestamp::now();
         User {
             id: UserId::new("admin").unwrap(),
             realm_id: realm.id.clone(),
@@ -475,7 +475,7 @@ mod tests {
             id: crate::CredentialId::new(crate::utils::generate_id()).unwrap(),
             credential_type,
             user_label: Some("Phone".into()),
-            created_date: chrono::Utc::now(),
+            created_date: crate::Timestamp::now(),
             secret_data: b"second-factor-secret".to_vec(),
             credential_data: serde_json::json!({"seed": "second-factor-secret"}),
             priority: 0,
@@ -499,7 +499,7 @@ mod tests {
             external_subject: "external-subject".into(),
             external_username: None,
             stored_refresh_token: None,
-            created_at: chrono::Utc::now(),
+            created_at: crate::Timestamp::now(),
         }
     }
 

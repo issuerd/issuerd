@@ -345,7 +345,7 @@ impl FederationProvider for LdapFederationProvider {
             updated: 0,
             removed: 0,
             failed: 0,
-            last_sync: chrono::Utc::now(),
+            last_sync: issuerd_core::Timestamp::now(),
         })
     }
 

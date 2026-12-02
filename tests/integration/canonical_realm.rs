@@ -69,8 +69,8 @@ async fn create_user(
         federation_link: None,
         attributes: HashMap::new(),
         required_actions: Vec::new(),
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
+        updated_at: issuerd_core::Timestamp::now(),
     };
     harness.storage.create_user(&realm.id, &user).await.unwrap();
 
@@ -82,7 +82,7 @@ async fn create_user(
         id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: issuerd_core::CredentialType::Password,
         user_label: Some("Password".to_string()),
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: hash.into_bytes(),
         credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
         priority: 1,

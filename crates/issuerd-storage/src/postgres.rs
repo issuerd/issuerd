@@ -4,10 +4,9 @@
 // PostgreSQL storage adapter (sqlx).
 
 use async_trait::async_trait;
-use std::sync::Arc;
-// chrono unused at top level; used via db_types
 use issuerd_core::*;
 use sqlx::PgPool;
+use std::sync::Arc;
 use tracing::{error, info, instrument, warn};
 use zeroize::Zeroizing;
 
@@ -2304,7 +2303,7 @@ impl Storage for PostgresStorage {
         .bind(&link.external_subject)
         .bind(&link.external_username)
         .bind(&link.stored_refresh_token)
-        .bind(link.created_at)
+        .bind(link.created_at.into_offset_date_time())
         .execute(self.pool())
         .await
         .map_err(sqlx_err)?;
@@ -2472,8 +2471,8 @@ impl Storage for PostgresStorage {
         )
         .bind(to_uuid(realm.as_ref())?)
         .bind(event_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(Timestamp::into_offset_date_time))
+        .bind(query.date_to.map(Timestamp::into_offset_date_time))
         .bind(client_id_opt)
         .bind(user_id_opt)
         .bind(query.pagination.max as i64)
@@ -2503,8 +2502,8 @@ impl Storage for PostgresStorage {
         )
         .bind(to_uuid(realm.as_ref())?)
         .bind(event_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(Timestamp::into_offset_date_time))
+        .bind(query.date_to.map(Timestamp::into_offset_date_time))
         .bind(client_id_opt)
         .bind(user_id_opt)
         .fetch_one(self.pool())
@@ -2577,8 +2576,8 @@ impl Storage for PostgresStorage {
         .bind(to_uuid(realm.as_ref())?)
         .bind(operation_type_opt)
         .bind(resource_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(Timestamp::into_offset_date_time))
+        .bind(query.date_to.map(Timestamp::into_offset_date_time))
         .bind(auth_user_id_opt)
         .bind(query.pagination.max as i64)
         .bind(query.pagination.first as i64)
@@ -2616,8 +2615,8 @@ impl Storage for PostgresStorage {
         .bind(to_uuid(realm.as_ref())?)
         .bind(operation_type_opt)
         .bind(resource_type_opt)
-        .bind(query.date_from)
-        .bind(query.date_to)
+        .bind(query.date_from.map(Timestamp::into_offset_date_time))
+        .bind(query.date_to.map(Timestamp::into_offset_date_time))
         .bind(auth_user_id_opt)
         .fetch_one(self.pool())
         .await
@@ -2698,7 +2697,7 @@ impl Storage for PostgresStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<chrono::DateTime<chrono::Utc>>,
+        next_attempt_at: Option<issuerd_core::Timestamp>,
     ) -> Result<(), IssuerdError> {
         PostgresStorage::fail_webhook_delivery(self, realm, id, lease_owner, error, next_attempt_at)
             .await
@@ -2806,7 +2805,7 @@ impl Storage for PostgresStorage {
             )
             .bind(key.kid.to_string())
             .bind(key.alg.as_str())
-            .bind(key.created_at)
+            .bind(key.created_at.into_offset_date_time())
             .bind(blob)
             .bind(kek.active_key_id())
             .bind(map_to_json(&key.public_jwk)?)
@@ -2890,7 +2889,7 @@ impl Storage for PostgresStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use testcontainers::{core::WaitFor, runners::AsyncRunner, GenericImage, ImageExt};
 
     fn docker_available() -> bool {
@@ -3169,7 +3168,8 @@ mod tests {
         let mut expected = totp.clone();
         expected.credential_data["last_used_step"] = serde_json::json!(102);
         expected.created_date =
-            chrono::DateTime::from_timestamp_micros(totp.created_date.timestamp_micros()).unwrap();
+            issuerd_core::Timestamp::from_timestamp_micros(totp.created_date.timestamp_micros())
+                .unwrap();
         let stored = storage
             .get_credentials(&realm.id, &user.id, CredentialType::Totp)
             .await
@@ -3180,9 +3180,10 @@ mod tests {
             .await
             .unwrap();
         let mut expected_password = password.clone();
-        expected_password.created_date =
-            chrono::DateTime::from_timestamp_micros(password.created_date.timestamp_micros())
-                .unwrap();
+        expected_password.created_date = issuerd_core::Timestamp::from_timestamp_micros(
+            password.created_date.timestamp_micros(),
+        )
+        .unwrap();
         assert_eq!(stored_password, vec![expected_password]);
     }
 
@@ -3209,7 +3210,7 @@ mod tests {
             redirect_uri: Some(issuerd_core::RedirectUri::new("https://app.example.com").unwrap()),
             state: Some("xyz".to_string()),
             auth_method: AuthMethod::Password,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         });
 
         storage.create_user_session(&realm.id, &session).await.unwrap();
@@ -3327,10 +3328,14 @@ mod tests {
     async fn pg_signing_key_roundtrip() {
         let (storage, _container) = setup_pg().await;
 
-        let older =
-            test_signing_key("key-1", chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap());
-        let newer =
-            test_signing_key("key-2", chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap());
+        let older = test_signing_key(
+            "key-1",
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
+        );
+        let newer = test_signing_key(
+            "key-2",
+            issuerd_core::Timestamp::from_timestamp(1_800_000_000, 0).unwrap(),
+        );
 
         // Insert newest first to prove list ordering is not insertion order.
         storage.create_signing_key(&newer).await.unwrap();
@@ -3367,7 +3372,7 @@ mod tests {
         let (storage, _container) = setup_pg_with_kek(test_kek("kek-1", 7)).await;
         let key = test_signing_key(
             "key-enc",
-            chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
         );
 
         storage.create_signing_key(&key).await.unwrap();
@@ -3392,7 +3397,7 @@ mod tests {
         plain.run_migrations().await.unwrap();
         let key = test_signing_key(
             "key-legacy",
-            chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
         );
         plain.create_signing_key(&key).await.unwrap();
         let (der, enc, kek_kid) = raw_signing_key_row(&plain, "key-legacy").await;
@@ -3424,7 +3429,7 @@ mod tests {
         plain.run_migrations().await.unwrap();
         let key = test_signing_key(
             "key-upd",
-            chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
         );
         plain.create_signing_key(&key).await.unwrap();
 
@@ -3456,7 +3461,7 @@ mod tests {
         with_kek.run_migrations().await.unwrap();
         let key = test_signing_key(
             "key-sealed",
-            chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
         );
         with_kek.create_signing_key(&key).await.unwrap();
 
@@ -3480,7 +3485,7 @@ mod tests {
         with_kek.run_migrations().await.unwrap();
         let key = test_signing_key(
             "key-wrong",
-            chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
         );
         with_kek.create_signing_key(&key).await.unwrap();
 
@@ -3511,7 +3516,7 @@ mod tests {
         old_kek.run_migrations().await.unwrap();
         let key = test_signing_key(
             "key-rot",
-            chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            issuerd_core::Timestamp::from_timestamp(1_700_000_000, 0).unwrap(),
         );
         old_kek.create_signing_key(&key).await.unwrap();
 
@@ -3555,7 +3560,7 @@ mod tests {
         for i in 0..10 {
             let mut ev = test_event(&realm.id, EventType::Login);
             ev.id = EventId::new(uuid::Uuid::new_v4().to_string()).unwrap();
-            ev.event_time = Utc::now() + chrono::Duration::milliseconds(i as i64 * 10);
+            ev.event_time = Timestamp::now() + time::Duration::milliseconds(i as i64 * 10);
             storage.save_event(&realm.id, &ev).await.unwrap();
         }
 
@@ -3738,22 +3743,22 @@ mod tests {
 
         let mut ev1 = test_event(&realm.id, EventType::Login);
         ev1.id = EventId::new(uuid::Uuid::new_v4().to_string()).unwrap();
-        ev1.event_time = Utc::now() - chrono::Duration::hours(1);
+        ev1.event_time = Timestamp::now() - time::Duration::hours(1);
         ev1.client_id = Some(client.id.clone());
         ev1.user_id = Some(user.id.clone());
         storage.save_event(&realm.id, &ev1).await.unwrap();
 
         let mut ev2 = test_event(&realm.id, EventType::Logout);
         ev2.id = EventId::new(uuid::Uuid::new_v4().to_string()).unwrap();
-        ev2.event_time = Utc::now();
+        ev2.event_time = Timestamp::now();
         storage.save_event(&realm.id, &ev2).await.unwrap();
 
         let query = EventQuery {
             event_type: Some(EventType::Login),
             client_id: Some(client.id.clone()),
             user_id: Some(user.id.clone()),
-            date_from: Some(Utc::now() - chrono::Duration::minutes(90)),
-            date_to: Some(Utc::now() - chrono::Duration::minutes(30)),
+            date_from: Some(Timestamp::now() - time::Duration::minutes(90)),
+            date_to: Some(Timestamp::now() - time::Duration::minutes(30)),
             pagination: Pagination::default(),
         };
         let results = storage.query_events(&realm.id, &query).await.unwrap();

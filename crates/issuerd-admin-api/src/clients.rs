@@ -1040,7 +1040,7 @@ mod tests {
         let client_id = ClientId::new(client_id).unwrap();
         let mut client = state.storage.get_client(&realm.id, &client_id).await.unwrap().unwrap();
         client.service_accounts_enabled = true;
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let squatter = issuerd_core::User {
             id: issuerd_core::UserId::new("squatter").unwrap(),
             realm_id: realm.id.clone(),
@@ -1088,7 +1088,7 @@ mod tests {
         let realm = state.storage.get_realm_by_name(&realm_name).await.unwrap().unwrap();
         let client_id = ClientId::new(client_id).unwrap();
         let client = state.storage.get_client(&realm.id, &client_id).await.unwrap().unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let forged = issuerd_core::User {
             id: client.service_account_user_id(),
             realm_id: realm.id.clone(),

@@ -7,7 +7,6 @@ use axum::{
     extract::{Extension, State},
     Json,
 };
-use chrono::Utc;
 use issuerd_core::{IdentityProviderId, OperationType, ResourceType};
 use std::sync::Arc;
 
@@ -95,8 +94,8 @@ pub async fn sync_users(
         let since = matched_config
             .config
             .get(LAST_SYNC_CONFIG_KEY)
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map_or_else(chrono::DateTime::<Utc>::default, |dt| dt.with_timezone(&Utc));
+            .and_then(|s| issuerd_core::Timestamp::parse_from_rfc3339(s).ok())
+            .unwrap_or_default();
         synchronizer.sync_since(since).await?
     } else {
         synchronizer.sync_all().await?
@@ -187,14 +186,14 @@ mod tests {
         }
         async fn sync_users_since(
             &self,
-            _since: chrono::DateTime<Utc>,
+            _since: issuerd_core::Timestamp,
         ) -> Result<SyncResult, FederationError> {
             Ok(SyncResult {
                 added: 2,
                 updated: 1,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: issuerd_core::Timestamp::now(),
             })
         }
     }

@@ -3,7 +3,7 @@
 //
 // OIDC authorization request with lifecycle state encoded in the type parameter.
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use std::marker::PhantomData;
 
 use issuerd_core::{
@@ -22,7 +22,7 @@ pub struct AuthRequest<State: AuthRequestState> {
     pub nonce: Option<issuerd_core::Nonce>,
     pub user: State::UserType,
     pub session: State::SessionType,
-    pub auth_time: Option<DateTime<Utc>>,
+    pub auth_time: Option<Timestamp>,
     pub code_challenge: Option<issuerd_core::Base64Url>,
     pub code_challenge_method: Option<issuerd_core::PkceCodeChallengeMethod>,
     pub acr_values: Vec<String>,
@@ -68,7 +68,7 @@ impl AuthRequest<AuthInit> {
         self,
         user: User,
         session: UserSession,
-        auth_time: DateTime<Utc>,
+        auth_time: Timestamp,
     ) -> AuthRequest<AuthAuthenticated> {
         AuthRequest {
             realm: self.realm,
@@ -216,8 +216,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -231,9 +231,9 @@ mod tests {
             auth_method: issuerd_core::AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now(),
+            last_session_refresh: Timestamp::now(),
+            auth_time: Timestamp::now(),
             impersonator: None,
             clients: vec![],
         }
@@ -280,7 +280,7 @@ mod tests {
             vec![],
             None,
         );
-        let auth_time = Utc::now();
+        let auth_time = Timestamp::now();
         let authed = req.with_authenticated_user(test_user(), test_session(), auth_time);
         assert_eq!(authed.user.id, UserId::new("alice").unwrap());
         assert_eq!(authed.auth_time, Some(auth_time));
@@ -300,7 +300,7 @@ mod tests {
             vec![],
             None,
         );
-        let authed = req.with_authenticated_user(test_user(), test_session(), Utc::now());
+        let authed = req.with_authenticated_user(test_user(), test_session(), Timestamp::now());
         let consented = authed.with_consent(None);
         assert_eq!(consented.user.id, UserId::new("alice").unwrap());
     }
@@ -319,7 +319,7 @@ mod tests {
             vec![],
             None,
         );
-        let authed = req.with_authenticated_user(test_user(), test_session(), Utc::now());
+        let authed = req.with_authenticated_user(test_user(), test_session(), Timestamp::now());
         let consented = authed.with_consent(None);
         let authorized = consented.authorize();
         assert_eq!(authorized.user.id, UserId::new("alice").unwrap());
@@ -340,7 +340,7 @@ mod tests {
             vec![],
             None,
         );
-        let authed = req.with_authenticated_user(test_user(), test_session(), Utc::now());
+        let authed = req.with_authenticated_user(test_user(), test_session(), Timestamp::now());
         let consented = authed.with_consent(None);
         let authorized = consented.authorize();
         let resp = authorized.into_redirect_response("code-123".to_string());

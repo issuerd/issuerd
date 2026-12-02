@@ -220,11 +220,11 @@ async fn execute_grant_once(
         }
         McpStepUpExecutionStatus::Active => {}
     }
-    if grant.expires_at <= chrono::Utc::now().timestamp() {
+    if grant.expires_at <= issuerd_core::Timestamp::now().timestamp() {
         tx.rollback().await.map_err(sqlx_error)?;
         return Err(IssuerdError::InvalidGrant);
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = issuerd_core::Timestamp::now().timestamp();
     let transition = sqlx::query(
         "UPDATE mcp_step_up_grants SET status = 'executing', updated_at = $2 WHERE token_jti = $1 AND status = 'active'",
     )
@@ -245,7 +245,7 @@ async fn execute_grant_once(
                 "UPDATE mcp_step_up_grants SET status = 'failed_definite', updated_at = $2 WHERE token_jti = $1",
             )
             .bind(token_jti.as_ref())
-            .bind(chrono::Utc::now().timestamp())
+            .bind(issuerd_core::Timestamp::now().timestamp())
             .execute(&mut *tx)
             .await
             .map_err(sqlx_error)?;
@@ -261,7 +261,7 @@ async fn execute_grant_once(
     )
     .bind(token_jti.as_ref())
     .bind(&result_json)
-    .bind(chrono::Utc::now().timestamp())
+    .bind(issuerd_core::Timestamp::now().timestamp())
     .execute(&mut *tx)
     .await
     .map_err(sqlx_error)?;
@@ -1172,7 +1172,7 @@ mod tests {
             name: RealmName::new(format!("step-up-{}", uuid::Uuid::new_v4())).unwrap(),
             ..Realm::default()
         };
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let user = User {
             id: UserId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             realm_id: realm.id.clone(),
@@ -1192,7 +1192,7 @@ mod tests {
     }
 
     fn test_grant(user: &User) -> McpStepUpGrant {
-        let now = chrono::Utc::now().timestamp();
+        let now = issuerd_core::Timestamp::now().timestamp();
         McpStepUpGrant {
             version: 1,
             operation_id: uuid::Uuid::new_v4().to_string(),
@@ -1297,7 +1297,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"test-only-secret".to_vec(),
             credential_data: Value::Null,
             priority: 0,
@@ -2059,7 +2059,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type: CredentialType::Totp,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"totp-secret".to_vec(),
             credential_data: serde_json::json!({"temporary": false}),
             priority: 0,
@@ -2089,7 +2089,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type: CredentialType::WebAuthn,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"webauthn-secret".to_vec(),
             credential_data: serde_json::json!({"temporary": false}),
             priority: 0,
@@ -2326,7 +2326,7 @@ mod tests {
             id: CredentialId::new("legacy-password").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"password-secret".to_vec(),
             credential_data: Value::Null,
             priority: 0,
@@ -2465,7 +2465,7 @@ mod tests {
         );
 
         let mut expired = test_grant(&user);
-        expired.expires_at = chrono::Utc::now().timestamp() - 1;
+        expired.expires_at = issuerd_core::Timestamp::now().timestamp() - 1;
         storage.create_mcp_step_up_grant(&expired).await.unwrap();
         assert_eq!(
             storage

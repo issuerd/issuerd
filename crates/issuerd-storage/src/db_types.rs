@@ -3,11 +3,12 @@
 //
 // Row types and JSON/UUID conversion helpers shared by the SQL adapters.
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 use serde_json::Value;
 use sqlx::FromRow;
 use std::collections::HashMap;
+use time::OffsetDateTime;
 
 pub(crate) fn to_uuid(id: &str) -> Result<uuid::Uuid, IssuerdError> {
     uuid::Uuid::parse_str(id).map_err(|e| IssuerdError::ServerError(format!("invalid uuid: {e}")))
@@ -119,8 +120,8 @@ pub struct PgRealm {
     pub first_broker_login_flow: Option<String>,
     pub registration_flow: Option<String>,
     pub attributes: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 impl TryFrom<PgRealm> for Realm {
@@ -266,8 +267,8 @@ impl TryFrom<&Realm> for PgRealm {
             first_broker_login_flow: r.first_broker_login_flow.clone(),
             registration_flow: r.registration_flow.clone(),
             attributes: map_to_json(&r.attributes)?,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now().into_offset_date_time(),
+            updated_at: Timestamp::now().into_offset_date_time(),
         })
     }
 }
@@ -288,8 +289,8 @@ pub struct PgUser {
     pub federation_link: Option<String>,
     pub attributes: Value,
     pub required_actions: Value,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
 }
 
 impl TryFrom<PgUser> for User {
@@ -312,8 +313,8 @@ impl TryFrom<PgUser> for User {
             federation_link: pg.federation_link,
             attributes: json_to_map(pg.attributes)?,
             required_actions: json_to_vec(pg.required_actions)?,
-            created_at: pg.created_at,
-            updated_at: pg.updated_at,
+            created_at: pg.created_at.into(),
+            updated_at: pg.updated_at.into(),
         })
     }
 }
@@ -334,8 +335,8 @@ impl TryFrom<&User> for PgUser {
             federation_link: u.federation_link.clone(),
             attributes: map_to_json(&u.attributes)?,
             required_actions: map_to_json(&u.required_actions)?,
-            created_at: u.created_at,
-            updated_at: u.updated_at,
+            created_at: u.created_at.into(),
+            updated_at: u.updated_at.into(),
         })
     }
 }
@@ -611,7 +612,7 @@ pub struct PgCredential {
     pub user_id: uuid::Uuid,
     pub credential_type: String,
     pub user_label: Option<String>,
-    pub created_date: DateTime<Utc>,
+    pub created_date: OffsetDateTime,
     pub secret_data: Vec<u8>,
     pub credential_data: Value,
     pub priority: i32,
@@ -627,7 +628,7 @@ impl TryFrom<PgCredential> for Credential {
             id: CredentialId::new(pg.id)?,
             credential_type,
             user_label: pg.user_label,
-            created_date: pg.created_date,
+            created_date: pg.created_date.into(),
             secret_data: pg.secret_data,
             credential_data: pg.credential_data,
             priority: pg.priority,
@@ -648,7 +649,7 @@ impl TryFrom<&Credential> for PgCredential {
                 .trim_matches('"')
                 .to_string(),
             user_label: c.user_label.clone(),
-            created_date: c.created_date,
+            created_date: c.created_date.into(),
             secret_data: c.secret_data.clone(),
             credential_data: c.credential_data.clone(),
             priority: c.priority,
@@ -669,9 +670,9 @@ pub struct PgUserSession {
     pub auth_method: Option<String>,
     pub remember_me: bool,
     pub offline: bool,
-    pub started: DateTime<Utc>,
-    pub last_session_refresh: DateTime<Utc>,
-    pub auth_time: DateTime<Utc>,
+    pub started: OffsetDateTime,
+    pub last_session_refresh: OffsetDateTime,
+    pub auth_time: OffsetDateTime,
     pub impersonator: Option<String>,
 }
 
@@ -700,9 +701,9 @@ impl TryFrom<PgUserSession> for UserSession {
                 .unwrap_or(AuthMethod::Password),
             remember_me: pg.remember_me,
             offline: pg.offline,
-            started: pg.started,
-            last_session_refresh: pg.last_session_refresh,
-            auth_time: pg.auth_time,
+            started: pg.started.into(),
+            last_session_refresh: pg.last_session_refresh.into(),
+            auth_time: pg.auth_time.into(),
             impersonator: pg.impersonator.map(UserId::new).transpose()?,
             clients: vec![],
         })
@@ -724,9 +725,9 @@ impl TryFrom<&UserSession> for PgUserSession {
             ),
             remember_me: s.remember_me,
             offline: s.offline,
-            started: s.started,
-            last_session_refresh: s.last_session_refresh,
-            auth_time: s.auth_time,
+            started: s.started.into(),
+            last_session_refresh: s.last_session_refresh.into(),
+            auth_time: s.auth_time.into(),
             impersonator: s.impersonator.as_ref().map(|u| u.to_string()),
         })
     }
@@ -743,7 +744,7 @@ pub struct PgClientSession {
     pub redirect_uri: Option<String>,
     pub state: Option<String>,
     pub auth_method: Option<String>,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: OffsetDateTime,
 }
 
 impl TryFrom<PgClientSession> for ClientSession {
@@ -765,7 +766,7 @@ impl TryFrom<PgClientSession> for ClientSession {
                 })
                 .transpose()?
                 .unwrap_or(AuthMethod::Password),
-            timestamp: pg.timestamp,
+            timestamp: pg.timestamp.into(),
         })
     }
 }
@@ -783,7 +784,7 @@ impl TryFrom<&ClientSession> for PgClientSession {
             auth_method: Some(
                 serde_json::to_string(&c.auth_method).unwrap().trim_matches('"').to_string(),
             ),
-            timestamp: c.timestamp,
+            timestamp: c.timestamp.into(),
         })
     }
 }
@@ -795,7 +796,7 @@ impl TryFrom<&ClientSession> for PgClientSession {
 pub struct PgEvent {
     pub id: uuid::Uuid,
     pub realm_id: uuid::Uuid,
-    pub event_time: DateTime<Utc>,
+    pub event_time: OffsetDateTime,
     pub event_type: String,
     pub ip_address: Option<String>,
     pub client_id: Option<uuid::Uuid>,
@@ -814,7 +815,7 @@ impl TryFrom<PgEvent> for Event {
         Ok(Self {
             id: EventId::new(pg.id.to_string()).unwrap(),
             realm_id: RealmId::new(pg.realm_id.to_string()).unwrap(),
-            event_time: pg.event_time,
+            event_time: pg.event_time.into(),
             event_type,
             ip_address: pg.ip_address.and_then(|s| s.parse().ok()),
             client_id: pg.client_id.map(|c| ClientId::new(c.to_string()).unwrap()),
@@ -833,7 +834,7 @@ impl TryFrom<&Event> for PgEvent {
         Ok(Self {
             id: to_uuid(e.id.as_ref())?,
             realm_id: to_uuid(e.realm_id.as_ref())?,
-            event_time: e.event_time,
+            event_time: e.event_time.into(),
             event_type: serde_json::to_string(&e.event_type)
                 .map_err(|e| IssuerdError::ServerError(format!("json serialization error: {e}")))?
                 .trim_matches('"')
@@ -865,7 +866,7 @@ pub struct PgAdminEvent {
     pub resource_path: String,
     pub representation: Option<String>,
     pub error: Option<String>,
-    pub event_time: DateTime<Utc>,
+    pub event_time: OffsetDateTime,
 }
 
 impl TryFrom<PgAdminEvent> for AdminEvent {
@@ -886,7 +887,7 @@ impl TryFrom<PgAdminEvent> for AdminEvent {
             resource_path: pg.resource_path,
             representation: pg.representation,
             error: pg.error,
-            event_time: pg.event_time,
+            event_time: pg.event_time.into(),
         })
     }
 }
@@ -912,7 +913,7 @@ impl TryFrom<&AdminEvent> for PgAdminEvent {
             resource_path: e.resource_path.clone(),
             representation: e.representation.clone(),
             error: e.error.clone(),
-            event_time: e.event_time,
+            event_time: e.event_time.into(),
         })
     }
 }
@@ -928,8 +929,8 @@ pub struct PgConsent {
     pub granted_scopes: Value,
     pub granted_realm_roles: Value,
     pub granted_client_roles: Value,
-    pub created_at: DateTime<Utc>,
-    pub last_updated_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub last_updated_at: OffsetDateTime,
 }
 
 impl TryFrom<PgConsent> for Consent {
@@ -942,8 +943,8 @@ impl TryFrom<PgConsent> for Consent {
             granted_scopes: json_to_scope(pg.granted_scopes)?,
             granted_realm_roles: json_to_vec(pg.granted_realm_roles)?,
             granted_client_roles: json_to_map(pg.granted_client_roles)?,
-            created_at: pg.created_at,
-            last_updated_at: pg.last_updated_at,
+            created_at: pg.created_at.into(),
+            last_updated_at: pg.last_updated_at.into(),
         })
     }
 }
@@ -959,8 +960,8 @@ impl TryFrom<&Consent> for PgConsent {
             granted_scopes: map_to_json(&c.granted_scopes)?,
             granted_realm_roles: map_to_json(&c.granted_realm_roles)?,
             granted_client_roles: map_to_json(&c.granted_client_roles)?,
-            created_at: c.created_at,
-            last_updated_at: c.last_updated_at,
+            created_at: c.created_at.into(),
+            last_updated_at: c.last_updated_at.into(),
         })
     }
 }
@@ -1018,7 +1019,7 @@ pub struct PgIdentityProviderLink {
     pub external_subject: String,
     pub external_username: Option<String>,
     pub stored_refresh_token: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
 }
 
 impl TryFrom<PgIdentityProviderLink> for IdentityProviderLink {
@@ -1031,7 +1032,7 @@ impl TryFrom<PgIdentityProviderLink> for IdentityProviderLink {
             external_subject: pg.external_subject,
             external_username: pg.external_username,
             stored_refresh_token: pg.stored_refresh_token,
-            created_at: pg.created_at,
+            created_at: pg.created_at.into(),
         })
     }
 }
@@ -1095,7 +1096,7 @@ impl TryFrom<&FlowConfig> for PgFlowConfig {
 pub struct PgSigningKey {
     pub kid: String,
     pub alg: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: OffsetDateTime,
     pub private_der: Option<Vec<u8>>,
     pub private_der_enc: Option<Vec<u8>>,
     pub kek_kid: Option<String>,
@@ -1118,7 +1119,7 @@ impl TryFrom<PgSigningKey> for StoredSigningKey {
         Ok(Self {
             kid: KeyId::new(std::mem::take(&mut pg.kid))?,
             alg: pg.alg.parse()?,
-            created_at: pg.created_at,
+            created_at: pg.created_at.into(),
             // Decryption of ciphertext-only rows happens in
             // `PostgresStorage::list_signing_keys` before this conversion;
             // reaching here without plaintext is a caller bug.
@@ -1142,7 +1143,7 @@ impl TryFrom<&StoredSigningKey> for PgSigningKey {
         Ok(Self {
             kid: k.kid.to_string(),
             alg: k.alg.as_str().to_string(),
-            created_at: k.created_at,
+            created_at: k.created_at.into(),
             private_der: Some(k.private_der.clone()),
             private_der_enc: None,
             kek_kid: None,
@@ -1155,7 +1156,7 @@ impl TryFrom<&StoredSigningKey> for PgSigningKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -1314,8 +1315,8 @@ mod tests {
             first_broker_login_flow: None,
             registration_flow: None,
             attributes: json!({}),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now().into_offset_date_time(),
+            updated_at: Timestamp::now().into_offset_date_time(),
         }
     }
 
@@ -1417,8 +1418,8 @@ mod tests {
             federation_link: None,
             attributes: json!({}),
             required_actions: json!([]),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now().into_offset_date_time(),
+            updated_at: Timestamp::now().into_offset_date_time(),
         }
     }
 
@@ -1443,8 +1444,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         let pg: PgUser = (&user).try_into().unwrap();
         assert_eq!(pg.username, "alice");
@@ -1628,7 +1629,7 @@ mod tests {
             user_id: uuid::Uuid::new_v4(),
             credential_type: "password".to_string(),
             user_label: Some("label".to_string()),
-            created_date: Utc::now(),
+            created_date: Timestamp::now().into_offset_date_time(),
             secret_data: vec![1, 2, 3],
             credential_data: json!({}),
             priority: 1,
@@ -1643,7 +1644,7 @@ mod tests {
             id: CredentialId::new("550e8400-e29b-41d4-a716-446655440000").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: vec![],
             credential_data: json!(null),
             priority: 0,
@@ -1663,9 +1664,9 @@ mod tests {
             auth_method: Some("password".to_string()),
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now().into_offset_date_time(),
+            last_session_refresh: Timestamp::now().into_offset_date_time(),
+            auth_time: Timestamp::now().into_offset_date_time(),
             impersonator: None,
         };
         let session: UserSession = pg.try_into().unwrap();
@@ -1683,9 +1684,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now(),
+            last_session_refresh: Timestamp::now(),
+            auth_time: Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -1702,7 +1703,7 @@ mod tests {
             redirect_uri: Some("https://app.example.com".parse().unwrap()),
             state: Some("xyz".to_string()),
             auth_method: Some("password".to_string()),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now().into_offset_date_time(),
         };
         let cs: ClientSession = pg.try_into().unwrap();
         assert_eq!(cs.auth_method, AuthMethod::Password);
@@ -1717,7 +1718,7 @@ mod tests {
             redirect_uri: None,
             state: None,
             auth_method: AuthMethod::Password,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
         let pg: PgClientSession = (&cs).try_into().unwrap();
         assert_eq!(pg.auth_method, Some("password".to_string()));
@@ -1728,7 +1729,7 @@ mod tests {
         let pg = PgEvent {
             id: uuid::Uuid::new_v4(),
             realm_id: uuid::Uuid::new_v4(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now().into_offset_date_time(),
             event_type: "login".to_string(),
             ip_address: Some("127.0.0.1".parse().unwrap()),
             client_id: Some(uuid::Uuid::new_v4()),
@@ -1746,7 +1747,7 @@ mod tests {
         let event = Event {
             id: EventId::new("550e8400-e29b-41d4-a716-446655440000").unwrap(),
             realm_id: RealmId::new("550e8400-e29b-41d4-a716-446655440001").unwrap(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: EventType::Login,
             ip_address: None,
             client_id: None,
@@ -1772,7 +1773,7 @@ mod tests {
             resource_path: "/realms/test".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now().into_offset_date_time(),
         };
         let event: AdminEvent = pg.try_into().unwrap();
         assert!(matches!(event.operation_type, OperationType::Create));
@@ -1791,7 +1792,7 @@ mod tests {
             resource_path: "/".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now().into_offset_date_time(),
         };
         let event: AdminEvent = pg.try_into().unwrap();
         assert!(matches!(event.operation_type, OperationType::Action));
@@ -1806,8 +1807,8 @@ mod tests {
             granted_scopes: json!([]),
             granted_realm_roles: json!([]),
             granted_client_roles: json!({}),
-            created_at: Utc::now(),
-            last_updated_at: Utc::now(),
+            created_at: Timestamp::now().into_offset_date_time(),
+            last_updated_at: Timestamp::now().into_offset_date_time(),
         };
         let consent: Consent = pg.try_into().unwrap();
         assert_eq!(consent.client_id.as_ref(), "client-1");
@@ -1821,8 +1822,8 @@ mod tests {
             granted_scopes: Scope::empty(),
             granted_realm_roles: vec![],
             granted_client_roles: HashMap::new(),
-            created_at: Utc::now(),
-            last_updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            last_updated_at: Timestamp::now(),
         };
         let pg: PgConsent = (&consent).try_into().unwrap();
         assert_eq!(pg.realm_id, uuid::Uuid::nil());
@@ -1954,8 +1955,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         let result: Result<PgUser, _> = (&user).try_into();
         assert!(result.is_err());
@@ -2030,7 +2031,7 @@ mod tests {
             id: CredentialId::new("not-a-uuid").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: vec![],
             credential_data: json!(null),
             priority: 0,
@@ -2050,9 +2051,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now(),
+            last_session_refresh: Timestamp::now(),
+            auth_time: Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -2069,7 +2070,7 @@ mod tests {
             redirect_uri: None,
             state: None,
             auth_method: AuthMethod::Password,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
         let result: Result<PgClientSession, _> = (&cs).try_into();
         assert!(result.is_err());
@@ -2080,7 +2081,7 @@ mod tests {
         let event = Event {
             id: EventId::new("bad").unwrap(),
             realm_id: RealmId::new("550e8400-e29b-41d4-a716-446655440001").unwrap(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: EventType::Login,
             ip_address: None,
             client_id: Some(ClientId::new("also-bad").unwrap()),
@@ -2106,7 +2107,7 @@ mod tests {
             resource_path: "/".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         let result: Result<PgAdminEvent, _> = (&event).try_into();
         assert!(result.is_err());
@@ -2120,8 +2121,8 @@ mod tests {
             granted_scopes: Scope::empty(),
             granted_realm_roles: vec![],
             granted_client_roles: HashMap::new(),
-            created_at: Utc::now(),
-            last_updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            last_updated_at: Timestamp::now(),
         };
         let result: Result<PgConsent, _> = (&consent).try_into();
         assert!(result.is_err());
@@ -2313,9 +2314,9 @@ mod tests {
             auth_method: Some("unknown_method".to_string()),
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now().into_offset_date_time(),
+            last_session_refresh: Timestamp::now().into_offset_date_time(),
+            auth_time: Timestamp::now().into_offset_date_time(),
             impersonator: None,
         };
         let result: Result<UserSession, _> = pg.try_into();
@@ -2331,7 +2332,7 @@ mod tests {
             redirect_uri: None,
             state: None,
             auth_method: Some("unknown".to_string()),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now().into_offset_date_time(),
         };
         let result: Result<ClientSession, _> = pg.try_into();
         assert!(result.is_err());
@@ -2342,7 +2343,7 @@ mod tests {
         let pg = PgEvent {
             id: uuid::Uuid::new_v4(),
             realm_id: uuid::Uuid::new_v4(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now().into_offset_date_time(),
             event_type: "login".to_string(),
             ip_address: None,
             client_id: None,
@@ -2368,7 +2369,7 @@ mod tests {
             resource_path: "/".to_string(),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now().into_offset_date_time(),
         };
         let event: AdminEvent = pg.try_into().unwrap();
         assert!(matches!(event.resource_type, ResourceType::Realm));
@@ -2383,8 +2384,8 @@ mod tests {
             granted_scopes: json!("not an array"),
             granted_realm_roles: json!([]),
             granted_client_roles: json!({}),
-            created_at: Utc::now(),
-            last_updated_at: Utc::now(),
+            created_at: Timestamp::now().into_offset_date_time(),
+            last_updated_at: Timestamp::now().into_offset_date_time(),
         };
         let result: Result<Consent, _> = pg.try_into();
         assert!(result.is_err());
@@ -2399,8 +2400,8 @@ mod tests {
             granted_scopes: json!([]),
             granted_realm_roles: json!([]),
             granted_client_roles: json!({}),
-            created_at: Utc::now(),
-            last_updated_at: Utc::now(),
+            created_at: Timestamp::now().into_offset_date_time(),
+            last_updated_at: Timestamp::now().into_offset_date_time(),
         };
         let result: Result<Consent, _> = pg.try_into();
         assert!(result.is_err());
@@ -2467,9 +2468,9 @@ mod tests {
             auth_method: Some("password".to_string()),
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now().into_offset_date_time(),
+            last_session_refresh: Timestamp::now().into_offset_date_time(),
+            auth_time: Timestamp::now().into_offset_date_time(),
             impersonator: None,
         };
         let session: UserSession = pg.try_into().unwrap();
@@ -2487,9 +2488,9 @@ mod tests {
             auth_method: None,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now().into_offset_date_time(),
+            last_session_refresh: Timestamp::now().into_offset_date_time(),
+            auth_time: Timestamp::now().into_offset_date_time(),
             impersonator: None,
         };
         let session: UserSession = pg.try_into().unwrap();
@@ -2505,7 +2506,7 @@ mod tests {
             redirect_uri: None,
             state: None,
             auth_method: None,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now().into_offset_date_time(),
         };
         let cs: ClientSession = pg.try_into().unwrap();
         assert!(matches!(cs.auth_method, AuthMethod::Password));
@@ -2519,7 +2520,7 @@ mod tests {
             user_id: uuid::Uuid::new_v4(),
             credential_type: "yubikey".to_string(),
             user_label: None,
-            created_date: Utc::now(),
+            created_date: Timestamp::now().into_offset_date_time(),
             secret_data: vec![],
             credential_data: json!({}),
             priority: 0,
@@ -2533,7 +2534,7 @@ mod tests {
         let pg = PgEvent {
             id: uuid::Uuid::new_v4(),
             realm_id: uuid::Uuid::new_v4(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now().into_offset_date_time(),
             event_type: "custom_event".to_string(),
             ip_address: None,
             client_id: None,
@@ -2627,8 +2628,8 @@ mod tests {
             federation_link: Some("ldap".to_string()),
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         let pg: PgUser = (&user).try_into().unwrap();
         assert_eq!(pg.email, Some("alice@example.com".to_string()));
@@ -2717,7 +2718,7 @@ mod tests {
         let event = Event {
             id: EventId::new("550e8400-e29b-41d4-a716-446655440000").unwrap(),
             realm_id: RealmId::new("550e8400-e29b-41d4-a716-446655440001").unwrap(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type: EventType::Login,
             ip_address: Some("127.0.0.1".parse().unwrap()),
             client_id: Some(ClientId::new("550e8400-e29b-41d4-a716-446655440002").unwrap()),
@@ -2751,7 +2752,7 @@ mod tests {
             resource_path: "/".to_string(),
             representation: Some("{}".to_string()),
             error: Some("err".to_string()),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         };
         let pg: PgAdminEvent = (&event).try_into().unwrap();
         assert!(pg.auth_realm_id.is_some());

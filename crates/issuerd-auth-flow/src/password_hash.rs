@@ -451,7 +451,7 @@ mod tests {
             id: CredentialId::new("credential-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: secret.as_bytes().to_vec(),
             credential_data: data,
             priority: 1,

@@ -647,8 +647,30 @@ mod tests {
         let resources = response["result"]["resources"].as_array().unwrap();
         assert_eq!(resources.len(), 3);
         assert!(resources.iter().all(|resource| resource["mimeType"] == "application/json"));
-        assert_eq!(response["result"]["ttlMs"], 0);
-        assert_eq!(response["result"]["cacheScope"], "private");
+        assert!(response["result"].get("ttlMs").is_none());
+        assert!(response["result"].get("cacheScope").is_none());
+
+        let mut latest_request = request(
+            "POST",
+            json!({
+                "jsonrpc":"2.0","id":30,"method":"resources/list",
+                "params":{"_meta":{
+                    "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities":{}
+                }}
+            }),
+            auth("mcp:read", &["view-realm", "view-clients"]),
+            None,
+        );
+        latest_request
+            .headers_mut()
+            .insert("MCP-Protocol-Version", http::HeaderValue::from_static("2026-07-28"));
+        latest_request
+            .headers_mut()
+            .insert("Mcp-Method", http::HeaderValue::from_static("resources/list"));
+        let (_, response) = call_service(&mut service, latest_request).await;
+        assert_eq!(response["result"]["ttlMs"], 0, "{response}");
+        assert_eq!(response["result"]["cacheScope"], "private", "{response}");
 
         let (_, response) = call_service(
             &mut service,

@@ -173,8 +173,8 @@ mod tests {
             enabled: true,
             federation_link: None,
             attributes: std::collections::HashMap::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: crate::Timestamp::now(),
+            updated_at: crate::Timestamp::now(),
             required_actions: vec![],
         }
     }
@@ -289,7 +289,7 @@ mod tests {
             id: CredentialId::new(id).unwrap(),
             credential_type: crate::models::CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now() - chrono::Duration::days(days_ago),
+            created_date: crate::Timestamp::now() - time::Duration::days(days_ago),
             secret_data: b"hash".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 1,

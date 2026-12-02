@@ -3544,7 +3544,7 @@ async fn admin_write_tool_enforces_scope_and_uses_the_admin_application_service(
         id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: issuerd_core::CredentialType::Totp,
         user_label: None,
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: b"loopback-test-totp-secret".to_vec(),
         credential_data: json!({"temporary": false}),
         priority: 0,

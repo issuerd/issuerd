@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Dmitry Andreev. <da@issuerd.org>
 
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 use std::collections::HashMap;
 
@@ -68,8 +68,8 @@ pub(crate) fn test_user(realm_id: &RealmId) -> User {
         federation_link: None,
         attributes: HashMap::new(),
         required_actions: Vec::new(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
     }
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn test_credential() -> Credential {
         id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
         credential_type: CredentialType::Password,
         user_label: Some("My password".to_string()),
-        created_date: Utc::now(),
+        created_date: Timestamp::now(),
         secret_data: vec![1, 2, 3],
         credential_data: serde_json::json!({"hash": "abc123"}),
         priority: 1,
@@ -121,9 +121,9 @@ pub(crate) fn test_session(realm_id: &RealmId, user_id: &UserId) -> UserSession 
         auth_method: AuthMethod::Password,
         remember_me: false,
         offline: false,
-        started: Utc::now(),
-        last_session_refresh: Utc::now(),
-        auth_time: Utc::now(),
+        started: Timestamp::now(),
+        last_session_refresh: Timestamp::now(),
+        auth_time: Timestamp::now(),
         impersonator: None,
         clients: vec![],
     }
@@ -164,8 +164,8 @@ pub(crate) fn test_consent() -> Consent {
         granted_scopes: Scope::parse("openid"),
         granted_realm_roles: vec![],
         granted_client_roles: HashMap::new(),
-        created_at: Utc::now(),
-        last_updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        last_updated_at: Timestamp::now(),
     }
 }
 
@@ -198,7 +198,7 @@ pub(crate) fn test_event(realm_id: &RealmId, event_type: EventType) -> Event {
     Event {
         id: EventId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
         realm_id: realm_id.clone(),
-        event_time: Utc::now(),
+        event_time: Timestamp::now(),
         event_type,
         ip_address: Some("127.0.0.1".parse().unwrap()),
         client_id: Some(ClientId::new(uuid::Uuid::new_v4().to_string()).unwrap()),
@@ -213,7 +213,7 @@ pub(crate) fn test_event(realm_id: &RealmId, event_type: EventType) -> Event {
     }
 }
 
-pub(crate) fn test_signing_key(kid: &str, created_at: chrono::DateTime<Utc>) -> StoredSigningKey {
+pub(crate) fn test_signing_key(kid: &str, created_at: issuerd_core::Timestamp) -> StoredSigningKey {
     StoredSigningKey {
         kid: KeyId::new(kid).unwrap(),
         alg: Algorithm::Rs256,

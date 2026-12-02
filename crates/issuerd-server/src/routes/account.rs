@@ -755,7 +755,7 @@ pub async fn account_totp_verify_handler(
         id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: CredentialType::Totp,
         user_label: None,
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: secret.into_bytes(),
         credential_data: serde_json::json!({
             "algorithm": realm_model.otp_policy.algorithm,
@@ -1065,7 +1065,7 @@ pub async fn account_webauthn_register_finish_handler(
         id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: CredentialType::WebAuthn,
         user_label: label,
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data,
         credential_data: serde_json::json!({
             "cred_id": base64::Engine::encode(
@@ -1824,7 +1824,7 @@ fn token_is_expired(token: &str) -> bool {
     claims
         .get("exp")
         .and_then(serde_json::Value::as_i64)
-        .is_some_and(|exp| exp < chrono::Utc::now().timestamp())
+        .is_some_and(|exp| exp < issuerd_core::Timestamp::now().timestamp())
 }
 
 fn is_first_party_authorized_party(claims: &issuerd_core::AccessTokenClaims) -> bool {
@@ -2338,7 +2338,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        realm.not_before = chrono::Utc::now().timestamp() + 60;
+        realm.not_before = issuerd_core::Timestamp::now().timestamp() + 60;
         state.storage.update_realm(&realm).await.unwrap();
         state
             .cache
@@ -2450,9 +2450,9 @@ mod tests {
             remember_me: false,
             offline: false,
             ip_address: "127.0.0.1".parse().unwrap(),
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -2520,8 +2520,8 @@ mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         }
     }
 
@@ -2535,9 +2535,9 @@ mod tests {
             remember_me: false,
             offline: false,
             ip_address: "127.0.0.1".parse().unwrap(),
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         }
@@ -2616,7 +2616,7 @@ mod tests {
             external_subject: format!("ext-{alias}"),
             external_username: Some(format!("{alias}-user")),
             stored_refresh_token: None,
-            created_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
         }
     }
 
@@ -2969,7 +2969,7 @@ mod tests {
             id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: CredentialType::Totp,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"JBSWY3DPEHPK3PXP".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 0,
@@ -3029,7 +3029,7 @@ mod tests {
             id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: CredentialType::WebAuthn,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"passkey-bytes".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 0,
@@ -3094,8 +3094,8 @@ mod tests {
             granted_scopes: issuerd_core::Scope::parse("openid profile"),
             granted_realm_roles: vec![],
             granted_client_roles: std::collections::HashMap::new(),
-            created_at: chrono::Utc::now(),
-            last_updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            last_updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_consent(&realm_id, &consent).await.unwrap();
 
@@ -3589,7 +3589,7 @@ mod tests {
             id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"stale-local-hash".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 1,
@@ -3925,7 +3925,7 @@ mod tests {
             id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: CredentialType::WebAuthn,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"passkey-bytes".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 0,
@@ -4152,7 +4152,7 @@ mod tests {
 
     #[test]
     fn token_is_expired_reads_the_exp_claim() {
-        let now = chrono::Utc::now().timestamp();
+        let now = issuerd_core::Timestamp::now().timestamp();
         assert!(token_is_expired(&jwt_with_payload(serde_json::json!({"exp": now - 3600}))));
         assert!(!token_is_expired(&jwt_with_payload(serde_json::json!({"exp": now + 3600}))));
         // Malformed shapes are "not expired": the result only steers the log
@@ -4168,10 +4168,10 @@ mod tests {
         // exp == now must NOT count as expired (strict <). Retry across a
         // potential second boundary between building and evaluating.
         for _ in 0..10 {
-            let now = chrono::Utc::now().timestamp();
+            let now = issuerd_core::Timestamp::now().timestamp();
             let token = jwt_with_payload(serde_json::json!({"exp": now}));
             let result = token_is_expired(&token);
-            if chrono::Utc::now().timestamp() == now {
+            if issuerd_core::Timestamp::now().timestamp() == now {
                 assert!(!result, "exp == now is not yet expired");
                 return;
             }

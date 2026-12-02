@@ -1105,7 +1105,7 @@ mod tests {
         // deterministically resolves to RS256 instead.
         let storage = crate::test_utils::tests::storage_with_master_realm();
         create_test_realm(&storage, false).await;
-        let created_at = chrono::Utc::now();
+        let created_at = issuerd_core::Timestamp::now();
         let mut ed = issuerd_token::KeyStore::generate_key(Algorithm::EdDsa, 2048)
             .unwrap()
             .to_stored(true);

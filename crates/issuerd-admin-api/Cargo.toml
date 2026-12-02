@@ -29,7 +29,7 @@ mockall = { workspace = true }
 anyhow = { workspace = true }
 argon2 = { workspace = true }
 rand_core = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 url = { workspace = true }

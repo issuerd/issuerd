@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::Timestamp;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::broker::IdentityProviderLink;
@@ -59,9 +59,9 @@ pub struct EventQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<UserId>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date_from: Option<DateTime<Utc>>,
+    pub date_from: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date_to: Option<DateTime<Utc>>,
+    pub date_to: Option<Timestamp>,
     #[serde(default)]
     pub pagination: Pagination,
 }
@@ -75,9 +75,9 @@ pub struct AdminEventQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_user_id: Option<UserId>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date_from: Option<DateTime<Utc>>,
+    pub date_from: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date_to: Option<DateTime<Utc>>,
+    pub date_to: Option<Timestamp>,
     #[serde(default)]
     pub pagination: Pagination,
 }
@@ -732,7 +732,7 @@ pub trait Storage: Send + Sync {
         _id: &WebhookDeliveryId,
         _lease_owner: &str,
         _error: &str,
-        _next_attempt_at: Option<DateTime<Utc>>,
+        _next_attempt_at: Option<Timestamp>,
     ) -> Result<(), IssuerdError> {
         Err(IssuerdError::UnsupportedOperation)
     }
@@ -1370,7 +1370,7 @@ impl SessionLogoutNotifier for NoOpSessionLogoutNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use crate::Timestamp;
     use rstest::rstest;
 
     fn roundtrip<
@@ -1401,8 +1401,8 @@ mod tests {
             event_type: Some(EventType::LoginError),
             client_id: Some(ClientId::new("client-1").unwrap()),
             user_id: Some(UserId::new("user-1").unwrap()),
-            date_from: Some(Utc::now()),
-            date_to: Some(Utc::now()),
+            date_from: Some(Timestamp::now()),
+            date_to: Some(Timestamp::now()),
             pagination: Pagination::default(),
         };
         roundtrip(&q);
@@ -1682,8 +1682,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -2424,7 +2424,7 @@ mod tests {
             id: CredentialId::new("cred-totp").unwrap(),
             credential_type: CredentialType::Totp,
             user_label: Some("Phone".to_string()),
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: b"secret".to_vec(),
             credential_data: serde_json::json!({"algorithm": "HmacSHA1", "digits": 6}),
             priority: 3,

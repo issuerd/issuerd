@@ -94,7 +94,7 @@ impl LoadTestHarness {
     async fn bootstrap_master(storage: &Arc<dyn issuerd_core::Storage>) {
         use argon2::password_hash::rand_core::OsRng;
         use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
-        use chrono::Utc;
+        use issuerd_core::Timestamp;
         use issuerd_core::{
             Client, ClientId, Credential, CredentialType, Email, Realm, RealmId, Role, User, UserId,
         };
@@ -126,8 +126,8 @@ impl LoadTestHarness {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         storage.create_user(&realm_id, &admin_user).await.unwrap();
 
@@ -138,7 +138,7 @@ impl LoadTestHarness {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 
 use issuerd_core::{
     DisplayName, Email, FederationError, FederationProvider, IssuerdError, Pagination, RealmId,
@@ -52,7 +52,7 @@ impl<'a> UserSynchronizer<'a> {
             updated: 0,
             removed: 0,
             failed: 0,
-            last_sync: Utc::now(),
+            last_sync: Timestamp::now(),
         };
         let mut detailed_failure_logs = 0usize;
 
@@ -117,8 +117,8 @@ impl<'a> UserSynchronizer<'a> {
                         federation_link: Some(fed.federation_link.clone()),
                         attributes: fed.attributes.clone(),
                         required_actions: Vec::new(),
-                        created_at: Utc::now(),
-                        updated_at: Utc::now(),
+                        created_at: Timestamp::now(),
+                        updated_at: Timestamp::now(),
                     },
                     fed.groups,
                 ));
@@ -172,7 +172,7 @@ impl<'a> UserSynchronizer<'a> {
         // Reconcile external (LDAP) group memberships for every synced user.
         self.reconcile_groups(&synced).await;
 
-        result.last_sync = Utc::now();
+        result.last_sync = Timestamp::now();
         tracing::info!(
             realm = %self.realm_id,
             added = result.added,
@@ -269,7 +269,7 @@ impl<'a> UserSynchronizer<'a> {
     ///
     /// Providers that do not implement incremental sync yield
     /// [`IssuerdError::UnsupportedOperation`] instead of a generic server error.
-    pub async fn sync_since(&self, since: DateTime<Utc>) -> Result<SyncResult, IssuerdError> {
+    pub async fn sync_since(&self, since: Timestamp) -> Result<SyncResult, IssuerdError> {
         self.provider.sync_users_since(since).await.map_err(|e| match e {
             FederationError::NotSupported => IssuerdError::UnsupportedOperation,
             other => IssuerdError::ServerError(other.to_string()),
@@ -345,10 +345,7 @@ mod tests {
         async fn stream_users(&self) -> Result<Vec<FederatedUser>, FederationError> {
             Ok(self.users.lock().unwrap().clone())
         }
-        async fn sync_users_since(
-            &self,
-            _since: DateTime<Utc>,
-        ) -> Result<SyncResult, FederationError> {
+        async fn sync_users_since(&self, _since: Timestamp) -> Result<SyncResult, FederationError> {
             self.sync_since_result.lock().unwrap().clone()
         }
     }
@@ -366,7 +363,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, mock_storage(), RealmId::new("test").unwrap());
@@ -396,7 +393,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, mock_storage(), RealmId::new("test").unwrap());
@@ -413,7 +410,7 @@ mod tests {
             sync_since_result: Mutex::new(Err(FederationError::NotSupported)),
         };
         let sync = UserSynchronizer::new(&provider, mock_storage(), RealmId::new("test").unwrap());
-        let err = sync.sync_since(Utc::now()).await.unwrap_err();
+        let err = sync.sync_since(Timestamp::now()).await.unwrap_err();
         assert!(matches!(err, IssuerdError::UnsupportedOperation));
     }
 
@@ -426,11 +423,11 @@ mod tests {
                 updated: 3,
                 removed: 1,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, mock_storage(), RealmId::new("test").unwrap());
-        let result = sync.sync_since(Utc::now()).await.unwrap();
+        let result = sync.sync_since(Timestamp::now()).await.unwrap();
         assert_eq!(result.added, 5);
         assert_eq!(result.updated, 3);
         assert_eq!(result.removed, 1);
@@ -452,8 +449,8 @@ mod tests {
             federation_link: Some("mock".to_string()),
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         storage.create_user(&realm, &existing).await.unwrap();
 
@@ -475,7 +472,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, storage.clone(), realm.clone());
@@ -504,8 +501,8 @@ mod tests {
             federation_link: None, // local user, not federated
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         storage.create_user(&realm, &existing).await.unwrap();
 
@@ -527,7 +524,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, storage.clone(), realm.clone());
@@ -575,7 +572,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, Arc::new(mock), realm.clone());
@@ -605,8 +602,8 @@ mod tests {
                     federation_link: Some("mock".to_string()),
                     attributes: HashMap::new(),
                     required_actions: Vec::new(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                 }])
             } else {
                 Ok(vec![])
@@ -634,7 +631,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, Arc::new(mock), realm.clone());
@@ -678,14 +675,14 @@ mod tests {
             }
             async fn sync_users_since(
                 &self,
-                _since: DateTime<Utc>,
+                _since: Timestamp,
             ) -> Result<SyncResult, FederationError> {
                 Ok(SyncResult {
                     added: 0,
                     updated: 0,
                     removed: 0,
                     failed: 0,
-                    last_sync: Utc::now(),
+                    last_sync: Timestamp::now(),
                 })
             }
         }
@@ -719,7 +716,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let storage = mock_storage();
@@ -753,8 +750,8 @@ mod tests {
             federation_link: Some("mock".to_string()),
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         storage.create_user(&realm, &existing).await.unwrap();
 
@@ -776,7 +773,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, storage.clone(), realm.clone());
@@ -804,7 +801,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, Arc::new(mock), RealmId::new("test").unwrap());
@@ -841,7 +838,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         }
     }
@@ -896,8 +893,8 @@ mod tests {
             federation_link: Some("mock".to_string()),
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         storage.create_user(&realm, &existing).await.unwrap();
 
@@ -932,7 +929,7 @@ mod tests {
                 updated: 0,
                 removed: 0,
                 failed: 0,
-                last_sync: Utc::now(),
+                last_sync: Timestamp::now(),
             })),
         };
         let sync = UserSynchronizer::new(&provider, storage.clone(), realm.clone());

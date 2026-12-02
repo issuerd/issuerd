@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use issuerd_core::Timestamp;
 use issuerd_core::*;
 
 use crate::json::JsonFileStorage;
@@ -93,7 +93,7 @@ impl JsonFileStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<DateTime<Utc>>,
+        next_attempt_at: Option<Timestamp>,
     ) -> Result<(), IssuerdError> {
         self.inner
             .fail_webhook_delivery(realm, id, lease_owner, error, next_attempt_at)
@@ -145,13 +145,13 @@ mod tests {
             event_types: vec!["*".to_string()],
             include_representation: false,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         let event = WebhookEvent::from_user_event(
             &Event {
                 id: EventId::new("event-1").unwrap(),
                 realm_id: realm.clone(),
-                event_time: Utc::now(),
+                event_time: Timestamp::now(),
                 event_type: EventType::Register,
                 ip_address: None,
                 client_id: None,

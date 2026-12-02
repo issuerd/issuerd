@@ -84,7 +84,7 @@ async fn add_totp_credential(harness: &TestHarness, realm: &str, user: &issuerd_
         id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: CredentialType::Totp,
         user_label: None,
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: TEST_SECRET_B32.as_bytes().to_vec(),
         credential_data: serde_json::json!({
             "algorithm": "HmacSHA1",

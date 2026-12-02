@@ -67,7 +67,7 @@ pub async fn ensure_service_account_user(
     } else {
         conventional
     };
-    let now = chrono::Utc::now();
+    let now = crate::Timestamp::now();
     let user = User {
         id: client.service_account_user_id(),
         realm_id: realm_id.clone(),

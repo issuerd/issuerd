@@ -95,8 +95,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         }
     }
 

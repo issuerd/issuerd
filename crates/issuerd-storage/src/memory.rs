@@ -538,7 +538,7 @@ impl Storage for InMemoryStorage {
             return Err(IssuerdError::NotFound);
         }
         let mut user = user.clone();
-        user.updated_at = chrono::Utc::now();
+        user.updated_at = issuerd_core::Timestamp::now();
         self.users.insert((realm.clone(), user.id.clone()), user);
         Ok(())
     }
@@ -1760,7 +1760,7 @@ impl Storage for InMemoryStorage {
         id: &WebhookDeliveryId,
         lease_owner: &str,
         error: &str,
-        next_attempt_at: Option<chrono::DateTime<chrono::Utc>>,
+        next_attempt_at: Option<issuerd_core::Timestamp>,
     ) -> Result<(), IssuerdError> {
         InMemoryStorage::fail_webhook_delivery(self, realm, id, lease_owner, error, next_attempt_at)
             .await
@@ -1918,11 +1918,11 @@ impl InMemoryStorage {
             }
             McpStepUpExecutionStatus::Active => {}
         }
-        if grant.expires_at <= chrono::Utc::now().timestamp() {
+        if grant.expires_at <= issuerd_core::Timestamp::now().timestamp() {
             return Err(IssuerdError::InvalidGrant);
         }
         grant.status = McpStepUpExecutionStatus::Executing;
-        grant.updated_at = chrono::Utc::now().timestamp();
+        grant.updated_at = issuerd_core::Timestamp::now().timestamp();
         self.mcp_step_up_grants.insert(token_jti.to_string(), grant.clone());
 
         if let Err(error) = self.apply_mcp_step_up_mutation(mutation).await {
@@ -1931,14 +1931,14 @@ impl InMemoryStorage {
             } else {
                 grant.status = McpStepUpExecutionStatus::Active;
             }
-            grant.updated_at = chrono::Utc::now().timestamp();
+            grant.updated_at = issuerd_core::Timestamp::now().timestamp();
             self.mcp_step_up_grants.insert(token_jti.to_string(), grant);
             return Err(error);
         }
 
         grant.status = McpStepUpExecutionStatus::Succeeded;
         grant.result_json = Some(result_json);
-        grant.updated_at = chrono::Utc::now().timestamp();
+        grant.updated_at = issuerd_core::Timestamp::now().timestamp();
         self.mcp_step_up_grants.insert(token_jti.to_string(), grant.clone());
         Ok(McpStepUpExecution {
             status: grant.status,
@@ -2323,7 +2323,7 @@ impl InMemoryStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use issuerd_core::Timestamp;
     use rstest::rstest;
     use std::collections::HashMap;
 
@@ -2440,8 +2440,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -2496,7 +2496,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: Some("My password".to_string()),
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: vec![1, 2, 3],
             credential_data: serde_json::json!({"hash": "abc123"}),
             priority: 1,
@@ -2513,9 +2513,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now(),
+            last_session_refresh: Timestamp::now(),
+            auth_time: Timestamp::now(),
             impersonator: None,
             clients: vec![],
         }
@@ -2556,8 +2556,8 @@ mod tests {
             granted_scopes: Scope::parse("openid"),
             granted_realm_roles: vec![],
             granted_client_roles: HashMap::new(),
-            created_at: Utc::now(),
-            last_updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            last_updated_at: Timestamp::now(),
         }
     }
 
@@ -2590,7 +2590,7 @@ mod tests {
         Event {
             id: EventId::new("event-1").unwrap(),
             realm_id: RealmId::new(realm_id).unwrap(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             event_type,
             ip_address: Some("127.0.0.1".parse().unwrap()),
             client_id: Some(ClientId::new("client-1").unwrap()),
@@ -2903,7 +2903,7 @@ mod tests {
         assert!(found.is_some());
 
         let mut updated = session.clone();
-        updated.last_session_refresh = Utc::now();
+        updated.last_session_refresh = Timestamp::now();
         storage.update_user_session(&realm.id, &updated).await.unwrap();
 
         let list = storage
@@ -3068,7 +3068,7 @@ mod tests {
         for i in 0..10 {
             let mut ev = test_event("realm-1", EventType::Login);
             ev.id = EventId::new(format!("event-{i}")).unwrap();
-            ev.event_time = Utc::now() + chrono::Duration::milliseconds(i as i64 * 10);
+            ev.event_time = Timestamp::now() + time::Duration::milliseconds(i as i64 * 10);
             storage.save_event(&realm.id, &ev).await.unwrap();
         }
 
@@ -3153,7 +3153,7 @@ mod tests {
             resource_path: format!("{rt_str}/test-1"),
             representation: None,
             error: None,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
         }
     }
 
@@ -3166,7 +3166,7 @@ mod tests {
         for i in 0..5 {
             let mut ev = test_admin_event("realm-1", OperationType::Create, ResourceType::User);
             ev.id = EventId::new(format!("ae-{i}")).unwrap();
-            ev.event_time = Utc::now() + chrono::Duration::milliseconds(i as i64 * 10);
+            ev.event_time = Timestamp::now() + time::Duration::milliseconds(i as i64 * 10);
             storage.save_admin_event(&ev).await.unwrap();
         }
 
@@ -3447,8 +3447,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         assert_eq!(
             storage.update_user(&realm.id, &user).await.unwrap_err(),
@@ -3570,9 +3570,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: Utc::now(),
-            last_session_refresh: Utc::now(),
-            auth_time: Utc::now(),
+            started: Timestamp::now(),
+            last_session_refresh: Timestamp::now(),
+            auth_time: Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -3769,14 +3769,14 @@ mod tests {
 
         let mut ev1 = test_event("realm-1", EventType::Login);
         ev1.id = EventId::new("event-1").unwrap();
-        ev1.event_time = Utc::now() - chrono::Duration::hours(1);
+        ev1.event_time = Timestamp::now() - time::Duration::hours(1);
         ev1.client_id = Some(ClientId::new("client-a").unwrap());
         ev1.user_id = Some(UserId::new("user-a").unwrap());
         storage.save_event(&realm.id, &ev1).await.unwrap();
 
         let mut ev2 = test_event("realm-1", EventType::Logout);
         ev2.id = EventId::new("event-2").unwrap();
-        ev2.event_time = Utc::now();
+        ev2.event_time = Timestamp::now();
         ev2.client_id = Some(ClientId::new("client-b").unwrap());
         ev2.user_id = Some(UserId::new("user-b").unwrap());
         storage.save_event(&realm.id, &ev2).await.unwrap();
@@ -3786,7 +3786,7 @@ mod tests {
             event_type: None,
             client_id: None,
             user_id: None,
-            date_from: Some(Utc::now() - chrono::Duration::minutes(30)),
+            date_from: Some(Timestamp::now() - time::Duration::minutes(30)),
             date_to: None,
             pagination: Pagination::default(),
         };
@@ -3799,7 +3799,7 @@ mod tests {
             client_id: None,
             user_id: None,
             date_from: None,
-            date_to: Some(Utc::now() - chrono::Duration::minutes(30)),
+            date_to: Some(Timestamp::now() - time::Duration::minutes(30)),
             pagination: Pagination::default(),
         };
         let results = storage.query_events(&realm.id, &query).await.unwrap();
@@ -3871,7 +3871,7 @@ mod tests {
             external_subject: subject.to_string(),
             external_username: Some("ext-user".to_string()),
             stored_refresh_token: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -4073,13 +4073,13 @@ mod tests {
         let event = test_event("realm-1", EventType::Login);
         storage.save_event(&realm.id, &event).await.unwrap();
 
-        let signing_key = test_signing_key("key-1", Utc::now());
+        let signing_key = test_signing_key("key-1", Timestamp::now());
         storage.create_signing_key(&signing_key).await.unwrap();
 
         let admin_event = AdminEvent {
             id: EventId::new("ae-1").unwrap(),
             realm_id: realm.id.clone(),
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             operation_type: OperationType::Create,
             resource_type: ResourceType::Realm,
             resource_path: "realms/realm-1".to_string(),
@@ -4167,7 +4167,7 @@ mod tests {
     // ------------------------------------------------------------------
     // Signing keys
     // ------------------------------------------------------------------
-    fn test_signing_key(kid: &str, created_at: chrono::DateTime<Utc>) -> StoredSigningKey {
+    fn test_signing_key(kid: &str, created_at: issuerd_core::Timestamp) -> StoredSigningKey {
         StoredSigningKey {
             kid: KeyId::new(kid).unwrap(),
             alg: Algorithm::Rs256,
@@ -4192,7 +4192,7 @@ mod tests {
     #[tokio::test]
     async fn signing_key_create_and_list_roundtrip() {
         let storage = InMemoryStorage::new();
-        let key = test_signing_key("key-1", Utc::now());
+        let key = test_signing_key("key-1", Timestamp::now());
 
         storage.create_signing_key(&key).await.unwrap();
 
@@ -4203,7 +4203,7 @@ mod tests {
     #[tokio::test]
     async fn signing_key_duplicate_kid_rejected() {
         let storage = InMemoryStorage::new();
-        let key = test_signing_key("key-1", Utc::now());
+        let key = test_signing_key("key-1", Timestamp::now());
 
         storage.create_signing_key(&key).await.unwrap();
         assert_eq!(
@@ -4216,10 +4216,10 @@ mod tests {
     #[tokio::test]
     async fn signing_key_list_ordered_by_created_at() {
         let storage = InMemoryStorage::new();
-        let base = Utc::now();
-        let key1 = test_signing_key("key-1", base + chrono::Duration::seconds(20));
+        let base = Timestamp::now();
+        let key1 = test_signing_key("key-1", base + time::Duration::seconds(20));
         let key2 = test_signing_key("key-2", base);
-        let key3 = test_signing_key("key-3", base + chrono::Duration::seconds(10));
+        let key3 = test_signing_key("key-3", base + time::Duration::seconds(10));
 
         // Insert out of order; list must come back oldest first.
         storage.create_signing_key(&key1).await.unwrap();
@@ -4233,7 +4233,7 @@ mod tests {
     #[tokio::test]
     async fn signing_key_update_active_flag() {
         let storage = InMemoryStorage::new();
-        let key = test_signing_key("key-1", Utc::now());
+        let key = test_signing_key("key-1", Timestamp::now());
         storage.create_signing_key(&key).await.unwrap();
 
         let mut disabled = key.clone();
@@ -4247,7 +4247,7 @@ mod tests {
         assert_eq!(keys[0].kid, key.kid);
         assert_eq!(keys[0].private_der, key.private_der);
 
-        let unknown = test_signing_key("missing", Utc::now());
+        let unknown = test_signing_key("missing", Timestamp::now());
         assert_eq!(storage.update_signing_key(&unknown).await.unwrap_err(), IssuerdError::NotFound);
     }
 
@@ -4322,7 +4322,7 @@ mod tests {
         let admin_event = |id: &str, realm_id: RealmId| AdminEvent {
             id: EventId::new(id).unwrap(),
             realm_id,
-            event_time: Utc::now(),
+            event_time: Timestamp::now(),
             operation_type: OperationType::Create,
             resource_type: ResourceType::Realm,
             resource_path: "realms/x".to_string(),
@@ -5097,7 +5097,7 @@ mod tests {
         storage.create_realm(&realm_a).await.unwrap();
         storage.create_realm(&realm_b).await.unwrap();
 
-        let base = Utc::now();
+        let base = Timestamp::now();
         let mk = |id: &str,
                   realm: &RealmId,
                   event_type: EventType,
@@ -5107,7 +5107,7 @@ mod tests {
             Event {
                 id: EventId::new(id).unwrap(),
                 realm_id: realm.clone(),
-                event_time: base + chrono::Duration::seconds(secs),
+                event_time: base + time::Duration::seconds(secs),
                 event_type,
                 ip_address: Some("127.0.0.1".parse().unwrap()),
                 client_id: client.map(|c| ClientId::new(c).unwrap()),
@@ -5133,8 +5133,8 @@ mod tests {
             event_type,
             client_id: client.map(|c| ClientId::new(c).unwrap()),
             user_id: user.map(|u| UserId::new(u).unwrap()),
-            date_from: from_secs.map(|s| base + chrono::Duration::seconds(s)),
-            date_to: to_secs.map(|s| base + chrono::Duration::seconds(s)),
+            date_from: from_secs.map(|s| base + time::Duration::seconds(s)),
+            date_to: to_secs.map(|s| base + time::Duration::seconds(s)),
             pagination: Pagination::default(),
         };
         let results = storage.query_events(&realm_a.id, &query).await.unwrap();
@@ -5445,11 +5445,11 @@ mod tests {
         storage.create_user(a, &user1).await.unwrap();
         storage.create_user(a, &user2).await.unwrap();
 
-        let base = Utc::now();
+        let base = Timestamp::now();
         // s1: A/user-1 with a client session attached; s2: A/user-2; s3: B/user-1 decoy.
         let mut s1 = test_session("realm-1");
         s1.id = SessionId::new("sess-a1").unwrap();
-        s1.last_session_refresh = base + chrono::Duration::seconds(60);
+        s1.last_session_refresh = base + time::Duration::seconds(60);
         s1.clients = vec![ClientSession {
             id: ClientSessionId::new("cs-1").unwrap(),
             client_id: ClientId::new("client-1").unwrap(),
@@ -5474,7 +5474,7 @@ mod tests {
         storage.create_user_session(b, &s3).await.unwrap();
 
         // Update stores the new value; a missing (realm, id) is NotFound.
-        s1.last_session_refresh = base + chrono::Duration::seconds(120);
+        s1.last_session_refresh = base + time::Duration::seconds(120);
         storage.update_user_session(a, &s1).await.unwrap();
         assert_eq!(storage.get_user_session(a, &s1.id).await.unwrap(), Some(s1.clone()));
         let mut missing = test_session("realm-1");
@@ -5743,7 +5743,7 @@ mod tests {
         storage.create_realm(&realm_b).await.unwrap();
         let (a, b) = (&realm_a.id, &realm_b.id);
 
-        let base = Utc::now();
+        let base = Timestamp::now();
         let mk = |id: &str,
                   realm: &RealmId,
                   op: OperationType,
@@ -5761,7 +5761,7 @@ mod tests {
                 resource_path: "x/y".to_string(),
                 representation: None,
                 error: None,
-                event_time: base + chrono::Duration::seconds(secs),
+                event_time: base + time::Duration::seconds(secs),
             }
         };
         let all = AdminEventQuery {
@@ -5838,10 +5838,10 @@ mod tests {
         by_user.auth_user_id = Some(UserId::new("admin-2").unwrap());
         assert_eq!(storage.count_admin_events(a, &by_user).await.unwrap(), 1);
         let mut from = all.clone();
-        from.date_from = Some(base + chrono::Duration::seconds(30));
+        from.date_from = Some(base + time::Duration::seconds(30));
         assert_eq!(storage.count_admin_events(a, &from).await.unwrap(), 2);
         let mut to = all.clone();
-        to.date_to = Some(base + chrono::Duration::seconds(60));
+        to.date_to = Some(base + time::Duration::seconds(60));
         assert_eq!(storage.count_admin_events(a, &to).await.unwrap(), 2);
 
         // Deletion wipes only the target realm.

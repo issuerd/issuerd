@@ -58,10 +58,10 @@ pub struct PendingConsentData {
     pub user_id: String,
     pub session_id: String,
     /// Flow-result time (session start/refresh timestamps).
-    pub result_auth_time: chrono::DateTime<chrono::Utc>,
+    pub result_auth_time: issuerd_core::Timestamp,
     /// Final `auth_time` stamped on sessions/tokens (the SSO path preserves
     /// the original authentication time).
-    pub auth_time: chrono::DateTime<chrono::Utc>,
+    pub auth_time: issuerd_core::Timestamp,
     pub is_browser_form: bool,
     /// `true` = resume by merging into the (possibly pre-existing) SSO
     /// session via [`super::oidc::finish_sso_login`]; `false` = fresh session
@@ -435,7 +435,7 @@ pub async fn consent_submit(
             )
         }
     };
-    let now = chrono::Utc::now();
+    let now = issuerd_core::Timestamp::now();
     let consent = issuerd_core::Consent {
         client_id: client.id.clone(),
         user_id,
@@ -673,8 +673,8 @@ mod tests {
             granted_scopes: Scope::parse("openid profile"),
             granted_realm_roles: Vec::<RoleName>::new(),
             granted_client_roles: HashMap::new(),
-            created_at: chrono::Utc::now(),
-            last_updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            last_updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_consent(&realm_id, &consent).await.unwrap();
 
@@ -758,8 +758,8 @@ mod tests {
             session_id: issuerd_core::utils::generate_id(),
             // Distinct timestamps: the non-SSO resume must stamp the session
             // with the flow-result time, not the SSO-preserved auth_time.
-            result_auth_time: chrono::Utc::now() - chrono::Duration::hours(1),
-            auth_time: chrono::Utc::now(),
+            result_auth_time: issuerd_core::Timestamp::now() - time::Duration::hours(1),
+            auth_time: issuerd_core::Timestamp::now(),
             is_browser_form: true,
             sso_resume: false,
             auth_method: AuthMethod::Spnego,
@@ -841,8 +841,8 @@ mod tests {
             federation_link: None,
             attributes: HashMap::new(),
             required_actions: vec![],
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         }
     }
 

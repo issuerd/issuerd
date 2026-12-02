@@ -571,8 +571,8 @@ impl Provisioner {
                 federation_link: None,
                 attributes: p.attributes.clone(),
                 required_actions: Vec::new(),
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
+                updated_at: issuerd_core::Timestamp::now(),
             };
 
             storage.create_user(&realm_id, &user).await?;
@@ -584,7 +584,7 @@ impl Provisioner {
                     id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
                     credential_type: CredentialType::Password,
                     user_label: Some("Password".to_string()),
-                    created_date: chrono::Utc::now(),
+                    created_date: issuerd_core::Timestamp::now(),
                     secret_data: hash.into_bytes(),
                     credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
                     priority: 1,
@@ -690,7 +690,7 @@ impl Provisioner {
                 event_types: p.event_types.clone(),
                 include_representation: p.include_representation,
                 created_by: None,
-                created_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
             };
             subscription.validate()?;
             storage.create_webhook_subscription(&realm_id, &subscription).await?;

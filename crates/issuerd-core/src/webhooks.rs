@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -107,7 +107,7 @@ pub struct WebhookSubscription {
     #[serde(default)]
     pub include_representation: bool,
     pub created_by: Option<UserId>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 impl WebhookSubscription {
@@ -328,13 +328,13 @@ pub struct WebhookDelivery {
     pub payload: String,
     pub status: WebhookDeliveryStatus,
     pub attempts: u32,
-    pub next_attempt_at: DateTime<Utc>,
+    pub next_attempt_at: Timestamp,
     pub lease_owner: Option<String>,
-    pub lease_expires_at: Option<DateTime<Utc>>,
+    pub lease_expires_at: Option<Timestamp>,
     pub last_error: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub delivered_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub delivered_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -476,7 +476,7 @@ mod tests {
         Event {
             id: EventId::new("event-1").unwrap(),
             realm_id: RealmId::new("realm-uuid").unwrap(),
-            event_time: DateTime::from_timestamp_millis(1_762_000_000_123).unwrap(),
+            event_time: Timestamp::from_timestamp_millis(1_762_000_000_123).unwrap(),
             event_type: EventType::Login,
             ip_address: Some("127.0.0.1".parse().unwrap()),
             client_id: Some(ClientId::new("client-uuid").unwrap()),
@@ -499,7 +499,7 @@ mod tests {
             resource_path: "users/user-uuid".to_string(),
             representation: Some("{\"username\":\"alice\"}".to_string()),
             error: None,
-            event_time: DateTime::from_timestamp_millis(1_762_000_000_456).unwrap(),
+            event_time: Timestamp::from_timestamp_millis(1_762_000_000_456).unwrap(),
         }
     }
 
@@ -666,7 +666,7 @@ mod tests {
             event_types: vec!["*".to_string()],
             include_representation: false,
             created_by: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         assert!(!format!("{subscription:?}").contains("very-secret-value"));
         for url in [

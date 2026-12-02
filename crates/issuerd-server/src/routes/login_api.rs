@@ -846,7 +846,7 @@ pub(crate) async fn complete_login(
     pending: &super::oidc::PendingAuthData,
     user_id: &issuerd_core::UserId,
     session_id: &issuerd_core::SessionId,
-    result_auth_time: chrono::DateTime<chrono::Utc>,
+    result_auth_time: issuerd_core::Timestamp,
     is_browser_form: bool,
 ) -> Response {
     complete_login_with_method(
@@ -904,7 +904,7 @@ pub(crate) async fn complete_login_with_method(
     pending: &super::oidc::PendingAuthData,
     user_id: &issuerd_core::UserId,
     session_id: &issuerd_core::SessionId,
-    result_auth_time: chrono::DateTime<chrono::Utc>,
+    result_auth_time: issuerd_core::Timestamp,
     is_browser_form: bool,
     auth_method: AuthMethod,
     method_label: &str,
@@ -1396,7 +1396,7 @@ pub async fn admin_token_handler(
 
     // Create session
     let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-    let now = chrono::Utc::now();
+    let now = issuerd_core::Timestamp::now();
     let session = issuerd_core::UserSession {
         id: session_id.clone(),
         realm_id: realm_id.clone(),
@@ -1804,7 +1804,7 @@ pub(crate) mod tests {
             &pending,
             &user_id,
             &session_id,
-            chrono::Utc::now(),
+            issuerd_core::Timestamp::now(),
             false,
         )
         .await;
@@ -1925,7 +1925,7 @@ pub(crate) mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Totp,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_vec(),
             credential_data: serde_json::json!({}),
             priority: 0,
@@ -2770,7 +2770,7 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let session = issuerd_core::UserSession {
             id: session_id.clone(),
             realm_id: realm_id.clone(),
@@ -2914,8 +2914,8 @@ pub(crate) mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&user.realm_id, &user).await.unwrap();
 
@@ -2974,7 +2974,7 @@ pub(crate) mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: secret,
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -3401,8 +3401,8 @@ pub(crate) mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -3410,7 +3410,7 @@ pub(crate) mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: vec![0x80, 0x81, 0x82], // invalid UTF-8
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -3447,8 +3447,8 @@ pub(crate) mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -3456,7 +3456,7 @@ pub(crate) mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"not-a-valid-hash".to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -3494,8 +3494,8 @@ pub(crate) mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -3507,7 +3507,7 @@ pub(crate) mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -3591,9 +3591,9 @@ pub(crate) mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -3656,9 +3656,9 @@ pub(crate) mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![],
         };
@@ -3923,8 +3923,8 @@ pub(crate) mod tests {
                 federation_link: None,
                 attributes: std::collections::HashMap::new(),
                 required_actions: Vec::new(),
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
+                updated_at: issuerd_core::Timestamp::now(),
             }))
         });
         mock_storage.expect_get_credentials().returning(|_, _, _| {
@@ -4369,8 +4369,8 @@ pub(crate) mod tests {
                 federation_link: None,
                 attributes: std::collections::HashMap::new(),
                 required_actions: Vec::new(),
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: issuerd_core::Timestamp::now(),
+                updated_at: issuerd_core::Timestamp::now(),
             }))
         });
         mock_storage.expect_get_client_by_client_id().returning(|_, _| {
@@ -4773,8 +4773,8 @@ pub(crate) mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 
@@ -4787,7 +4787,7 @@ pub(crate) mod tests {
             id: issuerd_core::CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
             credential_type: issuerd_core::CredentialType::Password,
             user_label: Some("Password".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: hash.into_bytes(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
             priority: 1,
@@ -5031,8 +5031,8 @@ pub(crate) mod tests {
             federation_link: None,
             attributes: std::collections::HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         let client = issuerd_core::Client {
             id: issuerd_core::ClientId::new("c1").unwrap(),
@@ -5099,7 +5099,7 @@ pub(crate) mod tests {
             &client,
             &realm,
             None,
-            chrono::Utc::now(),
+            issuerd_core::Timestamp::now(),
             &session_id,
             None,
             None,
@@ -5191,7 +5191,7 @@ pub(crate) mod tests {
             _client: &issuerd_core::Client,
             _realm: &issuerd_core::Realm,
             _nonce: Option<&str>,
-            _auth_time: chrono::DateTime<chrono::Utc>,
+            _auth_time: issuerd_core::Timestamp,
             _session_id: &issuerd_core::SessionId,
             _access_token: Option<&issuerd_token::AccessToken>,
             _code: Option<&str>,

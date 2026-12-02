@@ -620,7 +620,7 @@ async fn legacy_service_account_identity_remains_linked() {
     client.service_accounts_enabled = true;
     harness.storage.update_client(&realm.id, &client).await.unwrap();
 
-    let now = chrono::Utc::now();
+    let now = issuerd_core::Timestamp::now();
     let legacy = issuerd_core::User {
         id: issuerd_core::UserId::new(format!("service-account-{}", client.id)).unwrap(),
         realm_id: realm.id.clone(),

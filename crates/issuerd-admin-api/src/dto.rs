@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -1553,8 +1553,8 @@ impl TryFrom<UserRepresentation> for User {
             federation_link: None,
             attributes: rep.attributes.unwrap_or_default(),
             required_actions: rep.required_actions.unwrap_or_default(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         })
     }
 }
@@ -1685,7 +1685,7 @@ impl TryFrom<CredentialRepresentation> for Credential {
             },
             credential_type: rep.credential_type,
             user_label: rep.user_label,
-            created_date: Utc::now(),
+            created_date: Timestamp::now(),
             secret_data: rep.secret_data.map(|s| s.into_bytes()).unwrap_or_default(),
             credential_data,
             priority: rep.priority.unwrap_or(0),
@@ -2883,7 +2883,7 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: Some("label".to_string()),
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"secret".to_vec(),
             credential_data: serde_json::json!("data"),
             priority: 1,
@@ -2902,7 +2902,8 @@ mod tests {
             id: CredentialId::new("cred-1").unwrap(),
             credential_type: CredentialType::Password,
             user_label: Some("label".to_string()),
-            created_date: chrono::DateTime::from_timestamp_millis(1_700_000_000_123).unwrap(),
+            created_date: issuerd_core::Timestamp::from_timestamp_millis(1_700_000_000_123)
+                .unwrap(),
             secret_data: b"argon2id-hash".to_vec(),
             credential_data: serde_json::json!({"hash_algorithm": "argon2id", "temporary": true}),
             priority: 2,
@@ -3040,9 +3041,9 @@ mod tests {
             auth_method: AuthMethod::Password,
             remember_me: false,
             offline: false,
-            started: chrono::Utc::now(),
-            last_session_refresh: chrono::Utc::now(),
-            auth_time: chrono::Utc::now(),
+            started: issuerd_core::Timestamp::now(),
+            last_session_refresh: issuerd_core::Timestamp::now(),
+            auth_time: issuerd_core::Timestamp::now(),
             impersonator: None,
             clients: vec![issuerd_core::ClientSession {
                 id: issuerd_core::ClientSessionId::new("cs1").unwrap(),
@@ -3051,7 +3052,7 @@ mod tests {
                 redirect_uri: None,
                 state: None,
                 auth_method: AuthMethod::Password,
-                timestamp: chrono::Utc::now(),
+                timestamp: issuerd_core::Timestamp::now(),
             }],
         };
         let rep: UserSessionRepresentation = session.into();
@@ -3064,7 +3065,7 @@ mod tests {
         let ev = Event {
             id: issuerd_core::EventId::new("e1").unwrap(),
             realm_id: RealmId::new("realm-1").unwrap(),
-            event_time: chrono::Utc::now(),
+            event_time: issuerd_core::Timestamp::now(),
             event_type: issuerd_core::EventType::Login,
             ip_address: Some("127.0.0.1".parse().unwrap()),
             client_id: Some(issuerd_core::ClientId::new("c1").unwrap()),
@@ -3166,8 +3167,8 @@ mod tests {
                 m.insert("k".to_string(), vec!["v".to_string()]);
                 m
             },
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         let rep: UserRepresentation = user.into();
         assert_eq!(rep.id, Some("u1".to_string()));
@@ -3280,7 +3281,7 @@ mod tests {
         let event = AdminEvent {
             id: issuerd_core::EventId::new("ae1").unwrap(),
             realm_id: RealmId::new("realm-1").unwrap(),
-            event_time: chrono::Utc::now(),
+            event_time: issuerd_core::Timestamp::now(),
             auth_realm_id: Some(RealmId::new("realm-1").unwrap()),
             auth_client_id: Some(ClientId::new("c1").unwrap()),
             auth_user_id: Some(UserId::new("u1").unwrap()),
@@ -3406,7 +3407,7 @@ mod tests {
             updated: 3,
             removed: 1,
             failed: 0,
-            last_sync: chrono::Utc::now(),
+            last_sync: issuerd_core::Timestamp::now(),
         };
         let rep: SyncResultRepresentation = result.into();
         assert_eq!(rep.added, 5);

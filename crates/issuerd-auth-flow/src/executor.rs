@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use chrono::Utc;
+use issuerd_core::Timestamp;
 use issuerd_core::{
     Alias, AuthContext, AuthStepResult, Challenge, FlowConfig, FlowStage, FlowStageId,
     IssuerdError, Requirement, SessionId, UserId,
@@ -24,7 +24,7 @@ use crate::plugin_registry::PluginRegistry;
 pub struct FlowResult {
     pub user_id: UserId,
     pub session_id: SessionId,
-    pub auth_time: chrono::DateTime<Utc>,
+    pub auth_time: issuerd_core::Timestamp,
     pub required_actions: Vec<String>,
 }
 
@@ -393,7 +393,7 @@ impl FlowExecutor {
                     session_id: context.session_id.clone().unwrap_or_else(|| {
                         SessionId::new(issuerd_core::utils::generate_id()).unwrap()
                     }),
-                    auth_time: Utc::now(),
+                    auth_time: Timestamp::now(),
                     required_actions: vec![],
                 }))
             } else {
@@ -686,7 +686,7 @@ mod tests {
         assert_failure(FlowOutcome::Success(FlowResult {
             user_id: UserId::new("alice").unwrap(),
             session_id: SessionId::new("s1").unwrap(),
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             required_actions: vec![],
         }));
     }
@@ -697,7 +697,7 @@ mod tests {
         assert_challenge(FlowOutcome::Success(FlowResult {
             user_id: UserId::new("alice").unwrap(),
             session_id: SessionId::new("s1").unwrap(),
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             required_actions: vec![],
         }));
     }
@@ -722,7 +722,7 @@ mod tests {
         assert_server_error(FlowOutcome::Success(FlowResult {
             user_id: UserId::new("alice").unwrap(),
             session_id: SessionId::new("s1").unwrap(),
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             required_actions: vec![],
         }));
     }
@@ -733,7 +733,7 @@ mod tests {
         assert_invalid_request(FlowOutcome::Success(FlowResult {
             user_id: UserId::new("alice").unwrap(),
             session_id: SessionId::new("s1").unwrap(),
-            auth_time: Utc::now(),
+            auth_time: Timestamp::now(),
             required_actions: vec![],
         }));
     }

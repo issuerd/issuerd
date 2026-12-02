@@ -303,7 +303,7 @@ pub async fn prepare(
         }
         ToolName::PushNotBefore => {
             let args: NotBeforeArgs = decode(&operation)?;
-            let now = chrono::Utc::now().timestamp();
+            let now = issuerd_core::Timestamp::now().timestamp();
             if !(0..=now.saturating_add(60)).contains(&args.not_before) {
                 return Err(McpError::InvalidInput(
                     "notBefore must be a Unix timestamp no more than 60 seconds in the future"
@@ -842,7 +842,7 @@ mod tests {
     }
 
     fn user(realm: &Realm, name: &str) -> User {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         User {
             id: UserId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             realm_id: realm.id.clone(),
@@ -1158,7 +1158,7 @@ mod tests {
             call(
                 &fixture,
                 ToolName::PushNotBefore,
-                json!({"notBefore": chrono::Utc::now().timestamp()}),
+                json!({"notBefore": issuerd_core::Timestamp::now().timestamp()}),
             )
             .await
             .unwrap(),
@@ -1175,7 +1175,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type: CredentialType::Totp,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"totp-secret".to_vec(),
             credential_data: serde_json::Value::Null,
             priority: 0,
@@ -1195,7 +1195,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type: CredentialType::WebAuthn,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"webauthn-secret".to_vec(),
             credential_data: serde_json::Value::Null,
             priority: 0,
@@ -1216,7 +1216,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type: CredentialType::Password,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"password-secret".to_vec(),
             credential_data: serde_json::Value::Null,
             priority: 0,
@@ -1369,7 +1369,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"test-only-secret".to_vec(),
             credential_data: serde_json::Value::Null,
             priority: 0,
@@ -1536,7 +1536,7 @@ mod tests {
             id: CredentialId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
             credential_type,
             user_label: None,
-            created_date: chrono::Utc::now(),
+            created_date: issuerd_core::Timestamp::now(),
             secret_data: b"test-only-secret".to_vec(),
             credential_data: serde_json::Value::Null,
             priority: 0,
@@ -1600,7 +1600,7 @@ mod tests {
             external_subject: "broker-subject".into(),
             external_username: None,
             stored_refresh_token: None,
-            created_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
         };
         fixture
             .state
@@ -1687,7 +1687,7 @@ mod tests {
             .await
             .unwrap();
         fixture.state.storage.delete_realm(&realm.id).await.unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = issuerd_core::Timestamp::now().timestamp();
         let grant = McpStepUpGrant {
             version: 1,
             operation_id: uuid::Uuid::new_v4().to_string(),

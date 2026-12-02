@@ -876,8 +876,8 @@ async fn bootstrap_master_realm(state: &ServerState) -> Result<(), IssuerdError>
         federation_link: None,
         attributes: HashMap::new(),
         required_actions: Vec::new(),
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: issuerd_core::Timestamp::now(),
+        updated_at: issuerd_core::Timestamp::now(),
     };
     state.storage.create_user(&realm.id, &admin_user).await?;
 
@@ -896,7 +896,7 @@ async fn bootstrap_master_realm(state: &ServerState) -> Result<(), IssuerdError>
         id: CredentialId::new(issuerd_core::utils::generate_id()).unwrap(),
         credential_type: CredentialType::Password,
         user_label: Some("Password".to_string()),
-        created_date: chrono::Utc::now(),
+        created_date: issuerd_core::Timestamp::now(),
         secret_data: hash.into_bytes(),
         credential_data: serde_json::json!({"hash_algorithm": "argon2id"}),
         priority: 1,
@@ -1763,7 +1763,7 @@ mod tests {
         assert_ne!(signing_keys_fingerprint(&changed), baseline, "algorithm");
 
         let mut changed = keys.clone();
-        changed[0].created_at += chrono::Duration::seconds(1);
+        changed[0].created_at += time::Duration::seconds(1);
         assert_ne!(signing_keys_fingerprint(&changed), baseline, "created_at");
 
         let mut changed = keys.clone();

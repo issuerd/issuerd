@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Timestamp library migration.** Replace `chrono` with `time` throughout the workspace and upgrade `rmcp` to 3.12 so no Issuerd target compiles `chrono`. Public Rust models now use `issuerd_core::Timestamp` instead of `chrono::DateTime<Utc>`; downstream Rust consumers must update those field and argument types. Existing RFC 3339 JSON (including fractional-second precision), Unix timestamp conversions, OpenAPI `date-time` schemas, and PostgreSQL/SQLite stored representations remain compatible, with no database migration required. The `RUSTSEC-2026-0543` tooling exception is narrowed to an inactive optional `serde_with` lockfile edge through dev-only `testcontainers`.
+- **Protocol-aware MCP cache hints.** With `rmcp` 3.12, `ttlMs` and `cacheScope` are emitted for MCP protocol `2026-07-28` responses and omitted for legacy protocol versions, as required by the corresponding protocol contracts.
+
 ### Fixed
 
 - **Duplicate browser login submissions.** The sign-in button now shows a spinner and is disabled after the first submit, and subsequent submit events are ignored until navigation. A second tap or browser auto-submit can no longer consume an already completed login flow and display a misleading invalid-credentials error after successful authentication.

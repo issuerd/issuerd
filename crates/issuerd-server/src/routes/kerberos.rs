@@ -393,8 +393,8 @@ async fn handle_spnego_with_count(
                                 m
                             },
                             required_actions: Vec::new(),
-                            created_at: chrono::Utc::now(),
-                            updated_at: chrono::Utc::now(),
+                            created_at: issuerd_core::Timestamp::now(),
+                            updated_at: issuerd_core::Timestamp::now(),
                         };
                         if let Err(e) = state.storage.create_user(&realm_id, &new_user).await {
                             tracing::error!(error = %e, "failed to create kerberos user");
@@ -511,7 +511,7 @@ async fn handle_spnego_with_count(
                 };
                 let session_id =
                     issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
-                let now = chrono::Utc::now();
+                let now = issuerd_core::Timestamp::now();
                 let actions = match super::required_actions::evaluate_federated_required_actions(
                     &state,
                     &realm,
@@ -812,8 +812,8 @@ mod tests {
             federation_link: Some("mock-krb".to_string()),
             attributes: HashMap::new(),
             required_actions: required_actions.iter().map(|action| action.to_string()).collect(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         let user_id = user.id.clone();
         state.storage.create_user(&realm_id, &user).await.unwrap();
@@ -1193,8 +1193,8 @@ mod tests {
             federation_link: Some("mock-krb".to_string()),
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         base.storage.create_user(&user.realm_id, &user).await.unwrap();
 
@@ -1524,8 +1524,8 @@ mod tests {
             federation_link: Some("mock-krb".to_string()),
             attributes: HashMap::new(),
             required_actions: Vec::new(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: issuerd_core::Timestamp::now(),
+            updated_at: issuerd_core::Timestamp::now(),
         };
         state.storage.create_user(&realm_id, &user).await.unwrap();
 

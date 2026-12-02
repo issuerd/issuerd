@@ -712,7 +712,7 @@ mod tests {
         enabled: bool,
         required_actions: &[&str],
     ) -> User {
-        let now = chrono::Utc::now();
+        let now = issuerd_core::Timestamp::now();
         let user = User {
             id: UserId::new(issuerd_core::utils::generate_id()).unwrap(),
             realm_id: realm_id.clone(),
