@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Redis cache self-heals after a Redis restart.** `RedisCache` keeps a single connection, so after the Redis server was restarted (or the TCP connection was otherwise reset) every cache call failed with a connection error (`redis get failed: broken pipe`) and `/ready` kept reporting the cache unreachable until the daemon itself was restarted. Cache operations now detect connection-level failures, re-establish the connection, and retry the command once, and pub/sub subscriptions are re-established automatically after an interruption. Server-side errors are unaffected and surface unchanged.
 - **Redis self-heal is now bounded in time.** Redis connections (initial connect and every reconnect) get 5 s connection and response timeouts in both single-node and cluster modes — previously a black-holed Redis address or a dead peer that never produced an error would stall `/ready` and every cache caller indefinitely while the connection mutex was held. Pub/sub resubscription now retries with capped exponential backoff (250 ms → 5 s) instead of warning and reconnecting every second during an outage.
 
+### Security
+
+- **Cross-spawn dependency advisory.** Update `cross-spawn` from 7.0.6 to patched 7.1.x releases in the web-client and MCP acceptance-client dependency trees to resolve CVE-2026-137199 / GHSA-ghv9-86vm-4v8m, a Windows batch-file command-injection issue. The explicit web-client override also covers `@hey-api/shared`, which otherwise pins the vulnerable 7.0.6 release. ([#41](https://github.com/issuerd/issuerd/security/dependabot/41), [#42](https://github.com/issuerd/issuerd/security/dependabot/42))
+- **Build-tool dependency advisory.** Update the `minimatch` override to 11.0.10 to resolve CVE-2026-140008 / GHSA-cf2h-pxjq-68xw, which allowed quadratic compilation time for long wildcard patterns. This is development tooling only; production runtime behavior is unchanged. ([#40](https://github.com/issuerd/issuerd/security/dependabot/40))
+
 ## [0.2.10] - 2026-11-29
 
 ### Changed
