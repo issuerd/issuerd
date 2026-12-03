@@ -29,7 +29,7 @@
 //! attribute, so an RFC 7592 update with the registration access token
 //! re-applies the same policy (and re-stamps the marker) — the token can
 //! never resurrect a stripped attribute. The token-gated path trusts its
-//! admin-minted initial access token and honors every field.
+//! admin-minted initial access token and honors fields outside the global SPIFFE prohibition.
 //!
 //! RFC 7591 request metadata (`client_name`, `grant_types`, `response_types`,
 //! `token_endpoint_auth_method`, `jwks`/`jwks_uri`, the logout metadata, …)
@@ -797,7 +797,7 @@ fn translate_rfc7591_request(mut body: serde_json::Value) -> Result<serde_json::
 /// Payload vetting for registration creates. The open (unauthenticated)
 /// endpoint applies [`RegistrationPolicy::Open`]; the initial-access-token
 /// gated endpoint trusts the caller (an admin minted the token) and keeps
-/// honoring every field.
+/// honoring fields outside the global SPIFFE prohibition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegistrationPolicy {
     Open,
@@ -825,6 +825,28 @@ const OPEN_REGISTRATION_STRIPPED_ATTRIBUTES: [&str; 8] = [
     client_metadata::ATTR_REQUEST_URIS,
 ];
 
+/// SPIFFE trust roots and workload mappings require Admin/provisioning, never
+/// anonymous or initial-access-token dynamic registration.
+#[allow(clippy::result_large_err)]
+fn enforce_spiffe_registration_policy(rep: &mut ClientRepresentation) -> Result<(), Response> {
+    if rep.client_authenticator_type == Some(issuerd_core::ClientAuthenticatorType::FederatedJwt)
+        || rep
+            .attributes
+            .as_ref()
+            .and_then(|attributes| attributes.get(client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD))
+            .map(String::as_str)
+            == Some("spiffe_jwt")
+    {
+        return Err(invalid_metadata(
+            "SPIFFE client authentication requires administrator provisioning".to_string(),
+        ));
+    }
+    if let Some(attributes) = &mut rep.attributes {
+        attributes.retain(|key, _| !key.starts_with("jwt.credential."));
+    }
+    Ok(())
+}
+
 /// Apply the payload policy of the open (unauthenticated) client
 /// registration endpoint to a parsed representation.
 ///
@@ -832,8 +854,8 @@ const OPEN_REGISTRATION_STRIPPED_ATTRIBUTES: [&str; 8] = [
 /// (`POST /realms/{realm}/clients-registrations/default`). Keycloak gates
 /// the same decisions behind its ClientRegistrationPolicy SPI; this is
 /// Issuerd's fixed equivalent. Write-path only: clients that already exist
-/// are unaffected, and the token-gated and admin registration paths keep
-/// honoring every field.
+/// are unaffected, and these open-only field rules do not apply to the
+/// token-gated or Admin registration paths.
 ///
 /// - the attributes in [`OPEN_REGISTRATION_STRIPPED_ATTRIBUTES`] are
 ///   STRIPPED — and a logout-URI attribute spelling a scriptable or
@@ -1030,10 +1052,13 @@ async fn register_client(
             );
         }
     };
+    if let Err(resp) = enforce_spiffe_registration_policy(&mut rep) {
+        return resp;
+    }
     // The client-registration policy for the anonymous endpoint lives in
     // `enforce_open_registration_policy` — it strips/forces/rejects the
     // fields an unauthenticated registrant must not control. The
-    // token-gated path is Trusted and skips it entirely.
+    // token-gated path is Trusted and skips these open-only rules.
     if policy == RegistrationPolicy::Open {
         if let Err(resp) =
             enforce_open_registration_policy(&realm.id, &mut rep, state.config.mcp.enabled)
@@ -1541,6 +1566,9 @@ pub async fn update_registered_client_handler(
             );
         }
     };
+    if let Err(resp) = enforce_spiffe_registration_policy(&mut rep) {
+        return resp;
+    }
     // A client created through the open endpoint stays under the open
     // payload policy on update: the registration access token must not
     // resurrect the stripped attributes (JWKS sources, logout URIs,
@@ -2310,7 +2338,7 @@ mod tests {
         assert_eq!(
             stored.attributes.get("backchannel_logout_uri").map(String::as_str),
             Some("https://app.example.com/hook"),
-            "the trusted path honors every field"
+            "the trusted path honors fields outside the global SPIFFE prohibition"
         );
         assert!(stored.service_accounts_enabled);
     }
