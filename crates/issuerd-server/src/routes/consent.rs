@@ -457,7 +457,7 @@ pub async fn consent_submit(
             .into_response();
     }
 
-    info!(realm = %realm_id, client_id = %client.client_id, user_id = %consent.user_id, "user granted consent");
+    info!(realm = %realm_id, client_id = %client.log_label(), user_id = %consent.user_id, "user granted consent");
     resume_after_consent(&state, &realm, entry).await
 }
 

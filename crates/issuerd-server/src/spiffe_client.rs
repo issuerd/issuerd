@@ -46,6 +46,55 @@ pub async fn invalidate_federated_subject(
         .map_err(|_| IssuerdError::TemporarilyUnavailable)
 }
 
+/// Whether the request selected SPIFFE JWT-SVID client authentication.
+pub fn is_spiffe_request(params: &HashMap<String, String>) -> bool {
+    params.get("client_assertion_type").map(String::as_str)
+        == Some(issuerd_protocol::token::CLIENT_ASSERTION_TYPE_JWT_SPIFFE)
+}
+
+/// Validate raw form pairs before `HashMap` collapse can hide duplicate
+/// SPIFFE parameters or a simultaneous secret/assertion authentication method.
+pub fn validate_spiffe_form_pairs(pairs: &[(String, String)]) -> Result<(), IssuerdError> {
+    let is_spiffe = pairs.iter().any(|(name, value)| {
+        name == "client_assertion_type"
+            && value == issuerd_protocol::token::CLIENT_ASSERTION_TYPE_JWT_SPIFFE
+    });
+    if !is_spiffe {
+        return Ok(());
+    }
+    for field in ["client_id", "client_assertion_type", "client_assertion"] {
+        if pairs.iter().filter(|(name, _)| name == field).count() > 1 {
+            return Err(IssuerdError::UnauthorizedClient);
+        }
+    }
+    let has_secret = pairs.iter().any(|(name, value)| name == "client_secret" && !value.is_empty());
+    let has_assertion = pairs
+        .iter()
+        .any(|(name, value)| name == "client_assertion" && !value.is_empty());
+    if has_secret && has_assertion {
+        return Err(IssuerdError::UnauthorizedClient);
+    }
+    Ok(())
+}
+
+/// Return a stable pseudonym for direct SPIFFE IDs while preserving ordinary
+/// client identifiers verbatim.
+pub fn pseudonymous_client_id(value: impl AsRef<str>) -> String {
+    let value = value.as_ref();
+    if !value.starts_with("spiffe://") {
+        return value.to_string();
+    }
+    let digest = Sha256::digest(
+        [
+            b"issuerd:spiffe:client-log-label:v1\0".as_slice(),
+            value.as_bytes(),
+        ]
+        .concat(),
+    );
+    let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    format!("spiffe-{}", &digest[..16])
+}
+
 /// Resolve and authenticate a SPIFFE client without changing the ordinary
 /// client-secret or RFC 7523 authentication paths.
 pub async fn authenticate_spiffe_client(
@@ -58,6 +107,11 @@ pub async fn authenticate_spiffe_client(
     }
     if params.get("client_assertion_type").map(String::as_str)
         != Some(issuerd_protocol::token::CLIENT_ASSERTION_TYPE_JWT_SPIFFE)
+    {
+        return Err(IssuerdError::UnauthorizedClient);
+    }
+    if params.get("client_secret").is_some_and(|secret| !secret.is_empty())
+        && params.get("client_assertion").is_some_and(|assertion| !assertion.is_empty())
     {
         return Err(IssuerdError::UnauthorizedClient);
     }
@@ -308,10 +362,12 @@ mod tests {
             bearer_only: false,
             client_authenticator_type: ClientAuthenticatorType::FederatedJwt,
             secret: None,
-            redirect_uris: vec![],
+            redirect_uris: vec![
+                issuerd_core::RedirectUri::new("https://app.example.com/callback").unwrap(),
+            ],
             web_origins: vec![],
-            default_scopes: Scope::empty(),
-            optional_scopes: Scope::empty(),
+            default_scopes: Scope::parse("openid"),
+            optional_scopes: Scope::parse("openid"),
             consent_required: false,
             full_scope_allowed: true,
             service_accounts_enabled: true,
@@ -502,6 +558,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mixed_secret_and_assertion_is_rejected_without_fetch() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = issuerd_core::MockBrokerClient::new();
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let mut params = params(&fixture.assertion(), Some("payments-api"));
+        params.insert("client_secret".into(), "retained-secret".into());
+        assert!(matches!(
+            authenticate_spiffe_client(&state, &realm, &params).await,
+            Err(IssuerdError::UnauthorizedClient)
+        ));
+    }
+
+    #[test]
+    fn pseudonymous_client_id_preserves_only_ordinary_ids() {
+        assert_eq!(pseudonymous_client_id("ordinary-client"), "ordinary-client");
+        let direct = pseudonymous_client_id(SUBJECT);
+        assert!(direct.starts_with("spiffe-"));
+        assert!(!direct.contains(SUBJECT));
+    }
+
+    #[tokio::test]
     async fn wrong_explicit_client_and_disabled_feature_fail_without_fetch() {
         let fixture = JwtFixture::new();
         let storage = std::sync::Arc::new(InMemoryStorage::new());
@@ -660,6 +751,362 @@ mod tests {
             .await,
             Err(IssuerdError::UnauthorizedClient)
         ));
+    }
+
+    fn form_body(assertion: &str, client_id: Option<&str>) -> String {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair("grant_type", "client_credentials")
+            .append_pair(
+                "client_assertion_type",
+                issuerd_protocol::token::CLIENT_ASSERTION_TYPE_JWT_SPIFFE,
+            )
+            .append_pair("client_assertion", assertion);
+        if let Some(client_id) = client_id {
+            serializer.append_pair("client_id", client_id);
+        }
+        serializer.finish()
+    }
+
+    async fn token_call(
+        state: std::sync::Arc<ServerState>,
+        body: String,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let response = crate::routes::oidc::token_handler(
+            axum::extract::State(state),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            axum::extract::Extension(crate::middleware::proxy_ip::ClientIp(
+                "127.0.0.1".parse().unwrap(),
+            )),
+            axum::http::HeaderMap::new(),
+            body,
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_supports_explicit_and_reverse_spiffe_auth() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let assertion = fixture.assertion();
+
+        for client_id in [Some("payments-api"), None] {
+            let (status, body) = token_call(state.clone(), form_body(&assertion, client_id)).await;
+            assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+            assert!(body["access_token"].as_str().is_some_and(|token| !token.is_empty()));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_supports_direct_spiffe_id() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let mut config = enabled_config();
+        config.spiffe.allow_keycloak_subject_lookup = false;
+        let state = state_with_broker(
+            config,
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state.storage.create_client(&realm.id, &client(SUBJECT, SUBJECT)).await.unwrap();
+
+        let (status, body) = token_call(state, form_body(&fixture.assertion(), None)).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert!(body["access_token"].as_str().is_some_and(|token| !token.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_rejects_duplicate_spiffe_parameters() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = issuerd_core::MockBrokerClient::new();
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let body = format!(
+            "{}&client_assertion={}",
+            form_body(&fixture.assertion(), Some("payments-api")),
+            fixture.assertion()
+        );
+        let (status, body) = token_call(state, body).await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_client");
+        assert!(body.get("access_token").is_none());
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_consumes_unique_jti_once() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        let mut provider = provider();
+        provider.config.insert(CONFIG_REQUIRE_UNIQUE_JTI.into(), "true".into());
+        state.storage.create_identity_provider(&realm.id, &provider).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let body = form_body(&fixture.assertion(), Some("payments-api"));
+
+        let (first, first_body) = token_call(state.clone(), body.clone()).await;
+        assert_eq!(first, axum::http::StatusCode::OK, "{first_body}");
+        let (second, second_body) = token_call(state, body).await;
+        assert_eq!(second, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(second_body["error"], "invalid_client");
+        assert!(second_body.get("access_token").is_none());
+    }
+
+    fn spiffe_form_with(
+        assertion: &str,
+        client_id: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> String {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair(
+                "client_assertion_type",
+                issuerd_protocol::token::CLIENT_ASSERTION_TYPE_JWT_SPIFFE,
+            )
+            .append_pair("client_assertion", assertion);
+        if let Some(client_id) = client_id {
+            serializer.append_pair("client_id", client_id);
+        }
+        for (name, value) in extra {
+            serializer.append_pair(name, value);
+        }
+        serializer.finish()
+    }
+
+    async fn decode_response(
+        response: axum::response::Response,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = if body.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn ciba_initiation_accepts_spiffe() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let body = spiffe_form_with(
+            &fixture.assertion(),
+            Some("payments-api"),
+            &[("login_hint", "admin"), ("scope", "openid")],
+        );
+        let response = crate::routes::oidc::ciba_auth_handler(
+            axum::extract::State(state),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            axum::extract::Extension(crate::middleware::proxy_ip::ClientIp(
+                "127.0.0.1".parse().unwrap(),
+            )),
+            body,
+        )
+        .await;
+        let (status, body) = decode_response(response).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert!(body["auth_req_id"].as_str().is_some_and(|id| !id.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn device_initiation_accepts_spiffe() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let body =
+            spiffe_form_with(&fixture.assertion(), Some("payments-api"), &[("scope", "openid")]);
+        let response = crate::routes::oidc::device_auth_handler(
+            axum::extract::State(state),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            body,
+        )
+        .await;
+        let (status, body) = decode_response(response).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert!(body["device_code"].as_str().is_some_and(|code| !code.is_empty()));
+        assert!(body["user_code"].as_str().is_some_and(|code| !code.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn par_accepts_spiffe() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let challenge = "a".repeat(43);
+        let body = spiffe_form_with(
+            &fixture.assertion(),
+            Some("payments-api"),
+            &[
+                ("redirect_uri", "https://app.example.com/callback"),
+                ("response_type", "code"),
+                ("scope", "openid"),
+                ("code_challenge", &challenge),
+                ("code_challenge_method", "S256"),
+            ],
+        );
+        let response = crate::routes::par::par_handler(
+            axum::extract::State(state),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            axum::http::HeaderMap::new(),
+            body,
+        )
+        .await;
+        let (status, body) = decode_response(response).await;
+        assert_eq!(status, axum::http::StatusCode::CREATED, "{body}");
+        assert!(body["request_uri"].as_str().is_some_and(|uri| !uri.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn revocation_and_introspection_accept_spiffe() {
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let state = state_with_broker(
+            enabled_config(),
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        state.storage.create_identity_provider(&realm.id, &provider()).await.unwrap();
+        state
+            .storage
+            .create_client(&realm.id, &client("payments-api", SUBJECT))
+            .await
+            .unwrap();
+        let assertion = fixture.assertion();
+        let (_, token_body) =
+            token_call(state.clone(), form_body(&assertion, Some("payments-api"))).await;
+        let access_token = token_body["access_token"].as_str().unwrap().to_string();
+        let body = spiffe_form_with(&assertion, Some("payments-api"), &[("token", &access_token)]);
+
+        let response = crate::routes::oidc::revoke_handler(
+            axum::extract::State(state.clone()),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            axum::extract::Extension(crate::middleware::proxy_ip::ClientIp(
+                "127.0.0.1".parse().unwrap(),
+            )),
+            axum::http::HeaderMap::new(),
+            body.clone(),
+        )
+        .await;
+        let (revoke_status, revoke_body) = decode_response(response).await;
+        assert_eq!(revoke_status, axum::http::StatusCode::OK, "{revoke_body}");
+
+        let response = crate::routes::oidc::introspect_handler(
+            axum::extract::State(state),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            axum::http::HeaderMap::new(),
+            body,
+        )
+        .await;
+        let (introspect_status, introspect_body) = decode_response(response).await;
+        assert_eq!(introspect_status, axum::http::StatusCode::OK, "{introspect_body}");
+        assert_eq!(introspect_body["active"], false);
     }
 
     #[test]

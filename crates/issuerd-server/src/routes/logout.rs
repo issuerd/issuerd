@@ -203,7 +203,7 @@ impl BackchannelLogoutDispatcher {
             {
                 Ok(t) => t.token,
                 Err(e) => {
-                    error!(realm = %realm.id, client_id = %client.client_id, error = %e, "backchannel logout: token issuance failed");
+                    error!(realm = %realm.id, client_id = %client.log_label(), error = %e, "backchannel logout: token issuance failed");
                     self.record(
                         realm,
                         &session.id,
@@ -218,7 +218,7 @@ impl BackchannelLogoutDispatcher {
             if let Err(ref e) = result {
                 warn!(
                     realm = %realm.id,
-                    client_id = %client.client_id,
+                    client_id = %client.log_label(),
                     uri,
                     error = %e,
                     "backchannel logout delivery failed"

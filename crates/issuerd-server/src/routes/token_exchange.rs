@@ -78,7 +78,7 @@ pub(crate) async fn token_exchange_grant(
     // introspection paths check.
     match state.cache.get(&format!("revoked:{subject_token}")).await {
         Ok(Some(_)) => {
-            warn!(realm = %realm_id, client_id = %client.client_id, "token exchange: revoked subject token presented");
+            warn!(realm = %realm_id, client_id = %client.log_label(), "token exchange: revoked subject token presented");
             return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
         }
         Ok(None) => {}
@@ -91,7 +91,7 @@ pub(crate) async fn token_exchange_grant(
     let subject_claims = match state.token_service.validate_access_token(subject_token) {
         Ok(v) => v.claims,
         Err(e) => {
-            debug!(realm = %realm_id, client_id = %client.client_id, error = %e, "token exchange: subject token validation failed");
+            debug!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token exchange: subject token validation failed");
             return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
         }
     };
@@ -108,7 +108,7 @@ pub(crate) async fn token_exchange_grant(
     if issuerd_core::typestate::extract_realm_name_from_issuer(subject_claims.iss.as_str()).as_ref()
         != Some(&realm.name)
     {
-        warn!(realm = %realm_id, client_id = %client.client_id, iss = %subject_claims.iss.as_str(), "token exchange: subject token from another realm");
+        warn!(realm = %realm_id, client_id = %client.log_label(), iss = %subject_claims.iss.as_str(), "token exchange: subject token from another realm");
         return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
     }
 
@@ -130,7 +130,7 @@ pub(crate) async fn token_exchange_grant(
     let subject_user = match resolve_token_user(state, realm_id, &subject_claims, None).await {
         Some(u) if u.enabled => u,
         _ => {
-            warn!(realm = %realm_id, client_id = %client.client_id, sub = %subject_claims.sub, "token exchange: subject user missing or disabled");
+            warn!(realm = %realm_id, client_id = %client.log_label(), sub = %subject_claims.sub, "token exchange: subject user missing or disabled");
             return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
         }
     };
@@ -140,7 +140,7 @@ pub(crate) async fn token_exchange_grant(
     // token. Without it, a client that was handed a token addressed to
     // someone else could re-scope it.
     if !subject_claims.aud.contains(client.client_id.as_ref()) {
-        warn!(realm = %realm_id, client_id = %client.client_id, "token exchange: requesting client not in the subject token's audience");
+        warn!(realm = %realm_id, client_id = %client.log_label(), "token exchange: requesting client not in the subject token's audience");
         return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
     }
 
@@ -152,7 +152,7 @@ pub(crate) async fn token_exchange_grant(
     // propagates the binding to the minted token via `bind_cnf_overlay`.
     if let Some(cnf) = &subject_claims.cnf {
         if dpop_jkt != Some(cnf.jkt.as_str()) {
-            warn!(realm = %realm_id, client_id = %client.client_id, "token exchange: subject token is DPoP-bound but the request proof is missing or carries a different key");
+            warn!(realm = %realm_id, client_id = %client.log_label(), "token exchange: subject token is DPoP-bound but the request proof is missing or carries a different key");
             return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
         }
     }
@@ -219,7 +219,7 @@ async fn internal_exchange(
         .get(CLIENT_TOKEN_EXCHANGE_ATTRIBUTE)
         .is_some_and(|v| v == "true");
     if !permitted {
-        warn!(realm = %realm_id, client_id = %client.client_id, target = %target_client.client_id, "token exchange: target client has not opted in");
+        warn!(realm = %realm_id, client_id = %client.log_label(), target = %target_client.log_label(), "token exchange: target client has not opted in");
         return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
     }
 
@@ -249,7 +249,7 @@ async fn internal_exchange(
         Some(sid) => match state.storage.get_user_session(realm_id, sid).await {
             Ok(session) => session,
             Err(e) => {
-                warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "token exchange: subject session lookup failed; impersonator audit claim may be dropped");
+                warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token exchange: subject session lookup failed; impersonator audit claim may be dropped");
                 None
             }
         },
@@ -307,7 +307,7 @@ async fn internal_exchange(
         }
     };
 
-    info!(realm = %realm_id, client_id = %client.client_id, target = %target_client.client_id, user_id = %subject_user.id, "token exchanged");
+    info!(realm = %realm_id, client_id = %client.log_label(), target = %target_client.log_label(), user_id = %subject_user.id, "token exchanged");
     let mut details = HashMap::new();
     details.insert("grant_type".to_string(), GrantType::TokenExchange.as_str().to_string());
     details.insert("audience".to_string(), target_client.client_id.to_string());
@@ -360,7 +360,7 @@ async fn impersonation_exchange(
         .as_ref()
         .is_some_and(|ra| ra.roles.iter().any(|r| r.as_ref() == IMPERSONATION_ROLE));
     if !permitted {
-        warn!(realm = %realm_id, client_id = %client.client_id, user_id = %subject_user.id, "impersonation exchange: caller lacks the impersonation role");
+        warn!(realm = %realm_id, client_id = %client.log_label(), user_id = %subject_user.id, "impersonation exchange: caller lacks the impersonation role");
         return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
     }
 
@@ -543,7 +543,7 @@ async fn impersonation_exchange(
         warn!(realm = %realm_id, impersonator = %subject_user.id, impersonated = %target_user.id, error = %e, "webhook impersonation login event publication failed");
     }
 
-    info!(realm = %realm_id, client_id = %client.client_id, user_id = %target_user.id, impersonator = %subject_user.id, "impersonation token exchange");
+    info!(realm = %realm_id, client_id = %client.log_label(), user_id = %target_user.id, impersonator = %subject_user.id, "impersonation token exchange");
 
     token_response(TokenResponse {
         access_token: access_token.token,
@@ -595,7 +595,7 @@ async fn resolve_target_client(
     match state.storage.get_client_by_client_id(realm_id, &identifier).await {
         Ok(Some(c)) if c.enabled => Some(Some(c)),
         Err(e) => {
-            warn!(realm = %realm_id, client_id = %identifier, error = %e, "token exchange: target client lookup failed");
+            warn!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(identifier.as_str()), error = %e, "token exchange: target client lookup failed");
             None
         }
         _ => None,

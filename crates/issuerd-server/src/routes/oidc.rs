@@ -14,8 +14,9 @@ use axum::{
 };
 use issuerd_auth_flow::typestate::FlowOutput;
 use issuerd_core::{
-    AccessTokenClaims, AuthMethod, Challenge, ClientIdentifier, EventType, FlowStageId,
-    IssuerdError, PkceCodeChallengeMethod, Realm, RealmId, SessionId, UserId, Username,
+    AccessTokenClaims, AuthMethod, Challenge, ClientAuthenticatorType, ClientIdentifier, EventType,
+    FlowStageId, IssuerdError, PkceCodeChallengeMethod, Realm, RealmId, SessionId, UserId,
+    Username,
 };
 use issuerd_protocol::{
     authorization::{AuthorizationRequest, Prompt, ResponseMode, ResponseType},
@@ -562,7 +563,7 @@ pub(crate) async fn auth_code_store_failure(
     pending: &PendingAuthData,
     error: &IssuerdError,
 ) -> Response {
-    error!(realm = %realm.id, client_id = %client.client_id, error = %error, "failed to persist authorization code");
+    error!(realm = %realm.id, client_id = %client.log_label(), error = %error, "failed to persist authorization code");
     let mut details = std::collections::HashMap::new();
     details.insert("error".to_string(), "temporarily_unavailable".to_string());
     emit_oidc_event(
@@ -1654,7 +1655,7 @@ async fn handle_auth_request(
             {
                 Ok(needed) => needed,
                 Err(e) => {
-                    warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "consent lookup failed");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "consent lookup failed");
                     return crate::routes::auth_response::oauth_error_redirect(
                         &state,
                         auth_req.redirect_uri.as_ref(),
@@ -2213,7 +2214,7 @@ pub(crate) async fn finish_sso_login(
             .await;
         }
         Err(MintFailure::Issuance(e)) => {
-            error!(realm = %realm_id, client_id = %client.client_id, error = %e, "failed to mint the authorization response");
+            error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "failed to mint the authorization response");
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e))).into_response();
         }
     };
@@ -2294,8 +2295,8 @@ pub async fn device_auth_handler(
     };
     let realm_id = realm.id.clone();
 
-    let body_params: HashMap<String, String> = match serde_urlencoded::from_str(&body) {
-        Ok(p) => p,
+    let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
+        Ok(pairs) => pairs,
         Err(_) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -2304,6 +2305,10 @@ pub async fn device_auth_handler(
                 .into_response();
         }
     };
+    if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
+        return spiffe_auth_error_response(e);
+    }
+    let body_params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     let device_req = match DeviceAuthorizationRequest::parse(&body_params) {
         Ok(r) => r,
@@ -2324,6 +2329,19 @@ pub async fn device_auth_handler(
 
     if let Err(e) = device_req.validate_with_mcp(&client, state.config.mcp.enabled) {
         return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
+    }
+    if client.client_authenticator_type == ClientAuthenticatorType::FederatedJwt {
+        if let Err(e) = crate::client_assertion::verify_client_auth(
+            &state,
+            &realm_id,
+            realm.name.as_str(),
+            &client,
+            &body_params,
+        )
+        .await
+        {
+            return spiffe_auth_error_response(e);
+        }
     }
 
     let device_code = issuerd_core::utils::generate_id();
@@ -2664,8 +2682,8 @@ pub async fn ciba_auth_handler(
     };
     let realm_id = realm.id.clone();
 
-    let body_params: HashMap<String, String> = match serde_urlencoded::from_str(&body) {
-        Ok(p) => p,
+    let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
+        Ok(pairs) => pairs,
         Err(_) => {
             emit_oidc_event(
                 &state,
@@ -2686,6 +2704,10 @@ pub async fn ciba_auth_handler(
                 .into_response();
         }
     };
+    if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
+        return spiffe_auth_error_response(e);
+    }
+    let body_params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     let ciba_req = match issuerd_protocol::ciba::CibaRequest::parse(&body_params) {
         Ok(r) => r,
@@ -2706,69 +2728,78 @@ pub async fn ciba_auth_handler(
         }
     };
 
-    // The client is identified by `client_id` or — absent that, per RFC 7523
-    // §2.2 — by its JWT client assertion's iss/sub (verified afterwards).
-    let client_identifier = match crate::client_assertion::resolve_form_client_id(&body_params)
-        .and_then(|id| ClientIdentifier::new(id).ok())
-    {
-        Some(id) => id,
-        None => {
-            emit_oidc_event(
-                &state,
-                &realm_id,
-                EventType::CibaAuthError,
-                &ip,
-                None,
-                None,
-                None,
-                Some("invalid_client".to_string()),
-                HashMap::new(),
-            )
-            .await;
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid_client"})),
-            )
-                .into_response();
+    let (client, spiffe_authenticated) = if crate::spiffe_client::is_spiffe_request(&body_params) {
+        match crate::spiffe_client::authenticate_spiffe_client(&state, &realm, &body_params).await {
+            Ok(client) => (client, true),
+            Err(e) => return spiffe_auth_error_response(e),
         }
-    };
-    let client = match state.storage.get_client_by_client_id(&realm_id, &client_identifier).await {
-        Ok(Some(c)) if c.enabled => c,
-        // A disabled client must not start backchannel authentication either.
-        Ok(c) => {
-            emit_oidc_event(
-                &state,
-                &realm_id,
-                EventType::CibaAuthError,
-                &ip,
-                c.as_ref().map(|c| c.id.clone()),
-                None,
-                None,
-                Some("invalid_client".to_string()),
-                HashMap::new(),
-            )
-            .await;
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid_client"})),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            emit_oidc_event(
-                &state,
-                &realm_id,
-                EventType::CibaAuthError,
-                &ip,
-                None,
-                None,
-                None,
-                Some(e.oauth_error_code().to_string()),
-                HashMap::new(),
-            )
-            .await;
-            return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
-        }
+    } else {
+        // The client is identified by `client_id` or — absent that, per RFC 7523
+        // §2.2 — by its JWT client assertion's iss/sub (verified afterwards).
+        let client_identifier = match crate::client_assertion::resolve_form_client_id(&body_params)
+            .and_then(|id| ClientIdentifier::new(id).ok())
+        {
+            Some(id) => id,
+            None => {
+                emit_oidc_event(
+                    &state,
+                    &realm_id,
+                    EventType::CibaAuthError,
+                    &ip,
+                    None,
+                    None,
+                    None,
+                    Some("invalid_client".to_string()),
+                    HashMap::new(),
+                )
+                .await;
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({"error": "invalid_client"})),
+                )
+                    .into_response();
+            }
+        };
+        let client =
+            match state.storage.get_client_by_client_id(&realm_id, &client_identifier).await {
+                Ok(Some(c)) if c.enabled => c,
+                // A disabled client must not start backchannel authentication either.
+                Ok(c) => {
+                    emit_oidc_event(
+                        &state,
+                        &realm_id,
+                        EventType::CibaAuthError,
+                        &ip,
+                        c.as_ref().map(|c| c.id.clone()),
+                        None,
+                        None,
+                        Some("invalid_client".to_string()),
+                        HashMap::new(),
+                    )
+                    .await;
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({"error": "invalid_client"})),
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    emit_oidc_event(
+                        &state,
+                        &realm_id,
+                        EventType::CibaAuthError,
+                        &ip,
+                        None,
+                        None,
+                        None,
+                        Some(e.oauth_error_code().to_string()),
+                        HashMap::new(),
+                    )
+                    .await;
+                    return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
+                }
+            };
+        (client, false)
     };
 
     // CIBA requires a confidential client
@@ -2792,13 +2823,17 @@ pub async fn ciba_auth_handler(
             .into_response();
     }
 
-    // Authenticate client with secret
-    let provided_secret = body_params.get("client_secret").map(|s| s.as_str()).unwrap_or("");
-    let expected_secret = client.secret.as_deref().unwrap_or("");
-    let secrets_match: bool =
-        subtle::ConstantTimeEq::ct_eq(provided_secret.as_bytes(), expected_secret.as_bytes())
-            .into();
-    if provided_secret.is_empty() || !secrets_match {
+    if !spiffe_authenticated
+        && crate::client_assertion::verify_client_auth(
+            &state,
+            &realm_id,
+            realm.name.as_str(),
+            &client,
+            &body_params,
+        )
+        .await
+        .is_err()
+    {
         emit_oidc_event(
             &state,
             &realm_id,
@@ -3357,6 +3392,15 @@ pub async fn token_handler(
     resp
 }
 
+pub(crate) fn spiffe_auth_error_response(error: IssuerdError) -> Response {
+    if matches!(error, IssuerdError::TemporarilyUnavailable) {
+        (StatusCode::SERVICE_UNAVAILABLE, Json(error_response(&error))).into_response()
+    } else {
+        (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_client"})))
+            .into_response()
+    }
+}
+
 #[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
 async fn token_handler_inner(
     state: Arc<ServerState>,
@@ -3383,8 +3427,8 @@ async fn token_handler_inner(
     };
     let realm_id = realm.id.clone();
 
-    let mut body_params: HashMap<String, String> = match serde_urlencoded::from_str(&body) {
-        Ok(p) => p,
+    let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
+        Ok(pairs) => pairs,
         Err(_) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -3393,6 +3437,10 @@ async fn token_handler_inner(
                 .into_response();
         }
     };
+    if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
+        return spiffe_auth_error_response(e);
+    }
+    let mut body_params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     // Token exchange accepted and ignored `resource` before RFC 8707 support.
     // Preserve that behavior only while the new MCP surface is disabled;
@@ -3424,39 +3472,52 @@ async fn token_handler_inner(
         }
     };
 
-    let client_identifier = match token_req.client_id.clone() {
-        Some(id) => id,
-        // RFC 7523 §2.2: without a `client_id` form field, a JWT client
-        // assertion identifies the client from its (unverified) iss/sub —
-        // signature verification against the resolved client's keys still
-        // gates below.
-        None => match crate::client_assertion::resolve_form_client_id(&body_params)
-            .and_then(|id| ClientIdentifier::new(id).ok())
-        {
-            Some(id) => id,
-            None => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "invalid_client"})),
-                )
-                    .into_response();
-            }
-        },
-    };
-    let client = match state.storage.get_client_by_client_id(&realm_id, &client_identifier).await {
-        // A disabled client must not redeem codes, passwords, or refresh
-        // tokens — disabling is the administrative containment action.
-        Ok(Some(c)) if c.enabled => c,
-        _ => {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_client"})))
-                .into_response();
+    let (client, spiffe_authenticated) = if crate::spiffe_client::is_spiffe_request(&body_params) {
+        match crate::spiffe_client::authenticate_spiffe_client(&state, &realm, &body_params).await {
+            Ok(client) => (client, true),
+            Err(e) => return spiffe_auth_error_response(e),
         }
+    } else {
+        let client_identifier = match token_req.client_id.clone() {
+            Some(id) => id,
+            // RFC 7523 §2.2: without a `client_id` form field, a JWT client
+            // assertion identifies the client from its (unverified) iss/sub —
+            // signature verification against the resolved client's keys still
+            // gates below.
+            None => match crate::client_assertion::resolve_form_client_id(&body_params)
+                .and_then(|id| ClientIdentifier::new(id).ok())
+            {
+                Some(id) => id,
+                None => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": "invalid_client"})),
+                    )
+                        .into_response();
+                }
+            },
+        };
+        let client =
+            match state.storage.get_client_by_client_id(&realm_id, &client_identifier).await {
+                // A disabled client must not redeem codes, passwords, or refresh
+                // tokens — disabling is the administrative containment action.
+                Ok(Some(c)) if c.enabled => c,
+                _ => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": "invalid_client"})),
+                    )
+                        .into_response();
+                }
+            };
+        (client, false)
     };
 
     // Authenticate confidential clients per their configured
     // `client_authenticator_type`: shared secret (default) or a JWT client
-    // assertion (`private_key_jwt` / `client_secret_jwt`).
-    if !client.public_client {
+    // assertion (`private_key_jwt` / `client_secret_jwt`). SPIFFE was already
+    // resolved and verified above and is never authenticated a second time.
+    if !client.public_client && !spiffe_authenticated {
         if let Err(e) = crate::client_assertion::verify_client_auth(
             &state,
             &realm_id,
@@ -3466,7 +3527,7 @@ async fn token_handler_inner(
         )
         .await
         {
-            warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "token endpoint client authentication failed");
+            warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token endpoint client authentication failed");
             // RFC 6749 §5.2: a client that attempted HTTP Basic
             // authentication gets a 401 with a WWW-Authenticate challenge.
             if extract_basic_auth(&headers).is_some() {
@@ -3499,14 +3560,14 @@ async fn token_handler_inner(
     {
         Ok(outcome) => outcome,
         Err(crate::dpop::DpopRejection::UseDpopNonce(nonce)) => {
-            debug!(realm = %realm_id, client_id = %client.client_id, "DPoP proof without a live server nonce at token endpoint — challenging");
+            debug!(realm = %realm_id, client_id = %client.log_label(), "DPoP proof without a live server nonce at token endpoint — challenging");
             return crate::dpop::use_dpop_nonce_response(&nonce);
         }
         Err(crate::dpop::DpopRejection::TemporarilyUnavailable) => {
             return cache_failure_response(&IssuerdError::TemporarilyUnavailable);
         }
         Err(crate::dpop::DpopRejection::InvalidProof(nonce)) => {
-            warn!(realm = %realm_id, client_id = %client.client_id, "DPoP proof rejected at token endpoint");
+            warn!(realm = %realm_id, client_id = %client.log_label(), "DPoP proof rejected at token endpoint");
             let response =
                 (StatusCode::BAD_REQUEST, Json(error_response(&IssuerdError::InvalidDpopProof)))
                     .into_response();
@@ -3517,7 +3578,7 @@ async fn token_handler_inner(
     let dpop_response_nonce = dpop.response_nonce;
 
     if let Err(e) = token_req.validate_with_mcp(&realm, &client, state.config.mcp.enabled) {
-        warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "token request validation failed");
+        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token request validation failed");
         return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
     }
 
@@ -3554,7 +3615,7 @@ async fn token_handler_inner(
             realm.name.as_str(),
             Some(resource),
         ) {
-            warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "token request resource validation failed");
+            warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token request resource validation failed");
             return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
         }
     }
@@ -3620,7 +3681,7 @@ async fn token_handler_inner(
                             }
                         }
                     }
-                    warn!(realm = %realm_id, client_id = %client.client_id, "authorization code reuse detected — revoking previously issued tokens");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), "authorization code reuse detected — revoking previously issued tokens");
                     let mut details = std::collections::HashMap::new();
                     details.insert("grant_type".to_string(), "authorization_code".to_string());
                     emit_oidc_event(
@@ -3644,7 +3705,7 @@ async fn token_handler_inner(
             };
 
             if code_data.realm_id != realm_id.0 {
-                warn!(realm = %realm_id, client_id = %client.client_id, "authorization code presented in wrong realm");
+                warn!(realm = %realm_id, client_id = %client.log_label(), "authorization code presented in wrong realm");
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({"error": "invalid_grant"})),
@@ -3655,7 +3716,7 @@ async fn token_handler_inner(
             // RFC 6749 §4.1.3 / OIDC Core 3.1.3.3: the code must have been
             // issued to the client that is redeeming it.
             if code_data.client_id != client.client_id.to_string() {
-                warn!(realm = %realm_id, client_id = %client.client_id, "authorization code presented by wrong client");
+                warn!(realm = %realm_id, client_id = %client.log_label(), "authorization code presented by wrong client");
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({"error": "invalid_grant"})),
@@ -3701,7 +3762,7 @@ async fn token_handler_inner(
                         .iter()
                         .any(|registered| registered.matches_mcp(&code_data.redirect_uri));
                 if !redirect_is_valid {
-                    warn!(realm = %realm_id, client_id = %client.client_id, "resource-bearing authorization grant has a non-MCP redirect URI");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), "resource-bearing authorization grant has a non-MCP redirect URI");
                     return (
                         StatusCode::BAD_REQUEST,
                         Json(serde_json::json!({"error": "invalid_grant"})),
@@ -3716,7 +3777,7 @@ async fn token_handler_inner(
                     || code_data.code_challenge_method
                         != Some(issuerd_core::PkceCodeChallengeMethod::S256))
             {
-                warn!(realm = %realm_id, client_id = %client.client_id, "resource-bearing authorization grant has no S256 PKCE challenge");
+                warn!(realm = %realm_id, client_id = %client.log_label(), "resource-bearing authorization grant has no S256 PKCE challenge");
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({"error": "invalid_grant"})),
@@ -3728,7 +3789,7 @@ async fn token_handler_inner(
             if let Some(ref challenge) = code_data.code_challenge {
                 let verifier = token_req.code_verifier.as_deref().unwrap_or("");
                 if !verify_pkce(verifier, challenge.as_str(), code_data.code_challenge_method) {
-                    warn!(realm = %realm_id, client_id = %client.client_id, "PKCE verification failed");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), "PKCE verification failed");
                     let mut details = std::collections::HashMap::new();
                     details.insert("grant_type".to_string(), "authorization_code".to_string());
                     let user_id = UserId::new(&code_data.user_id).ok();
@@ -4001,7 +4062,7 @@ async fn token_handler_inner(
             {
                 Ok(t) => Some(t.token),
                 Err(e) => {
-                    warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "refresh token issuance failed; omitting from response");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
                     None
                 }
             };
@@ -4037,7 +4098,7 @@ async fn token_handler_inner(
                 {
                     Ok(t) => Some(t.token),
                     Err(e) => {
-                        warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "ID token issuance failed; omitting from response");
+                        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
                     }
                 }
@@ -4088,7 +4149,7 @@ async fn token_handler_inner(
                 return cache_failure_response(&e);
             }
 
-            info!(realm = %realm_id, client_id = %client.client_id, user_id = %user.id, grant_type = "authorization_code", "token issued");
+            info!(realm = %realm_id, client_id = %client.log_label(), user_id = %user.id, grant_type = "authorization_code", "token issued");
             let mut details = std::collections::HashMap::new();
             details.insert("grant_type".to_string(), "authorization_code".to_string());
             details.insert("username".to_string(), user.username.to_string());
@@ -4383,7 +4444,7 @@ async fn token_handler_inner(
             {
                 Ok(t) => Some(t.token),
                 Err(e) => {
-                    warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "refresh token issuance failed; omitting from response");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
                     None
                 }
             };
@@ -4407,7 +4468,7 @@ async fn token_handler_inner(
                 {
                     Ok(t) => Some(t.token),
                     Err(e) => {
-                        warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "ID token issuance failed; omitting from response");
+                        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
                     }
                 }
@@ -4426,7 +4487,7 @@ async fn token_handler_inner(
                 authorization_details: None,
             };
 
-            info!(realm = %realm_id, client_id = %client.client_id, user_id = %user.id, grant_type = "password", "token issued");
+            info!(realm = %realm_id, client_id = %client.log_label(), user_id = %user.id, grant_type = "password", "token issued");
             let mut details = std::collections::HashMap::new();
             details.insert("grant_type".to_string(), "password".to_string());
             details.insert("username".to_string(), user.username.to_string());
@@ -4457,7 +4518,7 @@ async fn token_handler_inner(
             let validated = match state.token_service.validate_refresh_token(refresh_token) {
                 Ok(v) => v,
                 Err(e) => {
-                    warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "refresh token validation failed");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token validation failed");
                     let mut details = std::collections::HashMap::new();
                     details.insert("grant_type".to_string(), "refresh_token".to_string());
                     emit_oidc_event(
@@ -4482,7 +4543,7 @@ async fn token_handler_inner(
 
             // Refresh token client binding: reject if presented by a different client
             if validated.claims.aud.as_str() != client.client_id.as_str() {
-                warn!(realm = %realm_id, client_id = %client.client_id, expected_aud = %validated.claims.aud.as_str(), "refresh token client binding mismatch");
+                warn!(realm = %realm_id, client_id = %client.log_label(), expected_aud = %validated.claims.aud.as_str(), "refresh token client binding mismatch");
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({"error": "invalid_grant"})),
@@ -4508,7 +4569,7 @@ async fn token_handler_inner(
             ) {
                 (Some(bound), Some(proof)) if bound == &proof => Some(proof),
                 (Some(_), Some(_)) => {
-                    warn!(realm = %realm_id, client_id = %client.client_id, "DPoP proof key does not match the refresh token binding");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), "DPoP proof key does not match the refresh token binding");
                     return (
                         StatusCode::BAD_REQUEST,
                         Json(serde_json::json!({"error": "invalid_grant"})),
@@ -4516,7 +4577,7 @@ async fn token_handler_inner(
                         .into_response();
                 }
                 (Some(_), None) => {
-                    warn!(realm = %realm_id, client_id = %client.client_id, "DPoP-bound refresh token presented without a proof");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), "DPoP-bound refresh token presented without a proof");
                     return (
                         StatusCode::BAD_REQUEST,
                         Json(serde_json::json!({"error": "invalid_grant"})),
@@ -4534,7 +4595,7 @@ async fn token_handler_inner(
             // Realm not_before: tokens issued before the realm's cutoff are
             // revoked wholesale (0 = no cutoff).
             if realm.not_before > 0 && validated.claims.iat < realm.not_before {
-                warn!(realm = %realm_id, client_id = %client.client_id, "refresh token predates realm not_before cutoff");
+                warn!(realm = %realm_id, client_id = %client.log_label(), "refresh token predates realm not_before cutoff");
                 let mut details = std::collections::HashMap::new();
                 details.insert("grant_type".to_string(), "refresh_token".to_string());
                 emit_oidc_event(
@@ -4753,7 +4814,7 @@ async fn token_handler_inner(
             {
                 Ok(t) => t,
                 Err(e) => {
-                    error!(realm = %realm_id, client_id = %client.client_id, error = %e, "failed to issue access token");
+                    error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "failed to issue access token");
                     return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
                         .into_response();
                 }
@@ -4783,7 +4844,7 @@ async fn token_handler_inner(
             {
                 Ok(t) => Some(t.token),
                 Err(e) => {
-                    warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "refresh token issuance failed; omitting from response");
+                    warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
                     None
                 }
             };
@@ -4807,7 +4868,7 @@ async fn token_handler_inner(
                 {
                     Ok(t) => Some(t.token),
                     Err(e) => {
-                        warn!(realm = %realm_id, client_id = %client.client_id, error = %e, "ID token issuance failed; omitting from response");
+                        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
                     }
                 }
@@ -4827,7 +4888,7 @@ async fn token_handler_inner(
                 authorization_details: authorization_details.clone(),
             };
 
-            debug!(realm = %realm_id, client_id = %client.client_id, user_id = %user.id, grant_type = "refresh_token", "token refreshed");
+            debug!(realm = %realm_id, client_id = %client.log_label(), user_id = %user.id, grant_type = "refresh_token", "token refreshed");
             let mut details = std::collections::HashMap::new();
             details.insert("grant_type".to_string(), "refresh_token".to_string());
             details.insert("username".to_string(), user.username.to_string());
@@ -4876,7 +4937,7 @@ async fn token_handler_inner(
                 {
                     Ok(user) => {
                         if !user.enabled {
-                            warn!(realm = %realm_id, client_id = %client.client_id, "client credentials rejected: service account is disabled");
+                            warn!(realm = %realm_id, client_id = %client.log_label(), "client credentials rejected: service account is disabled");
                             return (
                                 StatusCode::UNAUTHORIZED,
                                 Json(serde_json::json!({"error": "invalid_grant"})),
@@ -4886,7 +4947,7 @@ async fn token_handler_inner(
                         Some(user)
                     }
                     Err(e) => {
-                        error!(realm = %realm_id, client_id = %client.client_id, error = %e,
+                        error!(realm = %realm_id, client_id = %client.log_label(), error = %e,
                             "service-account provisioning failed");
                         return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
                             .into_response();
@@ -4949,7 +5010,7 @@ async fn token_handler_inner(
             {
                 Ok(t) => t,
                 Err(e) => {
-                    error!(realm = %realm_id, client_id = %client.client_id, error = %e, "failed to issue access token");
+                    error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "failed to issue access token");
                     return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
                         .into_response();
                 }
@@ -4966,7 +5027,7 @@ async fn token_handler_inner(
                 authorization_details: None,
             };
 
-            debug!(realm = %realm_id, client_id = %client.client_id, user_id = %token_user.id, grant_type = "client_credentials", "token issued");
+            debug!(realm = %realm_id, client_id = %client.log_label(), user_id = %token_user.id, grant_type = "client_credentials", "token issued");
             let mut details = std::collections::HashMap::new();
             details.insert("grant_type".to_string(), "client_credentials".to_string());
             details.insert("username".to_string(), client.client_id.to_string());
@@ -5330,7 +5391,7 @@ async fn refresh_replay_response(
 ) -> Response {
     if issuer_matches_realm(claims.iss.as_str(), realm.name.as_str()) {
         if let Err(e) = state.storage.delete_user_session(&realm.id, &claims.sid).await {
-            error!(realm = %realm.id, client_id = %client.client_id, error = %e, "refresh replay family revocation failed");
+            error!(realm = %realm.id, client_id = %client.log_label(), error = %e, "refresh replay family revocation failed");
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(error_response(&IssuerdError::TemporarilyUnavailable)),
@@ -5340,7 +5401,7 @@ async fn refresh_replay_response(
         crate::session_cache::invalidate_session(state, &realm.id, &claims.sid).await;
     }
 
-    warn!(realm = %realm.id, client_id = %client.client_id, "revoked refresh token presented; token family revoked");
+    warn!(realm = %realm.id, client_id = %client.log_label(), "revoked refresh token presented; token family revoked");
     let mut details = std::collections::HashMap::new();
     details.insert("grant_type".to_string(), "refresh_token".to_string());
     emit_oidc_event(
@@ -6178,7 +6239,7 @@ async fn userinfo_handler_inner(
                 {
                     Ok(token) => token,
                     Err(e) => {
-                        error!(realm = %realm.id, client_id = %client.client_id, error = %e, "userinfo signing failed");
+                        error!(realm = %realm.id, client_id = %client.log_label(), error = %e, "userinfo signing failed");
                         return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
                             .into_response();
                     }
@@ -6725,8 +6786,8 @@ pub async fn revoke_handler(
     };
     let realm_id = realm.id.clone();
 
-    let mut body_params: HashMap<String, String> = match serde_urlencoded::from_str(&body) {
-        Ok(p) => p,
+    let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
+        Ok(pairs) => pairs,
         Err(_) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -6735,6 +6796,10 @@ pub async fn revoke_handler(
                 .into_response();
         }
     };
+    if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
+        return spiffe_auth_error_response(e);
+    }
+    let mut body_params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     // RFC 7009 §2.1 allows the client to authenticate with HTTP Basic, like
     // at the token endpoint.
@@ -6797,7 +6862,7 @@ pub async fn revoke_handler(
                 (None, None) => (format!("revoked:{}", req.token), default_ttl),
             };
             if validated_token && !owned_token {
-                warn!(realm = %realm_id, client_id = %client.client_id, "revocation rejected: token belongs to another client or realm");
+                warn!(realm = %realm_id, client_id = %client.log_label(), "revocation rejected: token belongs to another client or realm");
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({"error": "invalid_client"})),
@@ -6843,8 +6908,8 @@ pub async fn introspect_handler(
     headers: axum::http::HeaderMap,
     body: String,
 ) -> Response {
-    let mut body_params: HashMap<String, String> = match serde_urlencoded::from_str(&body) {
-        Ok(p) => p,
+    let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
+        Ok(pairs) => pairs,
         Err(_) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -6853,6 +6918,10 @@ pub async fn introspect_handler(
                 .into_response();
         }
     };
+    if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
+        return spiffe_auth_error_response(e);
+    }
+    let mut body_params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     // RFC 7662 §2.1 allows the client to authenticate with HTTP Basic, like
     // at the token endpoint.
@@ -7057,6 +7126,17 @@ pub(crate) async fn authenticate_form_client(
         }
         resp
     };
+    if crate::spiffe_client::is_spiffe_request(params) {
+        return crate::spiffe_client::authenticate_spiffe_client(state, realm, params)
+            .await
+            .map_err(|e| {
+                if matches!(e, IssuerdError::TemporarilyUnavailable) {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(error_response(&e))).into_response()
+                } else {
+                    invalid_client()
+                }
+            });
+    }
     // RFC 7523 §2.2: without a `client_id` parameter, a JWT client assertion
     // identifies the client from its (unverified) iss/sub — the assertion is
     // verified against the resolved client's keys below, unchanged.
@@ -7076,7 +7156,7 @@ pub(crate) async fn authenticate_form_client(
             Ok(Some(c)) if c.enabled => c,
             Ok(_) => return Err(invalid_client()),
             Err(e) => {
-                error!(realm = %realm.id, client_id = %identifier, error = %e, "client lookup failed");
+                error!(realm = %realm.id, client_id = %crate::spiffe_client::pseudonymous_client_id(identifier.as_str()), error = %e, "client lookup failed");
                 return Err(
                     (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e))).into_response()
                 );
@@ -7093,7 +7173,7 @@ pub(crate) async fn authenticate_form_client(
         )
         .await
         {
-            warn!(realm = %realm.id, client_id = %client.client_id, error = %e, "client authentication failed");
+            warn!(realm = %realm.id, client_id = %client.log_label(), error = %e, "client authentication failed");
             return Err(invalid_client());
         }
     }

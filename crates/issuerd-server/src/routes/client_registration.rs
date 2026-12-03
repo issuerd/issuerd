@@ -1163,7 +1163,7 @@ async fn register_client(
             Ok(t) => t,
             Err(resp) => return resp,
         };
-    info!(realm = %realm.id, client_id = %client.client_id, "client registered");
+    info!(realm = %realm.id, client_id = %client.log_label(), "client registered");
     build_registration_response(
         &state.config.issuer_url,
         realm.name.as_str(),
@@ -1358,14 +1358,14 @@ async fn authenticate_registration_access(
     let valid =
         stored.is_some_and(|hash| bool::from(provided_hash.as_bytes().ct_eq(hash.as_slice())));
     if !valid {
-        debug!(realm = %realm.id, client_id = %client.client_id, "registration access token mismatch");
+        debug!(realm = %realm.id, client_id = %client.log_label(), "registration access token mismatch");
         return Err(invalid_token_response("invalid registration access token"));
     }
     // An admin-disabled client's registration access token stops working too:
     // these endpoints are not a backdoor around an admin disable. Same
     // uniform 401 — do not reveal which check failed.
     if !client.enabled {
-        debug!(realm = %realm.id, client_id = %client.client_id, "registration access token presented for disabled client");
+        debug!(realm = %realm.id, client_id = %client.log_label(), "registration access token presented for disabled client");
         return Err(invalid_token_response("invalid registration access token"));
     }
     Ok((client, token))
@@ -1742,7 +1742,7 @@ pub async fn delete_registered_client_handler(
         .cache
         .delete(&registration_access_cache_key(&realm.id, client.id.as_ref()))
         .await;
-    info!(realm = %realm.id, client_id = %client.client_id, "registered client deleted");
+    info!(realm = %realm.id, client_id = %client.log_label(), "registered client deleted");
     StatusCode::NO_CONTENT.into_response()
 }
 

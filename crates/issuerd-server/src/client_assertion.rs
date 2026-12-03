@@ -203,7 +203,15 @@ pub(crate) async fn verify_client_auth(
             enforce_jti_single_use(state, realm_id, &client.id, &claims).await
         }
         ClientAuthenticatorType::FederatedJwt => {
-            Err(unauthorized("SPIFFE client authentication is not enabled"))
+            let realm = issuerd_core::Realm {
+                id: realm_id.clone(),
+                name: issuerd_core::RealmName::new(realm_name)
+                    .map_err(|_| unauthorized("invalid realm name"))?,
+                ..Default::default()
+            };
+            crate::spiffe_client::authenticate_spiffe_client(state, &realm, params)
+                .await
+                .map(|_| ())
         }
         // `client-x509` is not implemented; it keeps the pre-24.2 behavior of
         // falling back to the shared-secret check.
@@ -271,7 +279,7 @@ async fn validate_assertion(
             })?;
             issuerd_token::validate_client_secret_assertion(assertion, secret, &requirements)
                 .map_err(|e| {
-                    debug!(client_id = %client.client_id, error = %e, "client assertion validation failed");
+                    debug!(client_id = %client.log_label(), error = %e, "client assertion validation failed");
                     e
                 })
         }
@@ -339,7 +347,7 @@ async fn validate_private_key(
     if let Some(jwks) = inline_client_jwks(client).map_err(|e| unauthorized(&e.to_string()))? {
         return issuerd_token::validate_private_key_assertion(assertion, &jwks, requirements)
             .map_err(|e| {
-                debug!(client_id = %client.client_id, error = %e, "client assertion validation failed");
+                debug!(client_id = %client.log_label(), error = %e, "client assertion validation failed");
                 e
             });
     }
@@ -349,7 +357,7 @@ async fn validate_private_key(
         return match issuerd_token::validate_private_key_assertion(assertion, &jwks, requirements) {
             Ok(claims) => Ok(claims),
             Err(first_err) => {
-                debug!(client_id = %client.client_id, error = %first_err, "client assertion validation against cached JWKS failed");
+                debug!(client_id = %client.log_label(), error = %first_err, "client assertion validation against cached JWKS failed");
                 // One refetch when the cached set does not cover the
                 // assertion's kid (client rotated keys; broker JWKS cache
                 // pattern).
@@ -361,20 +369,20 @@ async fn validate_private_key(
                 // request (shared with the JAR validator).
                 if kid_miss_refetch_in_cooldown(state, realm_id, &client.id).await {
                     debug!(
-                        client_id = %client.client_id,
+                        client_id = %client.log_label(),
                         "client JWKS kid-miss refetch still in cooldown; rejecting"
                     );
                     return Err(first_err);
                 }
                 debug!(
-                    client_id = %client.client_id,
+                    client_id = %client.log_label(),
                     "cached client JWKS does not cover the assertion kid; refetching"
                 );
                 let fresh = fetch_client_jwks(state, realm_id, &client.id, &url, true).await?;
                 arm_kid_miss_refetch_cooldown(state, realm_id, &client.id).await;
                 issuerd_token::validate_private_key_assertion(assertion, &fresh, requirements)
                     .map_err(|e| {
-                        debug!(client_id = %client.client_id, error = %e, "client assertion validation against refetched JWKS failed");
+                        debug!(client_id = %client.log_label(), error = %e, "client assertion validation against refetched JWKS failed");
                         e
                     })
             }
