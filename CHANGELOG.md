@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **SPIFFE preview foundations.** Add strict SPIFFE ID, trust-domain, identity-provider, and client-mapping parsing primitives for the planned opt-in JWT-SVID client-authentication preview. These types are not yet connected to token endpoints or bundle retrieval.
+- **SPIFFE preview foundations.** Add strict SPIFFE ID, trust-domain, identity-provider, and client-mapping parsing primitives plus isolated JWT-SVID/bundle validation for the planned opt-in client-authentication preview. These types are not yet connected to token endpoints or bundle retrieval.
 
 ### Changed
 
