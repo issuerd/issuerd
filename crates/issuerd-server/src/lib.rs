@@ -32,6 +32,7 @@ pub mod provisioner;
 pub mod qr;
 pub mod routes;
 pub mod session_cache;
+pub mod spiffe;
 pub mod state;
 pub mod tls;
 pub mod typestate;
