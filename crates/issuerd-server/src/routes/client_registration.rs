@@ -897,7 +897,7 @@ fn enforce_open_registration_policy(
         if attributes.len() != before {
             debug!(
                 realm = %realm_id,
-                client_id = %rep.client_id,
+                client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
                 "stripped JWKS/logout attributes on open registration"
             );
         }
@@ -905,7 +905,7 @@ fn enforce_open_registration_policy(
     if rep.service_accounts_enabled == Some(true) {
         debug!(
             realm = %realm_id,
-            client_id = %rep.client_id,
+            client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
             "forcing service_accounts_enabled off on open registration"
         );
     }
@@ -1049,7 +1049,7 @@ async fn register_client(
     if rep.protocol_mappers.is_some() {
         debug!(
             realm = %realm.id,
-            client_id = %rep.client_id,
+            client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
             "dropping caller-supplied protocol mappers on registration"
         );
         rep.protocol_mappers = None;
@@ -1560,7 +1560,7 @@ pub async fn update_registered_client_handler(
     if rep.protocol_mappers.is_some() {
         debug!(
             realm = %realm.id,
-            client_id = %rep.client_id,
+            client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
             "dropping caller-supplied protocol mappers on registration update"
         );
         rep.protocol_mappers = None;
@@ -1694,7 +1694,7 @@ pub async fn update_registered_client_handler(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    info!(realm = %realm.id, client_id = %updated.client_id, "registered client updated");
+    info!(realm = %realm.id, client_id = %updated.log_label(), "registered client updated");
     build_registration_response(
         &state.config.issuer_url,
         realm.name.as_str(),

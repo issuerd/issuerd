@@ -402,7 +402,7 @@ pub async fn consent_submit(
     if form.get("decision").map(String::as_str) != Some("allow") {
         // Denial: per OIDC Core the error returns to the (already validated)
         // registered redirect URI, packaged per the requested response_mode.
-        info!(realm = %realm_id, client_id = %entry.pending.client_id, "user denied consent");
+        info!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&entry.pending.client_id), "user denied consent");
         return super::auth_response::oauth_error_redirect(
             &state,
             &entry.pending.redirect_uri,

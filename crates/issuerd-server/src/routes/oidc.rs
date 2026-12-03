@@ -1146,7 +1146,7 @@ async fn handle_auth_request(
                 )
             })
     {
-        warn!(realm = %realm_id, client_id = %auth_req.client_id, error = %e, "authorization request validation failed");
+        warn!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&auth_req.client_id), error = %e, "authorization request validation failed");
         let mut details = std::collections::HashMap::new();
         details.insert("error".to_string(), e.to_string());
         emit_oidc_event(
@@ -1206,7 +1206,7 @@ async fn handle_auth_request(
         | ResponseType::CodeIdTokenToken => {}
         unsupported => {
             let e = IssuerdError::UnsupportedResponseType;
-            warn!(realm = %realm_id, client_id = %auth_req.client_id, response_type = %unsupported.as_str(), "unsupported response_type requested");
+            warn!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&auth_req.client_id), response_type = %unsupported.as_str(), "unsupported response_type requested");
             let mut details = std::collections::HashMap::new();
             details.insert("error".to_string(), e.to_string());
             emit_oidc_event(
@@ -1249,7 +1249,7 @@ async fn handle_auth_request(
         let e = IssuerdError::InvalidRequest(
             "nonce is required for implicit and hybrid response types".into(),
         );
-        warn!(realm = %realm_id, client_id = %auth_req.client_id, response_type = %auth_req.response_type.as_str(), "missing nonce for id_token-bearing response type");
+        warn!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&auth_req.client_id), response_type = %auth_req.response_type.as_str(), "missing nonce for id_token-bearing response type");
         let mut details = std::collections::HashMap::new();
         details.insert("error".to_string(), e.to_string());
         emit_oidc_event(
@@ -1285,7 +1285,7 @@ async fn handle_auth_request(
         let e = IssuerdError::InvalidRequest(
             "client is required to use pushed authorization requests".into(),
         );
-        warn!(realm = %realm_id, client_id = %auth_req.client_id, "client requires PAR but sent a plain authorization request");
+        warn!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&auth_req.client_id), "client requires PAR but sent a plain authorization request");
         let mut details = std::collections::HashMap::new();
         details.insert("error".to_string(), e.to_string());
         emit_oidc_event(
@@ -2628,7 +2628,7 @@ pub async fn device_verify_handler(
     let _ = state.cache.set(&device_key, cache_value.clone(), Some(ttl)).await;
     let _ = state.cache.set(&user_key, cache_value, Some(ttl)).await;
 
-    info!(realm = %realm_id, client_id = %code_data.client_id, "device authorization approved");
+    info!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&code_data.client_id), "device authorization approved");
 
     Json(serde_json::json!({"status": "ok"})).into_response()
 }
@@ -5311,7 +5311,7 @@ async fn token_handler_inner(
             {
                 Ok(t) => Some(t.token),
                 Err(e) => {
-                    warn!(realm = %realm_id, client_id = %device_client.client_id, error = %e, "refresh token issuance failed; omitting from response");
+                    warn!(realm = %realm_id, client_id = %device_client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
                     None
                 }
             };
@@ -5335,7 +5335,7 @@ async fn token_handler_inner(
                 {
                     Ok(t) => Some(t.token),
                     Err(e) => {
-                        warn!(realm = %realm_id, client_id = %device_client.client_id, error = %e, "ID token issuance failed; omitting from response");
+                        warn!(realm = %realm_id, client_id = %device_client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
                     }
                 }
@@ -6097,7 +6097,7 @@ async fn userinfo_handler_inner(
                 Some(raw) => match raw.parse::<issuerd_core::Algorithm>() {
                     Ok(alg) => Some(alg),
                     Err(_) => {
-                        error!(client_id = %resolved_client.as_ref().unwrap().client_id, "client has an unparseable userinfo_signed_response_alg");
+                        error!(client_id = %resolved_client.as_ref().unwrap().log_label(), "client has an unparseable userinfo_signed_response_alg");
                         return (
                             StatusCode::INTERNAL_SERVER_ERROR,
                             Json(serde_json::json!({"error": "server_error"})),
