@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **SPIFFE preview foundations.** Add strict SPIFFE ID, trust-domain, identity-provider, and client-mapping parsing primitives for the planned opt-in JWT-SVID client-authentication preview. These types are not yet connected to token endpoints or bundle retrieval.
+
 ### Changed
 
 - **Timestamp library migration.** Replace `chrono` with `time` throughout the workspace and upgrade `rmcp` to 3.12 so no Issuerd target compiles `chrono`. Public Rust models now use `issuerd_core::Timestamp` instead of `chrono::DateTime<Utc>`; downstream Rust consumers must update those field and argument types. Existing RFC 3339 JSON (including fractional-second precision), Unix timestamp conversions, OpenAPI `date-time` schemas, and PostgreSQL/SQLite stored representations remain compatible, with no database migration required. The `RUSTSEC-2026-0543` tooling exception is narrowed to an inactive optional `serde_with` lockfile edge through dev-only `testcontainers`.

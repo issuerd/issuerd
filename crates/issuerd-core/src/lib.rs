@@ -21,6 +21,7 @@ pub mod provision;
 pub mod roles;
 pub mod scope;
 pub mod service_account;
+pub mod spiffe;
 pub mod timestamp;
 pub mod traits;
 pub mod typestate;
