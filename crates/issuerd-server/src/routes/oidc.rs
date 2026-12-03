@@ -4958,23 +4958,6 @@ async fn token_handler_inner(
                 None
             };
 
-            // Synthetic user for client credentials (sub = client_id)
-            let synthetic_user = issuerd_core::User {
-                id: issuerd_core::UserId::new(client.client_id.as_str()).unwrap(),
-                realm_id: realm_id.clone(),
-                username: Username::new(client.client_id.as_str())
-                    .expect("client client_id must be valid"),
-                email: None,
-                email_verified: false,
-                first_name: None,
-                last_name: None,
-                enabled: true,
-                federation_link: None,
-                attributes: std::collections::HashMap::new(),
-                required_actions: Vec::new(),
-                created_at: issuerd_core::Timestamp::now(),
-                updated_at: issuerd_core::Timestamp::now(),
-            };
             let (token_user, overlay) = match &service_account {
                 Some(sa_user) => {
                     let overlay = crate::claims::build_claims_overlay(
@@ -4989,7 +4972,26 @@ async fn token_handler_inner(
                     .unwrap_or_default();
                     (sa_user.clone(), Some(overlay))
                 }
-                None => (synthetic_user, None),
+                None => {
+                    // Synthetic user for client credentials (sub = client_id).
+                    let synthetic_user = issuerd_core::User {
+                        id: issuerd_core::UserId::new(client.client_id.as_str()).unwrap(),
+                        realm_id: realm_id.clone(),
+                        username: Username::new(client.client_id.as_str())
+                            .expect("client client_id must be valid"),
+                        email: None,
+                        email_verified: false,
+                        first_name: None,
+                        last_name: None,
+                        enabled: true,
+                        federation_link: None,
+                        attributes: std::collections::HashMap::new(),
+                        required_actions: Vec::new(),
+                        created_at: issuerd_core::Timestamp::now(),
+                        updated_at: issuerd_core::Timestamp::now(),
+                    };
+                    (synthetic_user, None)
+                }
             };
             // Bind the issued token to the DPoP proof key (the
             // synthetic-user arm has no mapper overlay; binding creates one).

@@ -259,7 +259,7 @@ mod tests {
     };
     use issuerd_core::{
         ClientId, ClientProtocol, DistributedCache, IdentityProviderConfig, IdentityProviderId,
-        ProviderId, Scope,
+        ProviderId, Scope, Storage,
     };
     use issuerd_storage::InMemoryStorage;
     use issuerd_token::crypto_provider::{KeyStore, SigningKey};
@@ -827,6 +827,56 @@ mod tests {
         let (status, body) = token_call(state, form_body(&fixture.assertion(), None)).await;
         assert_eq!(status, axum::http::StatusCode::OK, "{body}");
         assert!(body["access_token"].as_str().is_some_and(|token| !token.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn maximum_direct_spiffe_id_issues_with_uuid_service_account() {
+        let direct_id =
+            format!("spiffe://example.org/{}", "a".repeat(2048 - "spiffe://example.org/".len()));
+        assert_eq!(direct_id.len(), 2048);
+        SpiffeId::new(&direct_id).unwrap();
+        let fixture = JwtFixture::new();
+        let storage = std::sync::Arc::new(InMemoryStorage::new());
+        let broker = broker_with_bundle(fixture.bundle());
+        let mut config = enabled_config();
+        config.spiffe.allow_keycloak_subject_lookup = false;
+        let state = state_with_broker(
+            config,
+            storage.clone(),
+            std::sync::Arc::new(InMemoryCache::new()),
+            std::sync::Arc::new(broker),
+        )
+        .await;
+        let realm = realm(&state).await;
+        let mut provider = provider();
+        provider
+            .config
+            .insert(CONFIG_TRUST_DOMAIN.into(), "spiffe://example.org".into());
+        state.storage.create_identity_provider(&realm.id, &provider).await.unwrap();
+        let direct_client = client(&direct_id, &direct_id);
+        state.storage.create_client(&realm.id, &direct_client).await.unwrap();
+        let now = issuerd_core::Timestamp::now().timestamp();
+        let assertion = fixture.sign(serde_json::json!({
+            "sub": direct_id,
+            "aud": "http://localhost:8080/realms/master",
+            "exp": now + 300,
+            "iat": now,
+            "jti": "maximum-direct-id"
+        }));
+
+        let (status, body) = token_call(state, form_body(&assertion, None)).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert!(body["access_token"].as_str().is_some_and(|token| !token.is_empty()));
+        let expected_username = direct_client.service_account_username();
+        assert_eq!(expected_username, format!("service-account-{}", direct_client.id));
+        let user = storage
+            .get_user_by_username(&realm.id, &expected_username)
+            .await
+            .unwrap()
+            .expect("UUID-based service account was not persisted");
+        assert_eq!(user.id, direct_client.service_account_user_id());
+        assert!(!user.username.as_str().contains("spiffe://"));
+        assert!(!direct_client.log_label().contains(&direct_id));
     }
 
     #[tokio::test]
