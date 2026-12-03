@@ -3050,6 +3050,44 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires Docker"]
+    async fn pg_migration_cancellation_releases_lock() {
+        let (storage, _container) = setup_pg().await;
+        let mut transaction = storage.pool().begin().await.unwrap();
+        sqlx::query("LOCK TABLE _sqlx_migrations IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let pool = storage.pool().clone();
+        let migration = tokio::spawn(async move { crate::migration::run_migrations(&pool).await });
+        for _ in 0..500 {
+            let locks: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")
+                    .fetch_one(storage.pool())
+                    .await
+                    .unwrap();
+            if locks > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let locks: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")
+                .fetch_one(storage.pool())
+                .await
+                .unwrap();
+        assert!(locks > 0, "migration did not acquire its advisory lock");
+        migration.abort();
+        assert!(migration.await.unwrap_err().is_cancelled());
+        transaction.rollback().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), storage.run_migrations())
+            .await
+            .expect("cancelled migration retained its advisory lock")
+            .unwrap();
+        storage.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Docker"]
     async fn pg_client_crud_and_uniqueness() {
         let (storage, _container) = setup_pg().await;
         let realm = test_realm();

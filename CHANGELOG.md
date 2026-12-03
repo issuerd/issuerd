@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **PostgreSQL migration failure cleanup.** Explicitly release the migration advisory lock on both success and failure, so duplicate preflight or another failed migration cannot leave later cleanup and restart attempts blocked on a pooled connection.
+- **PostgreSQL migration failure cleanup.** Explicitly release the migration advisory lock on both success and failure and close the migration connection on drop, so duplicate preflight, another failed migration, or cancellation cannot leave later cleanup and restart attempts blocked on a pooled connection.
 - **SPIFFE per-request refresher isolation.** Share provider single-flight locks across all request-local refresher instances in each process. Concurrent cold refreshes no longer bypass the intended single-flight bound and issue one outbound bundle request per node.
 - **Native SPIRE bundle activation after pre-publication.** Equal-sequence bundle comparison now ignores JWK array order, so activating a previously published SPIRE JWT authority does not look like conflicting trust material when SPIRE reorders the same keys. Actual content conflicts, sequence rollback, and sequence-less downgrade remain rejected.
 - **SPIFFE cold/expired-bundle outage refresh storm.** Failed bundle retrieval without a fresh cached bundle now records a shared 60-second failure cooldown, so repeated requests cannot trigger unbounded outbound refreshes across nodes. Successful peer fetches clear the cooldown, and Admin provider updates/deletes invalidate it along with the bundle and unknown-key cooldown.

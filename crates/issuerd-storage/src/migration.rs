@@ -34,6 +34,7 @@ pub async fn run_migrations(pool: &sqlx::PgPool) -> Result<(), IssuerdError> {
         .acquire()
         .await
         .map_err(|e| IssuerdError::ServerError(format!("migration connection failed: {e}")))?;
+    connection.close_on_drop();
     connection
         .lock()
         .await

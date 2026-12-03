@@ -263,7 +263,7 @@ Issuerd manages PostgreSQL with embedded, numbered SQL migrations in `crates/iss
 
 > **No operator action is needed for schema upgrades.** Starting the new binary migrates the database in place. In a cluster, whichever node starts first after the upgrade applies the pending migrations while older nodes keep running against the additively-extended schema.
 
-**Exception — duplicate federated subjects:** migrations `020_federated_subject_index.sql` (PostgreSQL) and `021_federated_subject_index.sql` (SQLite) refuse to create the new unique index when two clients in one realm have the same `jwt.credential.sub`. Use the Admin API to remove or correct every duplicate mapping before restarting the upgrade. The failed preflight releases PostgreSQL's advisory lock, so cleanup and restart are not blocked. Runtime duplicate-subject ambiguity remains rejected even for older data.
+**Exception — duplicate federated subjects:** migrations `020_federated_subject_index.sql` (PostgreSQL) and `021_federated_subject_index.sql` (SQLite) refuse to create the new unique index when two clients in one realm have the same `jwt.credential.sub`. Use the Admin API to remove or correct every duplicate mapping before restarting the upgrade. The failed preflight releases PostgreSQL's advisory lock, so cleanup and restart are not blocked. The migration connection is closed on drop, so cancellation cannot return a held lock to the pool. Runtime duplicate-subject ambiguity remains rejected even for older data.
 
 ## Upgrading Issuerd
 
