@@ -64,11 +64,10 @@ impl SpiffeReplayGuard {
         if !provider.require_unique_jti {
             return Ok(());
         }
-        let jti = claims
-            .jti
-            .as_deref()
-            .filter(|jti| !jti.is_empty())
-            .ok_or(IssuerdError::UnauthorizedClient)?;
+        let Some(jti) = claims.jti.as_deref().filter(|jti| !jti.is_empty()) else {
+            crate::spiffe_metrics::replay_rejected("missing_jti");
+            return Err(IssuerdError::UnauthorizedClient);
+        };
         let key = spiffe_assertion_jti_cache_key(realm, client_id, jti);
         let ttl = spiffe_replay_ttl_secs(claims, provider, now_unix)?;
         let uses = self
@@ -77,6 +76,7 @@ impl SpiffeReplayGuard {
             .await
             .map_err(|_| IssuerdError::TemporarilyUnavailable)?;
         if uses != 1 {
+            crate::spiffe_metrics::replay_rejected("reused_jti");
             return Err(IssuerdError::UnauthorizedClient);
         }
         Ok(())

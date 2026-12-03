@@ -91,6 +91,23 @@ pub async fn authenticate_spiffe_client(
     realm: &Realm,
     params: &HashMap<String, String>,
 ) -> Result<Client, IssuerdError> {
+    let result = authenticate_spiffe_client_inner(state, realm, params).await;
+    if let Err(error) = &result {
+        tracing::warn!(
+            realm = %realm.id,
+            reason = crate::spiffe_metrics::failure_reason(error),
+            "SPIFFE client authentication failed"
+        );
+    }
+    crate::spiffe_metrics::authentication(&result);
+    result
+}
+
+async fn authenticate_spiffe_client_inner(
+    state: &ServerState,
+    realm: &Realm,
+    params: &HashMap<String, String>,
+) -> Result<Client, IssuerdError> {
     if !state.config.spiffe.enabled {
         return Err(IssuerdError::UnauthorizedClient);
     }

@@ -103,8 +103,25 @@ pub enum BundleUpdateDecision {
     Reject,
 }
 
+fn canonical_bundle_content(bundle: &SpiffeBundle) -> Value {
+    let mut document = bundle.raw().clone();
+    if let Some(keys) = document.get_mut("keys").and_then(Value::as_array_mut) {
+        keys.sort_by(|left, right| {
+            left.get("kid")
+                .and_then(Value::as_str)
+                .cmp(&right.get("kid").and_then(Value::as_str))
+                .then_with(|| {
+                    left.get("use")
+                        .and_then(Value::as_str)
+                        .cmp(&right.get("use").and_then(Value::as_str))
+                })
+        });
+    }
+    document
+}
+
 /// Apply SPIFFE sequence monotonicity without allowing equal-sequence or
-/// sequence-less downgrade ambiguity.
+/// sequence-less downgrade ambiguity. JWK array order is not a content change.
 pub fn bundle_update_decision(
     current: &SpiffeBundle,
     candidate: &SpiffeBundle,
@@ -115,7 +132,7 @@ pub fn bundle_update_decision(
                 BundleUpdateDecision::Reject
             } else if candidate_sequence > current_sequence {
                 BundleUpdateDecision::Replace
-            } else if current.raw() == candidate.raw() {
+            } else if canonical_bundle_content(current) == canonical_bundle_content(candidate) {
                 BundleUpdateDecision::RefreshTimestamps
             } else {
                 BundleUpdateDecision::Reject
@@ -354,6 +371,7 @@ impl SpiffeBundleRefresher {
             if uses != 1 {
                 return Err(IssuerdError::UnauthorizedClient);
             }
+            crate::spiffe_metrics::forced_kid_refresh();
         }
 
         let stored = if has_fresh_bundle {
@@ -385,12 +403,17 @@ impl SpiffeBundleRefresher {
         config: &SpiffeProviderConfig,
         now_unix: i64,
     ) -> Result<CachedSpiffeBundle, IssuerdError> {
-        let document = self
-            .broker
-            .get_spiffe_bundle(config.bundle_endpoint.as_str())
-            .await
-            .map_err(|_| unavailable())?;
-        self.cache.store(realm, provider, config, document, now_unix).await
+        let result = async {
+            let document = self
+                .broker
+                .get_spiffe_bundle(config.bundle_endpoint.as_str())
+                .await
+                .map_err(|_| unavailable())?;
+            self.cache.store(realm, provider, config, document, now_unix).await
+        }
+        .await;
+        crate::spiffe_metrics::bundle_refresh(&result);
+        result
     }
 
     async fn fetch_after_miss(
@@ -568,6 +591,28 @@ mod tests {
             BundleUpdateDecision::Replace
         );
         assert_eq!(bundle_update_decision(&unsequenced, &newer), BundleUpdateDecision::Replace);
+    }
+
+    #[test]
+    fn equal_sequence_key_reordering_is_not_a_content_conflict() {
+        let mut current = document(Some(2), "same");
+        let mut second = current["keys"][0].clone();
+        second["kid"] = Value::String("second-key".into());
+        second["use"] = Value::String("x509-svid".into());
+        current["keys"].as_array_mut().unwrap().push(second);
+        let mut reordered = current.clone();
+        reordered["keys"].as_array_mut().unwrap().reverse();
+        let current = parse_spiffe_bundle(&current).unwrap();
+        let reordered = parse_spiffe_bundle(&reordered).unwrap();
+        assert_eq!(
+            bundle_update_decision(&current, &reordered),
+            BundleUpdateDecision::RefreshTimestamps
+        );
+
+        let mut conflict = document(Some(2), "conflict");
+        conflict["keys"].as_array_mut().unwrap().reverse();
+        let conflict = parse_spiffe_bundle(&conflict).unwrap();
+        assert_eq!(bundle_update_decision(&current, &conflict), BundleUpdateDecision::Reject);
     }
 
     #[test]
