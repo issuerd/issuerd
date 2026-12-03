@@ -1,6 +1,6 @@
 # SPIFFE JWT-SVID client authentication (preview)
 
-This guide configures Issuerd to accept SPIFFE JWT-SVIDs as OAuth client assertions. The feature is a **preview** of `draft-ietf-oauth-spiffe-client-auth-03` behavior plus Keycloak-compatible subject lookup. It is disabled by default and does not change existing client authentication, token contents, or grant policy.
+This guide configures Issuerd to accept SPIFFE JWT-SVIDs as OAuth client assertions. The feature is a **preview** of `draft-ietf-oauth-spiffe-client-auth-02` behavior plus Keycloak-compatible subject lookup. It is disabled by default and does not change existing client authentication, token contents, or grant policy.
 
 ## Contents
 
