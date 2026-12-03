@@ -74,7 +74,16 @@ curl -s -w '\n%{http_code}\n' http://localhost:8080/ready
 
 `GET /metrics` serves Prometheus text exposition format (`text/plain; charset=utf-8`) rendered by the `metrics-exporter-prometheus` recorder, which the daemon installs at startup (`crates/issuerd-server/src/routes/system.rs`, `src/main.rs`). If the recorder is not initialized the endpoint returns `404 metrics recorder not initialized`.
 
-> **Warning:** The exporter plumbing is in place, but the current codebase does **not emit any application-level counters, histograms, or gauges** through the `metrics` facade — a scrape today returns an empty exposition with no Issuerd-specific series. Until series are added, build your monitoring on three pillars that do exist: the scrape's own `up` metric, the health probes above (via blackbox-style probing), and the audit-event APIs described below, which carry per-login and per-mutation detail no counter would.
+The SPIFFE preview emits these application-level counters when its authentication paths run:
+
+| Series | Labels | Meaning |
+|---|---|---|
+| `issuerd_spiffe_client_authentication_total` | `outcome="success"`, `"invalid_client"`, or `"temporarily_unavailable"` | Completed SPIFFE client-authentication attempts. |
+| `issuerd_spiffe_bundle_refresh_total` | `outcome="success"` or `"failure"` | Outbound bundle retrieval and cache-update outcomes. |
+| `issuerd_spiffe_forced_kid_refresh_total` | none | Forced refreshes admitted by the unknown-key cooldown. |
+| `issuerd_spiffe_replay_rejection_total` | `reason="missing_jti"` or `"reused_jti"` | Unique-`jti` policy rejections after signature validation. |
+
+Labels are fixed, low-cardinality values. They never contain SPIFFE IDs, client IDs, key IDs, assertions, trust domains, or bundle URLs. Authentication failure logs likewise use only fixed reason codes and pseudonymous identifiers. Other Issuerd application metrics are not currently emitted; the health probes and audit events remain necessary for the signals below.
 
 **Per-node caveat in clusters:** metrics (and the recorder) are per process — there is no aggregation between nodes. Scrape **every node**, not just the load balancer, or you will silently miss all but one backend. See the state-model table in [CLUSTERING.md](CLUSTERING.md).
 

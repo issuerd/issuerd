@@ -25,6 +25,7 @@ implemented in `crates/issuerd-server/src/config.rs` and the daemon startup path
 - [[dpop]](#dpop)
 - [[mcp]](#mcp)
 - [[crypto.key_encryption]](#cryptokey_encryption)
+- [[spiffe]](#spiffe)
 - [[outbound_http]](#outbound_http)
 - [[themes]](#themes)
 - [[smtp]](#smtp)
@@ -659,6 +660,25 @@ Environment equivalents: `ISSUERD_CRYPTO__KEY_ENCRYPTION__KEY_ID` and
   What cannot be zeroized is the resident signing key while it is in use and
   the internal copies `ring`/`jsonwebtoken` make per sign call — the guarantee
   is "no additional long-lived plaintext copies beyond the resident key".
+
+## [spiffe]
+
+Optional preview of SPIFFE JWT-SVID client authentication. The section is disabled by default; existing providers and clients remain inert until both the server flag and exact provider/client mappings are configured.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | `false` | Enables SPIFFE discovery, client resolution, and bundle retrieval. Disabled nodes do no reverse-subject lookup or outbound SPIFFE fetch. |
+| `max_assertion_lifetime_secs` | integer `1..=3600` | `600` | Caps remaining assertion lifetime, age when `iat` exists, and total `iat`→`exp` lifetime. Providers may reduce, not increase, it. |
+| `allow_keycloak_subject_lookup` | boolean | `true` | Enables unique reverse-subject lookup when `client_id` is omitted. Explicit and direct-SPIFFE-ID resolution remain available when false. |
+
+```toml
+[spiffe]
+enabled = true
+max_assertion_lifetime_secs = 600
+allow_keycloak_subject_lookup = true
+```
+
+Environment overrides use `ISSUERD_SPIFFE__ENABLED` and `ISSUERD_SPIFFE__MAX_ASSERTION_LIFETIME_SECS`. Keep values identical on all nodes. The dedicated [SPIFFE operations guide](spiffe-jwt-client-auth.md) covers provider attributes, `https_web` CA trust, replay/cache behavior, rotation, and rollback.
 
 ## [outbound_http]
 

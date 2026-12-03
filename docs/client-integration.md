@@ -290,6 +290,9 @@ Confidential clients authenticate at the token, PAR, revocation, and introspecti
 | `client_secret_post` | `client_id` + `client_secret` form fields | Default |
 | `private_key_jwt` | `client_assertion` JWT signed with the client's private key | `client_authenticator_type` = `client-jwt` + client JWKS |
 | `client_secret_jwt` | `client_assertion` JWT HMAC-signed with the client secret | `client_authenticator_type` = `client-secret-jwt` |
+| `spiffe_jwt` (preview) | SPIFFE JWT-SVID in `client_assertion` with `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-spiffe` | `client_authenticator_type` = `federated-jwt`, exact SPIFFE provider/subject attributes |
+
+SPIFFE is opt-in through `[spiffe]` and a dedicated identity provider. It supports explicit local client IDs, Keycloak reverse-subject lookup, and the draft direct-SPIFFE-ID form. The sole audience is the canonical realm issuer, and the algorithm subset is RS256/384/512 plus ES256/384. See [SPIFFE JWT-SVID client authentication](spiffe-jwt-client-auth.md) for bundle trust, replay, cluster, and rollback requirements.
 
 Details that bite in practice:
 
