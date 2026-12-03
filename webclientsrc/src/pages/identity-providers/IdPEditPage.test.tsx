@@ -13,6 +13,15 @@ const mockSync = vi.fn()
 const mockTestConnection = vi.fn()
 const mockNavigate = vi.fn()
 
+const googleIdp = {
+  alias: 'google',
+  display_name: 'Google',
+  provider_id: 'google',
+  enabled: true,
+  config: { clientId: 'cid', issuer: 'https://accounts.google.com' },
+}
+let idpData = googleIdp
+
 vi.mock('../../state/authStore', () => ({
   useAuthStore: (selector: any) => selector({ currentRealm: 'master' }),
 }))
@@ -27,13 +36,7 @@ vi.mock('react-router-dom', async () => {
 
 vi.mock('../../api/hooks/useIdentityProviders', () => ({
   useIdp: () => ({
-    data: {
-      alias: 'google',
-      display_name: 'Google',
-      provider_id: 'google',
-      enabled: true,
-      config: { clientId: 'cid', issuer: 'https://accounts.google.com' },
-    },
+    data: idpData,
     isLoading: false,
     error: null,
   }),
@@ -83,7 +86,7 @@ function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/admin/identity-providers/google']}>
+      <MemoryRouter initialEntries={[`/admin/identity-providers/${idpData.alias}`]}>
         <Routes>
           <Route path="/admin/identity-providers/:alias" element={<IdPEditPage />} />
         </Routes>
@@ -96,6 +99,7 @@ describe('IdPEditPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    idpData = googleIdp
   })
 
   it('renders the mappers section with existing mappers', () => {
@@ -138,5 +142,30 @@ describe('IdPEditPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /Test Connection/ }))
 
     expect(await screen.findByText('Forbidden')).toBeInTheDocument()
+  })
+
+  it('shows only sanitized SPIFFE test-connection status', async () => {
+    idpData = {
+      alias: 'spire-prod',
+      display_name: 'Production SPIRE',
+      provider_id: 'spiffe',
+      enabled: true,
+      config: {
+        trustDomain: 'spiffe://example.org',
+        bundleEndpoint: 'https://spire.example.org/bundle.json',
+      },
+    }
+    mockTestConnection.mockResolvedValue({
+      status: 'error',
+      problems: ['SPIFFE bundle is invalid'],
+    })
+    const { container } = renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: /Test Connection/ }))
+
+    expect(await screen.findByText('SPIFFE bundle is invalid')).toBeInTheDocument()
+    expect(mockTestConnection).toHaveBeenCalledWith({ realm: 'master', alias: 'spire-prod' })
+    expect(container.textContent).not.toContain('"keys"')
+    expect(container.textContent).not.toContain('private-key-material')
   })
 })

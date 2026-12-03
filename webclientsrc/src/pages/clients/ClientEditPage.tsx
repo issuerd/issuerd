@@ -75,6 +75,7 @@ export default function ClientEditPage() {
   const rotate = useRotateClientSecret()
   const getSecret = useGetClientSecret()
   const [secretValue, setSecretValue] = useState('')
+  const [selectedAuthenticator, setSelectedAuthenticator] = useState<string | null>(null)
 
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [showSecret, setShowSecret] = useState(false)
@@ -133,7 +134,7 @@ export default function ClientEditPage() {
         </TabsList>
 
         <TabsContent value="settings">
-          {!client.public_client && (
+          {!client.public_client && (selectedAuthenticator ?? client.client_authenticator_type) !== 'federated-jwt' && (
             <div className="bg-surface-dark border border-border-custom rounded-xl p-4 mb-6 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <KeyRound className="w-5 h-5 text-cyan-neon" />
@@ -169,6 +170,7 @@ export default function ClientEditPage() {
               defaultValues={client}
               onSubmit={handleUpdate}
               onCancel={() => navigate('/clients')}
+              onAuthenticatorChange={setSelectedAuthenticator}
               loading={update.isPending}
             />
           </div>

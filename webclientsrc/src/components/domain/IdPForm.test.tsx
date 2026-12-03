@@ -6,12 +6,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import IdPForm from './IdPForm'
 import type { IdentityProviderRepresentation } from '@generated'
 
+let spiffeEnabled = false
+
 vi.mock('../../api/hooks/useServerInfo', () => ({
   useServerInfo: () => ({
     data: {
       provider_ids: [
         { id: 'ldap', name: 'LDAP', description: 'User federation via LDAP' },
         { id: 'oidc', name: 'OpenID Connect', description: 'Generic OIDC broker' },
+        ...(spiffeEnabled
+          ? [{ id: 'spiffe', name: 'SPIFFE', description: 'SPIFFE JWT-SVID client authentication (preview)' }]
+          : []),
         { id: 'google', name: 'Google', description: 'Google social login' },
       ],
       identity_provider_presets: [
@@ -60,6 +65,7 @@ describe('IdPForm broker section', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    spiffeEnabled = false
   })
 
   it('does not show the broker tab for non-broker providers', () => {
@@ -139,5 +145,41 @@ describe('IdPForm broker section', () => {
     fireEvent.click(screen.getByLabelText('Client Auth Method'))
     expect(screen.getByRole('option', { name: /Client Secret Basic/ })).toBeInTheDocument()
     expect(screen.getByText('Credentials in the POST body')).toBeInTheDocument()
+  })
+
+  it('does not offer SPIFFE when the backend omits the capability', () => {
+    renderForm()
+    fireEvent.click(screen.getByLabelText('Provider'))
+    expect(screen.queryByRole('option', { name: 'SPIFFE' })).not.toBeInTheDocument()
+  })
+
+  it('maps every SPIFFE field into the provider config', async () => {
+    spiffeEnabled = true
+    const onSubmit = renderForm({ alias: 'spire-prod', display_name: 'Production SPIRE' })
+    pickProvider(/SPIFFE/)
+    expect(screen.getByText('SPIFFE JWT-SVID client authentication (preview)')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'SPIFFE bundle' }))
+
+    fireEvent.change(screen.getByLabelText('Trust Domain'), { target: { value: 'spiffe://example.org' } })
+    fireEvent.change(screen.getByLabelText('Bundle Endpoint'), {
+      target: { value: 'https://spire.example.org/bundle.json' },
+    })
+    fireEvent.change(screen.getByLabelText('Allowed Clock Skew (seconds)'), { target: { value: '30' } })
+    fireEvent.change(screen.getByLabelText('Maximum Assertion Lifetime (seconds)'), { target: { value: '300' } })
+    fireEvent.click(screen.getByLabelText('Keycloak Key Compatibility'))
+    fireEvent.click(screen.getByLabelText('Require Unique JTI'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    const submitted = onSubmit.mock.calls[0][0] as IdentityProviderRepresentation
+    expect(submitted.provider_id).toBe('spiffe')
+    expect(submitted.config).toMatchObject({
+      trustDomain: 'spiffe://example.org',
+      bundleEndpoint: 'https://spire.example.org/bundle.json',
+      allowedClockSkew: '30',
+      federatedClientAssertionMaxExpiration: '300',
+      keycloakKeyCompatibility: 'true',
+      requireUniqueJti: 'true',
+    })
   })
 })

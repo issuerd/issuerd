@@ -12,6 +12,7 @@ import FormContextLine from '../ui/FormContextLine'
 import LdapConfigForm from './LdapConfigForm'
 import KerberosConfigForm from './KerberosConfigForm'
 import BrokerConfigForm from './BrokerConfigForm'
+import SpiffeConfigForm from './SpiffeConfigForm'
 import { cn } from '@/lib/utils'
 
 interface IdPFormProps {
@@ -21,7 +22,7 @@ interface IdPFormProps {
   loading?: boolean
 }
 
-type TabId = 'general' | 'connection' | 'mapping' | 'realm' | 'options' | 'broker'
+type TabId = 'general' | 'connection' | 'mapping' | 'realm' | 'options' | 'broker' | 'spiffe'
 
 function providerIdToString(pid: ProviderId | null | undefined): string {
   if (!pid) return ''
@@ -87,10 +88,12 @@ export default function IdPForm({ defaultValues, onSubmit, onCancel, loading }: 
 
   const isLdap = providerIdValue === 'ldap'
   const isKerberos = providerIdValue === 'kerberos'
+  const isSpiffe = providerIdStr === 'spiffe'
 
   const tabs: { id: TabId; label: string }[] = [
     { id: 'general', label: 'General' },
     ...(isBroker ? [{ id: 'broker' as TabId, label: 'Broker (OIDC/social)' }] : []),
+    ...(isSpiffe ? [{ id: 'spiffe' as TabId, label: 'SPIFFE bundle' }] : []),
     ...(isLdap
       ? [
           { id: 'connection' as TabId, label: 'Connection' },
@@ -170,6 +173,10 @@ export default function IdPForm({ defaultValues, onSubmit, onCancel, loading }: 
 
         {activeTab === 'broker' && isBroker && (
           <BrokerConfigForm value={config} onChange={setConfig} />
+        )}
+
+        {activeTab === 'spiffe' && isSpiffe && (
+          <SpiffeConfigForm value={config} onChange={setConfig} />
         )}
 
         {activeTab === 'connection' && isLdap && (

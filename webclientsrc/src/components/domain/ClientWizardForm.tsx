@@ -72,11 +72,13 @@ export default function ClientWizardForm({ onSubmit, onCancel, loading }: Client
     serverInfo?.protocols.map((p) => ({ value: p.id, label: p.name ?? p.id, description: p.description })) ?? []
 
   const authenticatorOptions =
-    serverInfo?.client_authenticator_types.map((t) => ({
-      value: t.id,
-      label: t.name ?? t.id,
-      description: t.description,
-    })) ?? []
+    serverInfo?.client_authenticator_types
+      .filter((t) => t.id !== 'federated-jwt')
+      .map((t) => ({
+        value: t.id,
+        label: t.name ?? t.id,
+        description: t.description,
+      })) ?? []
 
   const submit = handleSubmit((data) => {
     onSubmit({
@@ -147,6 +149,11 @@ export default function ClientWizardForm({ onSubmit, onCancel, loading }: Client
               </div>
             )}
           />
+          {serverInfo?.client_authenticator_types.some((t) => t.id === 'federated-jwt') && (
+            <p className="text-xs text-text-secondary">
+              Federated SPIFFE clients require provider and subject mappings. Create the provider first, then use the full client edit page.
+            </p>
+          )}
         </div>
       ),
     },

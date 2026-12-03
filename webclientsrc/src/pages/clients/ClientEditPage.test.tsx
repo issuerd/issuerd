@@ -24,6 +24,15 @@ const baseClient = {
   service_accounts_enabled: true,
 }
 let clientData: Record<string, unknown> = { ...baseClient }
+let spiffeEnabled = false
+const spiffeProvider = {
+  alias: 'spire-prod',
+  display_name: 'Production SPIRE',
+  provider_id: 'spiffe',
+  enabled: true,
+  config: {},
+}
+let identityProviderData = [spiffeProvider]
 
 vi.mock('../../state/authStore', () => ({
   useAuthStore: (selector: any) => selector({ currentRealm: 'master' }),
@@ -106,6 +115,10 @@ vi.mock('../../api/hooks/useClientScopes', () => ({
   }),
 }))
 
+vi.mock('../../api/hooks/useIdentityProviders', () => ({
+  useIdps: () => ({ data: identityProviderData, isLoading: false, error: null }),
+}))
+
 vi.mock('../../api/hooks/useServerInfo', () => ({
   useServerInfo: () => ({
     data: {
@@ -113,6 +126,13 @@ vi.mock('../../api/hooks/useServerInfo', () => ({
       client_authenticator_types: [
         { id: 'client-secret', name: 'Client Secret', description: 'Authenticate with client ID and secret' },
         { id: 'client-jwt', name: 'Client JWT', description: 'Authenticate with signed JWT assertion' },
+        ...(spiffeEnabled
+          ? [{
+              id: 'federated-jwt',
+              name: 'Signed JWT — Federated (SPIFFE preview)',
+              description: 'Externally issued JWT-SVID (SPIFFE preview)',
+            }]
+          : []),
         { id: 'client-secret-jwt', name: 'Client Secret JWT', description: 'Authenticate with HMAC-signed JWT using client secret' },
         { id: 'client-x509', name: 'Client X.509', description: 'Authenticate with X.509 client certificate' },
       ],
@@ -155,6 +175,8 @@ describe('ClientEditPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     clientData = { ...baseClient }
+    spiffeEnabled = false
+    identityProviderData = [spiffeProvider]
   })
 
   it('renders all five tabs', () => {
@@ -341,6 +363,104 @@ describe('ClientEditPage', () => {
     expect(body.attributes['jwks.string']).toBeUndefined()
     expect(body.attributes['use.jwks.url']).toBeUndefined()
     expect(body.attributes['jwks.url']).toBeUndefined()
+  })
+
+  it('maps SPIFFE provider and subject while hiding secret and JWKS fields', async () => {
+    const user = userEvent.setup()
+    spiffeEnabled = true
+    mockUpdateClient.mockResolvedValue(undefined)
+    clientData = {
+      ...baseClient,
+      client_authenticator_type: 'client-jwt',
+      attributes: {
+        'use.jwks.string': 'true',
+        'jwks.string': '{"keys":[]}',
+        'other.key': 'keep-me',
+      },
+    }
+    renderPage()
+
+    await user.click(screen.getByLabelText('Client Authenticator'))
+    await user.click(optionByTitle('Externally issued JWT-SVID (SPIFFE preview)'))
+    expect(screen.queryByText('JWKS Source')).not.toBeInTheDocument()
+    expect(screen.queryByText('Client Secret')).not.toBeInTheDocument()
+
+    await user.click(screen.getByLabelText('SPIFFE Provider'))
+    await user.click(screen.getByRole('option', { name: /Production SPIRE/ }))
+    fireEvent.change(screen.getByLabelText('Exact SPIFFE ID'), {
+      target: { value: 'spiffe://example.org/ns/payments/sa/api' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalled())
+    const body = mockUpdateClient.mock.calls[0][0].body
+    expect(body.client_authenticator_type).toBe('federated-jwt')
+    expect(body.attributes['jwt.credential.issuer']).toBe('spire-prod')
+    expect(body.attributes['jwt.credential.sub']).toBe('spiffe://example.org/ns/payments/sa/api')
+    expect(body.attributes['other.key']).toBe('keep-me')
+    expect(body.attributes['use.jwks.string']).toBeUndefined()
+    expect(body.attributes['jwks.string']).toBeUndefined()
+    expect(body.secret).toBeUndefined()
+  })
+
+  it('prefills SPIFFE mappings and strips stale trust attributes when the method changes', async () => {
+    const user = userEvent.setup()
+    spiffeEnabled = true
+    mockUpdateClient.mockResolvedValue(undefined)
+    clientData = {
+      ...baseClient,
+      client_authenticator_type: 'federated-jwt',
+      attributes: {
+        'jwt.credential.issuer': 'spire-prod',
+        'jwt.credential.sub': 'spiffe://example.org/ns/payments/sa/api',
+        'use.jwks.string': 'true',
+        'jwks.string': '{"keys":[]}',
+        'other.key': 'keep-me',
+      },
+    }
+    renderPage()
+
+    expect(screen.getByLabelText('Exact SPIFFE ID')).toHaveValue(
+      'spiffe://example.org/ns/payments/sa/api'
+    )
+    expect(screen.getByText('Production SPIRE')).toBeInTheDocument()
+    expect(screen.queryByText('Client Secret')).not.toBeInTheDocument()
+
+    await user.click(screen.getByLabelText('Client Authenticator'))
+    await user.click(optionByTitle('Authenticate with client ID and secret'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalled())
+    const body = mockUpdateClient.mock.calls[0][0].body
+    expect(body.attributes['jwt.credential.issuer']).toBeUndefined()
+    expect(body.attributes['jwt.credential.sub']).toBeUndefined()
+    expect(body.attributes['use.jwks.string']).toBeUndefined()
+    expect(body.attributes['jwks.string']).toBeUndefined()
+    expect(body.attributes['other.key']).toBe('keep-me')
+  })
+
+  it('does not offer SPIFFE when the backend omits the authenticator', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByLabelText('Client Authenticator'))
+    expect(screen.queryByText('Signed JWT — Federated (SPIFFE preview)')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Exact SPIFFE ID')).not.toBeInTheDocument()
+  })
+
+  it('rejects a public SPIFFE client before submitting', async () => {
+    spiffeEnabled = true
+    clientData = {
+      ...baseClient,
+      public_client: true,
+      client_authenticator_type: 'federated-jwt',
+      attributes: {
+        'jwt.credential.issuer': 'spire-prod',
+        'jwt.credential.sub': 'spiffe://example.org/ns/payments/sa/api',
+      },
+    }
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('SPIFFE requires a confidential client')).toBeInTheDocument()
+    expect(mockUpdateClient).not.toHaveBeenCalled()
   })
 
   it('hides the authenticator and JWKS fields for public clients and strips JWKS keys on save', async () => {
