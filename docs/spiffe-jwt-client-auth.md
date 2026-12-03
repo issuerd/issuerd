@@ -84,7 +84,7 @@ Authentication supports three identification forms:
 
 1. Explicit `client_id=payments-api` with the exact registered subject.
 2. No `client_id`, using the unique reverse-subject mapping (Keycloak compatibility).
-3. No `client_id`, with a registered `client_id` equal to the full SPIFFE ID (the OAuth draft direct-ID form).
+3. No `client_id`, with a registered `client_id` equal to the full SPIFFE ID (Issuerd's direct-ID association; the draft requires a recognized-client association but does not mandate Keycloak's reverse mapping).
 
 If both forms resolve different clients, or duplicate rows exist, authentication fails closed. There is no secret fallback while the configured method is `federated-jwt`; rollback to a secret requires an explicit authenticator change.
 
