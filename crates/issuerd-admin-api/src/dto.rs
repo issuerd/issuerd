@@ -881,6 +881,7 @@ pub struct IdentityProviderRepresentation {
     /// Human-readable display name shown on the login page.
     pub display_name: Option<String>,
     /// Provider type: `"google"`, `"github"`, `"oidc"`, `"saml"`, etc.
+    #[serde(alias = "providerId")]
     pub provider_id: ProviderId,
     /// Whether the provider is active. Defaults to `true`.
     pub enabled: Option<bool>,

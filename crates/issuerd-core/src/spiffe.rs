@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Dmitry Andreev. <da@issuerd.org>
 
-//! Strict, synchronous SPIFFE identity and configuration parsing.
+//! Strict SPIFFE identity, configuration, and client-binding validation.
 
 use std::collections::HashMap;
 
@@ -10,7 +10,10 @@ use url::Url;
 
 use sha2::{Digest, Sha256};
 
-use crate::{Alias, IdentityProviderConfig, IssuerdError, RealmId};
+use crate::{
+    Alias, Client, ClientAuthenticatorType, ClientId, IdentityProviderConfig, IssuerdError,
+    RealmId, Storage,
+};
 
 pub const SPIFFE_PROVIDER_ID: &str = "spiffe";
 pub const SPIFFE_SCHEME: &str = "spiffe://";
@@ -372,6 +375,62 @@ impl SpiffeClientConfig {
         }
         Ok(())
     }
+}
+
+/// Validate a client against an explicitly selected provider without I/O.
+pub fn validate_spiffe_client_binding(
+    client: &Client,
+    provider: &IdentityProviderConfig,
+    server_max_assertion_lifetime_secs: u64,
+) -> Result<(), IssuerdError> {
+    if client.client_authenticator_type != ClientAuthenticatorType::FederatedJwt {
+        return Ok(());
+    }
+    if client.public_client {
+        return Err(invalid("SPIFFE federated-jwt requires a confidential client"));
+    }
+    if !provider.enabled || provider.provider_id.as_str() != SPIFFE_PROVIDER_ID {
+        return Err(invalid("SPIFFE client must reference an enabled SPIFFE provider"));
+    }
+    let mapping = SpiffeClientConfig::parse(&client.attributes)?;
+    let provider =
+        SpiffeProviderConfig::parse(&provider.config, server_max_assertion_lifetime_secs)?;
+    mapping.validate_for_provider(&provider)
+}
+
+/// Validate the stored client/provider binding and detect duplicate subjects.
+pub async fn validate_spiffe_client(
+    storage: &dyn Storage,
+    realm: &RealmId,
+    client: &Client,
+    own_id: Option<&ClientId>,
+    server_max_assertion_lifetime_secs: u64,
+) -> Result<(), IssuerdError> {
+    if client.client_authenticator_type != ClientAuthenticatorType::FederatedJwt {
+        return Ok(());
+    }
+    let mapping = SpiffeClientConfig::parse(&client.attributes)?;
+    let provider = storage
+        .get_identity_provider_by_alias(realm, mapping.provider_alias.as_str())
+        .await?
+        .ok_or_else(|| invalid("SPIFFE client provider does not exist"))?;
+    validate_spiffe_client_binding(client, &provider, server_max_assertion_lifetime_secs)?;
+
+    match storage.find_clients_by_federated_subject(realm, mapping.subject.as_str()).await {
+        Ok(clients) => {
+            if clients.iter().any(|other| {
+                own_id != Some(&other.id)
+                    && other.enabled
+                    && other.client_authenticator_type == ClientAuthenticatorType::FederatedJwt
+            }) {
+                return Err(IssuerdError::Conflict);
+            }
+        }
+        // External stores without reverse lookup retain the runtime ambiguity check.
+        Err(IssuerdError::UnsupportedOperation) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

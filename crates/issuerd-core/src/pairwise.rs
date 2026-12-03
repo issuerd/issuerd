@@ -86,12 +86,21 @@ impl Client {
 
     /// Stable log label that does not expose SPIFFE workload identities.
     pub fn log_label(&self) -> String {
-        if matches!(self.client_authenticator_type, crate::ClientAuthenticatorType::FederatedJwt) {
-            format!("federated-{}", self.id)
-        } else if self.client_id.as_str().starts_with("spiffe://") {
-            format!("spiffe-{}", self.id)
+        Self::log_label_for(self.client_authenticator_type, &self.id, &self.client_id)
+    }
+
+    /// Build the same label before a client has been fully assembled.
+    pub fn log_label_for(
+        authenticator: crate::ClientAuthenticatorType,
+        id: &crate::ClientId,
+        client_id: &crate::ClientIdentifier,
+    ) -> String {
+        if matches!(authenticator, crate::ClientAuthenticatorType::FederatedJwt) {
+            format!("federated-{id}")
+        } else if client_id.as_str().starts_with("spiffe://") {
+            format!("spiffe-{id}")
         } else {
-            self.client_id.to_string()
+            client_id.to_string()
         }
     }
 
