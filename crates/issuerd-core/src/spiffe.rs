@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{Alias, IssuerdError};
+use sha2::{Digest, Sha256};
+
+use crate::{Alias, IdentityProviderConfig, IssuerdError, RealmId};
 
 pub const SPIFFE_PROVIDER_ID: &str = "spiffe";
 pub const SPIFFE_SCHEME: &str = "spiffe://";
@@ -23,6 +25,32 @@ pub const CLIENT_SUBJECT_ATTRIBUTE: &str = "jwt.credential.sub";
 pub const DEFAULT_MAX_ASSERTION_LIFETIME_SECS: u64 = 600;
 pub const MAX_ASSERTION_LIFETIME_SECS: u64 = 3600;
 pub const MAX_CLOCK_SKEW_SECS: u64 = 300;
+
+/// Stable cache key for a provider's verified JWT-SVID bundle.
+pub fn spiffe_bundle_cache_key(realm: &RealmId, provider: &IdentityProviderConfig) -> String {
+    format!("spiffe_bundle:{}:{}", realm, provider.id)
+}
+
+/// Stable cache key for a provider's unknown-key refresh cooldown.
+pub fn spiffe_bundle_kid_miss_cache_key(
+    realm: &RealmId,
+    provider: &IdentityProviderConfig,
+) -> String {
+    format!("spiffe_bundle_kid_miss:{}:{}", realm, provider.id)
+}
+
+/// Domain-separated negative-cache key for reverse-subject misses.
+pub fn spiffe_subject_client_miss_cache_key(realm: &RealmId, subject: &str) -> String {
+    let digest = Sha256::digest(
+        [
+            b"issuerd:spiffe:subject-client-miss:v1\0".as_slice(),
+            subject.as_bytes(),
+        ]
+        .concat(),
+    );
+    let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    format!("spiffe_subject_client_miss:{}:{digest}", realm.0)
+}
 
 fn invalid(message: impl Into<String>) -> IssuerdError {
     IssuerdError::InvalidRequest(message.into())
@@ -351,6 +379,33 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn cache_keys_preserve_scopes_and_hide_subjects() {
+        let realm = RealmId::new("master").unwrap();
+        let provider = IdentityProviderConfig {
+            id: crate::IdentityProviderId::new("provider-1").unwrap(),
+            alias: Alias::new("spire").unwrap(),
+            provider_id: crate::ProviderId::new(SPIFFE_PROVIDER_ID),
+            enabled: true,
+            config: HashMap::new(),
+        };
+        assert_eq!(spiffe_bundle_cache_key(&realm, &provider), "spiffe_bundle:master:provider-1");
+        assert_eq!(
+            spiffe_bundle_kid_miss_cache_key(&realm, &provider),
+            "spiffe_bundle_kid_miss:master:provider-1"
+        );
+        let subject = "spiffe://example.org/ns/payments/sa/api";
+        let key = spiffe_subject_client_miss_cache_key(&realm, subject);
+        assert!(key.starts_with("spiffe_subject_client_miss:master:"));
+        assert_eq!(key.len(), "spiffe_subject_client_miss:master:".len() + 64);
+        assert!(!key.contains(subject));
+        assert_ne!(key, spiffe_subject_client_miss_cache_key(&realm, "other"));
+        assert_ne!(
+            key,
+            spiffe_subject_client_miss_cache_key(&RealmId::new("other").unwrap(), subject)
+        );
+    }
 
     #[test]
     fn valid_spiffe_ids_and_trust_domains_roundtrip() {

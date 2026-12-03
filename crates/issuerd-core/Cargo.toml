@@ -27,6 +27,7 @@ url = { workspace = true }
 async-trait = { workspace = true }
 mockall = { workspace = true }
 zeroize = { workspace = true }
+sha2 = { workspace = true }
 utoipa = { version = "6.0" }
 # Flux refinement annotations (e.g. on `SecondsNonZero` in models.rs). The
 # proc-macro shim expands to nothing in normal builds; only `cargo flux`

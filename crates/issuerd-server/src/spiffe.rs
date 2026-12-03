@@ -153,16 +153,7 @@ fn hash_field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update(value);
 }
 
-pub fn spiffe_bundle_cache_key(realm: &RealmId, provider: &IdentityProviderConfig) -> String {
-    format!("spiffe_bundle:{}:{}", realm, provider.id)
-}
-
-pub fn spiffe_bundle_kid_miss_cache_key(
-    realm: &RealmId,
-    provider: &IdentityProviderConfig,
-) -> String {
-    format!("spiffe_bundle_kid_miss:{}:{}", realm, provider.id)
-}
+pub use issuerd_core::spiffe::{spiffe_bundle_cache_key, spiffe_bundle_kid_miss_cache_key};
 
 #[derive(Clone)]
 pub struct SpiffeBundleCache {

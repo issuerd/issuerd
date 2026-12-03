@@ -20,18 +20,7 @@ use crate::state::ServerState;
 
 const SUBJECT_MISS_TTL_SECS: u64 = 10;
 
-/// Domain-separated negative-cache key for reverse-subject misses.
-pub fn spiffe_subject_client_miss_cache_key(realm: &RealmId, subject: &str) -> String {
-    let digest = Sha256::digest(
-        [
-            b"issuerd:spiffe:subject-client-miss:v1\0".as_slice(),
-            subject.as_bytes(),
-        ]
-        .concat(),
-    );
-    let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    format!("spiffe_subject_client_miss:{}:{digest}", realm.0)
-}
+pub use issuerd_core::spiffe::spiffe_subject_client_miss_cache_key;
 
 /// Invalidate a reverse-subject miss after client creation, update, or deletion.
 pub async fn invalidate_federated_subject(
