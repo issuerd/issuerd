@@ -319,6 +319,14 @@ impl Storage for JsonFileStorage {
         self.inner.get_client_by_client_id(realm, client_id).await
     }
 
+    async fn find_clients_by_federated_subject(
+        &self,
+        realm: &RealmId,
+        subject: &str,
+    ) -> Result<Vec<Client>, IssuerdError> {
+        self.inner.find_clients_by_federated_subject(realm, subject).await
+    }
+
     async fn list_clients(
         &self,
         realm: &RealmId,
@@ -1176,6 +1184,7 @@ impl Storage for JsonFileStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::assert_federated_subject_lookup;
     use std::collections::HashMap;
 
     fn test_realm() -> Realm {
@@ -1368,6 +1377,15 @@ mod tests {
         assert!(path.exists());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn json_federated_subject_lookup_contract() {
+        let path =
+            std::env::temp_dir().join(format!("issuerd-spiffe-{}.json", uuid::Uuid::new_v4()));
+        let storage = JsonFileStorage::new(&path).unwrap();
+        assert_federated_subject_lookup(&storage).await;
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

@@ -580,6 +580,27 @@ impl Storage for InMemoryStorage {
             .map(|c| c.clone()))
     }
 
+    async fn find_clients_by_federated_subject(
+        &self,
+        realm: &RealmId,
+        subject: &str,
+    ) -> Result<Vec<Client>, IssuerdError> {
+        Ok(self
+            .clients
+            .iter()
+            .filter(|entry| {
+                entry.value().realm_id == *realm
+                    && entry
+                        .value()
+                        .attributes
+                        .get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+                        .is_some_and(|candidate| candidate == subject)
+            })
+            .take(2)
+            .map(|entry| entry.value().clone())
+            .collect())
+    }
+
     async fn list_clients(
         &self,
         realm: &RealmId,
@@ -2323,6 +2344,7 @@ impl InMemoryStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::assert_federated_subject_lookup;
     use issuerd_core::Timestamp;
     use rstest::rstest;
     use std::collections::HashMap;
@@ -6016,6 +6038,11 @@ mod tests {
             storage.list_user_groups(b, &user_b.id).await.unwrap(),
             vec![group_b.id.clone()]
         );
+    }
+
+    #[tokio::test]
+    async fn federated_subject_lookup_contract() {
+        assert_federated_subject_lookup(&InMemoryStorage::new()).await;
     }
 
     #[tokio::test]

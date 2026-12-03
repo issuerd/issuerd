@@ -234,3 +234,81 @@ pub(crate) fn test_signing_key(kid: &str, created_at: issuerd_core::Timestamp) -
         active: true,
     }
 }
+
+async fn create_subject_client(
+    storage: &dyn Storage,
+    realm: &Realm,
+    public_id: &str,
+    subject: &str,
+) {
+    let mut client = test_client(&realm.id);
+    client.client_id = ClientIdentifier::new(public_id).unwrap();
+    client
+        .attributes
+        .insert(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.into(), subject.into());
+    storage.create_client(&realm.id, &client).await.unwrap();
+}
+
+pub(crate) async fn assert_federated_subject_lookup(storage: &dyn Storage) {
+    const SUBJECT: &str = "spiffe://prod.example.org/ns/Workload";
+    let realm = test_realm();
+    storage.create_realm(&realm).await.unwrap();
+    let mut other_realm = test_realm();
+    other_realm.name = RealmName::new("other-realm").unwrap();
+    storage.create_realm(&other_realm).await.unwrap();
+
+    create_subject_client(storage, &other_realm, "other-realm", SUBJECT).await;
+    for (public_id, subject) in [
+        ("case-variant", "spiffe://prod.example.org/ns/workload"),
+        ("path-child", "spiffe://prod.example.org/ns/Workload/child"),
+        ("other-subject", "spiffe://prod.example.org/ns/other"),
+    ] {
+        create_subject_client(storage, &realm, public_id, subject).await;
+    }
+    create_subject_client(storage, &realm, "exact-1", SUBJECT).await;
+
+    let found = storage.find_clients_by_federated_subject(&realm.id, SUBJECT).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].client_id.as_str(), "exact-1");
+    let case_variant = storage
+        .find_clients_by_federated_subject(&realm.id, "spiffe://prod.example.org/ns/workload")
+        .await
+        .unwrap();
+    assert_eq!(case_variant.len(), 1);
+    assert_eq!(case_variant[0].client_id.as_str(), "case-variant");
+    assert!(storage
+        .find_clients_by_federated_subject(&realm.id, "spiffe://prod.example.org/ns/Work")
+        .await
+        .unwrap()
+        .is_empty());
+
+    create_subject_client(storage, &realm, "exact-2", SUBJECT).await;
+    assert_eq!(
+        storage
+            .find_clients_by_federated_subject(&realm.id, SUBJECT)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    create_subject_client(storage, &realm, "exact-3", SUBJECT).await;
+    let capped = storage.find_clients_by_federated_subject(&realm.id, SUBJECT).await.unwrap();
+    assert_eq!(capped.len(), 2);
+    assert!(capped.iter().all(|client| {
+        client.realm_id == realm.id
+            && client
+                .attributes
+                .get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+                .is_some_and(|subject| subject == SUBJECT)
+    }));
+    let unique_ids: std::collections::HashSet<&str> =
+        capped.iter().map(|client| client.id.as_ref()).collect();
+    assert_eq!(unique_ids.len(), 2);
+
+    let other = storage
+        .find_clients_by_federated_subject(&other_realm.id, SUBJECT)
+        .await
+        .unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].client_id.as_str(), "other-realm");
+}

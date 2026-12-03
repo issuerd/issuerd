@@ -750,6 +750,22 @@ impl Storage for SqliteStorage {
         pg.map(|c| c.try_into()).transpose()
     }
 
+    async fn find_clients_by_federated_subject(
+        &self,
+        realm: &RealmId,
+        subject: &str,
+    ) -> Result<Vec<Client>, IssuerdError> {
+        let rows: Vec<PgClient> = sqlx::query_as(
+            "SELECT * FROM clients WHERE realm_id = ?1 AND json_extract(attributes, '$.\"jwt.credential.sub\"') = ?2 LIMIT 2",
+        )
+        .bind(to_uuid(realm.as_ref())?)
+        .bind(subject)
+        .fetch_all(self.pool())
+        .await
+        .map_err(sqlx_err)?;
+        rows.into_iter().map(|c| c.try_into()).collect()
+    }
+
     async fn get_clients_batch(
         &self,
         realm: &RealmId,
@@ -2999,6 +3015,12 @@ mod tests {
     // ------------------------------------------------------------------
     // Client CRUD
     // ------------------------------------------------------------------
+    #[tokio::test]
+    async fn sqlite_federated_subject_lookup_contract() {
+        let (storage, _tempdir) = setup_sqlite().await;
+        assert_federated_subject_lookup(&storage).await;
+    }
+
     #[tokio::test]
     async fn sqlite_client_crud_and_uniqueness() {
         let (storage, _tempdir) = setup_sqlite().await;
