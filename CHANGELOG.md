@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SPIFFE per-request refresher isolation.** Share provider single-flight locks across all request-local refresher instances in each process. Concurrent cold refreshes no longer bypass the intended single-flight bound and issue one outbound bundle request per node.
 - **Native SPIRE bundle activation after pre-publication.** Equal-sequence bundle comparison now ignores JWK array order, so activating a previously published SPIRE JWT authority does not look like conflicting trust material when SPIRE reorders the same keys. Actual content conflicts, sequence rollback, and sequence-less downgrade remain rejected.
 - **SPIFFE cold/expired-bundle outage refresh storm.** Failed bundle retrieval without a fresh cached bundle now records a shared 60-second failure cooldown, so repeated requests cannot trigger unbounded outbound refreshes across nodes. Successful peer fetches clear the cooldown, and Admin provider updates/deletes invalidate it along with the bundle and unknown-key cooldown.
 - **Maximum-length SPIFFE direct identifiers.** Client-credentials issuance now constructs the legacy synthetic user only when no service account exists, so a 2048-byte direct SPIFFE ID no longer hits the username limit. Real token and UUID service-account acceptance covers the boundary, with new SPIFFE ID, bundle, and compact-JWS fuzz targets.

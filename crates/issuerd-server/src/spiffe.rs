@@ -311,6 +311,8 @@ impl SpiffeBundleCache {
 
 pub const KID_MISS_REFRESH_COOLDOWN_SECS: u64 = 60;
 type ProviderLocks = StdHashMap<String, Weak<tokio::sync::Mutex<()>>>;
+static PROVIDER_LOCKS: std::sync::OnceLock<Arc<tokio::sync::Mutex<ProviderLocks>>> =
+    std::sync::OnceLock::new();
 
 /// Fetch orchestration with per-provider single-flight and distributed
 /// unknown-key refresh cooldown.
@@ -326,7 +328,9 @@ impl SpiffeBundleRefresher {
         Self {
             cache: SpiffeBundleCache::new(cache),
             broker,
-            locks: Arc::new(tokio::sync::Mutex::new(StdHashMap::new())),
+            locks: PROVIDER_LOCKS
+                .get_or_init(|| Arc::new(tokio::sync::Mutex::new(StdHashMap::new())))
+                .clone(),
         }
     }
 
@@ -1049,20 +1053,26 @@ mod tests {
         assert_eq!(loaded.bundle.sequence, Some(1));
     }
 
-    #[tokio::test]
-    async fn concurrent_cold_refresh_uses_one_outbound_fetch() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn independent_refreshers_share_cold_single_flight() {
         let context = context();
         let mut broker = issuerd_core::MockBrokerClient::new();
-        broker
-            .expect_get_spiffe_bundle()
-            .once()
-            .returning(|_| Ok(document(Some(1), "one")));
-        let refresher =
-            Arc::new(SpiffeBundleRefresher::new(Arc::new(InMemoryCache::new()), Arc::new(broker)));
+        broker.expect_get_spiffe_bundle().once().returning(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            Ok(document(Some(1), "one"))
+        });
+        let broker = Arc::new(broker);
+        let cache = Arc::new(InMemoryCache::new());
+        let first = Arc::new(SpiffeBundleRefresher::new(cache.clone(), broker.clone()));
+        let second = Arc::new(SpiffeBundleRefresher::new(cache, broker));
         let assertion = assertion(document_kid(&document(Some(1), "one")));
         let mut tasks = Vec::new();
-        for _ in 0..8 {
-            let refresher = refresher.clone();
+        for index in 0..8 {
+            let refresher = if index % 2 == 0 {
+                first.clone()
+            } else {
+                second.clone()
+            };
             let context = context.clone();
             let assertion = assertion.clone();
             tasks.push(tokio::spawn(async move {
