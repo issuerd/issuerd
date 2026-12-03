@@ -153,6 +153,13 @@ pub fn spiffe_bundle_cache_key(realm: &RealmId, provider: &IdentityProviderConfi
     format!("spiffe_bundle:{}:{}", realm, provider.id)
 }
 
+pub fn spiffe_bundle_kid_miss_cache_key(
+    realm: &RealmId,
+    provider: &IdentityProviderConfig,
+) -> String {
+    format!("spiffe_bundle_kid_miss:{}:{}", realm, provider.id)
+}
+
 #[derive(Clone)]
 pub struct SpiffeBundleCache {
     cache: Arc<dyn DistributedCache>,
@@ -161,6 +168,24 @@ pub struct SpiffeBundleCache {
 impl SpiffeBundleCache {
     pub fn new(cache: Arc<dyn DistributedCache>) -> Self {
         Self { cache }
+    }
+
+    /// Remove trust and forced-refresh state after an administrative provider
+    /// update, disable, or deletion. Disabled providers may be invalidated.
+    pub async fn invalidate(
+        &self,
+        realm: &RealmId,
+        provider: &IdentityProviderConfig,
+    ) -> Result<(), IssuerdError> {
+        if provider.provider_id.as_str() != SPIFFE_PROVIDER_ID {
+            return Err(invalid("provider is not SPIFFE"));
+        }
+        let bundle_key = spiffe_bundle_cache_key(realm, provider);
+        let cooldown_key = spiffe_bundle_kid_miss_cache_key(realm, provider);
+        let bundle = self.cache.delete(&bundle_key);
+        let cooldown = self.cache.delete(&cooldown_key);
+        tokio::try_join!(bundle, cooldown).map_err(|_| unavailable())?;
+        Ok(())
     }
 
     /// Load only a fresh entry bound to the exact provider and configuration.
@@ -652,5 +677,147 @@ mod tests {
             cache.get_fresh(&context.realm, &context.provider, &context.config, 1_000).await,
             Err(IssuerdError::TemporarilyUnavailable)
         ));
+    }
+
+    #[tokio::test]
+    async fn invalidate_removes_bundle_and_cooldown_even_when_disabled() {
+        let context = context();
+        let backing = Arc::new(InMemoryCache::new());
+        let cache = SpiffeBundleCache::new(backing.clone());
+        cache
+            .store(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                document(Some(1), "one"),
+                1_000,
+            )
+            .await
+            .unwrap();
+        backing
+            .set(
+                &spiffe_bundle_kid_miss_cache_key(&context.realm, &context.provider),
+                b"1".to_vec(),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut disabled = context.provider.clone();
+        disabled.enabled = false;
+        cache.invalidate(&context.realm, &disabled).await.unwrap();
+        assert!(backing
+            .get(&spiffe_bundle_cache_key(&context.realm, &context.provider))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(backing
+            .get(&spiffe_bundle_kid_miss_cache_key(&context.realm, &context.provider))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    struct BlockingCasCache {
+        inner: InMemoryCache,
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl DistributedCache for BlockingCasCache {
+        async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, IssuerdError> {
+            self.inner.get(key).await
+        }
+
+        async fn set(
+            &self,
+            key: &str,
+            value: Vec<u8>,
+            ttl: Option<std::time::Duration>,
+        ) -> Result<(), IssuerdError> {
+            self.inner.set(key, value, ttl).await
+        }
+
+        async fn delete(&self, key: &str) -> Result<(), IssuerdError> {
+            self.inner.delete(key).await
+        }
+
+        async fn compare_and_swap(
+            &self,
+            key: &str,
+            expected: Option<Vec<u8>>,
+            new: Vec<u8>,
+        ) -> Result<bool, IssuerdError> {
+            const SEQUENCE_ONE: &[u8] = br#""spiffe_sequence":1"#;
+            let is_sequence_one =
+                new.windows(SEQUENCE_ONE.len()).any(|window| window == SEQUENCE_ONE);
+            if is_sequence_one && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.compare_and_swap(key, expected, new).await
+        }
+
+        async fn publish(&self, channel: &str, message: Vec<u8>) -> Result<(), IssuerdError> {
+            self.inner.publish(channel, message).await
+        }
+
+        async fn subscribe(
+            &self,
+            channel: &str,
+            handler: Box<dyn Fn(Vec<u8>) + Send + Sync>,
+        ) -> Result<(), IssuerdError> {
+            self.inner.subscribe(channel, handler).await
+        }
+    }
+
+    #[tokio::test]
+    async fn older_response_last_cannot_overwrite_newer_sequence() {
+        let context = context();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let backing = Arc::new(BlockingCasCache {
+            inner: InMemoryCache::new(),
+            started: started.clone(),
+            release: release.clone(),
+            armed: std::sync::atomic::AtomicBool::new(true),
+        });
+        let cache = SpiffeBundleCache::new(backing);
+        let old_cache = cache.clone();
+        let old_context = context.clone();
+        let old = tokio::spawn(async move {
+            old_cache
+                .store(
+                    &old_context.realm,
+                    &old_context.provider,
+                    &old_context.config,
+                    document(Some(1), "old"),
+                    1_000,
+                )
+                .await
+        });
+
+        started.notified().await;
+        cache
+            .store(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                document(Some(2), "new"),
+                1_001,
+            )
+            .await
+            .unwrap();
+        release.notify_one();
+        assert!(old.await.unwrap().is_err());
+
+        let current = cache
+            .get_fresh(&context.realm, &context.provider, &context.config, 1_020)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.bundle.sequence, Some(2));
+        assert_eq!(current.bundle.raw()["pad"], "new");
     }
 }
