@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **SPIFFE preview foundations.** Add strict SPIFFE ID, trust-domain, identity-provider, and client-mapping parsing primitives, isolated JWT-SVID/bundle validation, dedicated CA-verified HTTPS bundle retrieval, sequence-safe provider-scoped bundle caching with single-flight refresh and distributed unknown-key cooldown, optional per-provider `jti` replay protection, exact federated-subject reverse lookup in all storage backends, and the `federated-jwt` client model with 2048-byte client identifiers, bounded service-account usernames, and pseudonymous log labels. Token endpoints are not yet connected.
+- **SPIFFE preview foundations.** Add strict SPIFFE ID, trust-domain, identity-provider, and client-mapping parsing primitives, isolated JWT-SVID/bundle validation, dedicated CA-verified HTTPS bundle retrieval, sequence-safe provider-scoped bundle caching with single-flight refresh and distributed unknown-key cooldown, optional per-provider `jti` replay protection, exact federated-subject reverse lookup in all storage backends, the `federated-jwt` client model with 2048-byte client identifiers and pseudonymous log labels, and opt-in SPIFFE client resolution with negative-miss caching. Token endpoints are not yet connected.
 
 ### Changed
 

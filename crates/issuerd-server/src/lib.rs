@@ -33,6 +33,7 @@ pub mod qr;
 pub mod routes;
 pub mod session_cache;
 pub mod spiffe;
+pub mod spiffe_client;
 pub mod spiffe_replay;
 pub mod state;
 pub mod tls;
