@@ -824,6 +824,7 @@ matrix nightly and for releases and publishes one 30-day
 - Models: `Realm`, `User`, `Client`, `Role`, `Group`, `Credential`, `UserSession`, `Consent`, `IdentityProviderConfig`, `FlowConfig`, `Event`, `AdminEvent`, `JwkSet`, `Jwk`, `IntrospectionResponse`, `LogoutToken`, etc.
 - **UTC timestamps:** public models use `Timestamp`, backed by `time::OffsetDateTime` and normalized to UTC. Its Serde and conversion methods preserve the legacy chrono RFC 3339 (0/3/6/9 fractional digits) and Unix seconds/milliseconds/microseconds contracts. SQL rows convert through `OffsetDateTime`; SQLite binds use the legacy `+00:00` text format so mixed old/new rows keep their ordering semantics.
 - Client scopes: `client_scope.rs` (`ClientScope`, `ProtocolMapper`, `MapperType`, `ScopeMappings`, `ClaimTarget`, `mapper_config` keys, `builtin_client_scopes`, `DEFAULT_DEFAULT_SCOPES`/`DEFAULT_OPTIONAL_SCOPES`) and `roles.rs` (`expand_composites`, `effective_user_roles`, `effective_group_roles`) hold the mapper/role-resolution vocabulary shared by issuerd-server and issuerd-admin-api.
+- Federated client foundations: `ClientAuthenticatorType::FederatedJwt` uses the `federated-jwt` wire spelling, `ClientIdentifier` accepts up to 2048 UTF-8 bytes, federated service-account usernames use the internal client UUID, and `Client::log_label` keeps direct SPIFFE IDs and all federated client identifiers out of routine logs. Existing clients retain their service-account username and log-label conventions.
 
 ### `issuerd-protocol` — Pure Functions
 

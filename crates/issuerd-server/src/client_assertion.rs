@@ -202,6 +202,9 @@ pub(crate) async fn verify_client_auth(
             let claims = validate_assertion(state, realm_id, realm_name, client, params).await?;
             enforce_jti_single_use(state, realm_id, &client.id, &claims).await
         }
+        ClientAuthenticatorType::FederatedJwt => {
+            Err(unauthorized("SPIFFE client authentication is not enabled"))
+        }
         // `client-x509` is not implemented; it keeps the pre-24.2 behavior of
         // falling back to the shared-secret check.
         ClientAuthenticatorType::ClientSecret | ClientAuthenticatorType::ClientX509 => {
@@ -279,6 +282,7 @@ async fn validate_assertion(
         other => Err(unauthorized(match other {
             ClientAuthenticatorType::ClientSecret => "client is pinned to client-secret",
             ClientAuthenticatorType::ClientX509 => "client is pinned to client-x509",
+            ClientAuthenticatorType::FederatedJwt => "SPIFFE client authentication is not enabled",
             ClientAuthenticatorType::ClientJwt | ClientAuthenticatorType::ClientSecretJwt => {
                 "unreachable"
             }
@@ -613,6 +617,21 @@ mod tests {
         let assertion = sign_hs256(valid_claims("jti-secret-pinned"), SECRET);
         let params = assertion_params(&assertion);
         assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn federated_method_never_falls_back_to_secret() {
+        let state = test_state().await;
+        let realm_id = RealmId::new("master").unwrap();
+        let client = make_client(ClientAuthenticatorType::FederatedJwt);
+        let params = HashMap::from([
+            ("client_id".to_string(), "jwt-test-client".to_string()),
+            ("client_secret".to_string(), SECRET.to_string()),
+        ]);
+        assert!(matches!(
+            verify_client_auth(&state, &realm_id, "master", &client, &params).await,
+            Err(IssuerdError::UnauthorizedClient)
+        ));
     }
 
     #[tokio::test]

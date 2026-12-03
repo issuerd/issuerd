@@ -116,7 +116,7 @@ fn validate_trimmed_name(
     }
     if trimmed.len() > max_len {
         return Err(IssuerdError::InvalidRequest(format!(
-            "{label} must not exceed {max_len} characters"
+            "{label} must not exceed {max_len} bytes"
         )));
     }
     if trimmed.chars().any(|c| c.is_control()) {
@@ -345,14 +345,14 @@ impl PartialEq<&str> for Email {
 /// Rules (v1):
 /// * non-empty after trimming
 /// * no control characters
-/// * maximum length 255
+/// * maximum length 2048 bytes
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ClientIdentifier(String);
 
 impl ClientIdentifier {
-    /// Maximum allowed client identifier length.
-    pub const MAX_LEN: usize = 255;
+    /// Maximum allowed client identifier length in UTF-8 bytes.
+    pub const MAX_LEN: usize = 2048;
 
     /// Create a new `ClientIdentifier`, validating the input.
     pub fn new(id: impl Into<String>) -> Result<Self, IssuerdError> {
@@ -1119,7 +1119,7 @@ fn validate_untrimmed_value(
     }
     if value.len() > max_len {
         return Err(IssuerdError::InvalidRequest(format!(
-            "{label} must not exceed {max_len} characters"
+            "{label} must not exceed {max_len} bytes"
         )));
     }
     if value.chars().any(|c| c.is_control()) {
@@ -2342,6 +2342,8 @@ pub enum ClientAuthenticatorType {
     ClientJwt,
     #[serde(rename = "client-secret-jwt")]
     ClientSecretJwt,
+    #[serde(rename = "federated-jwt")]
+    FederatedJwt,
     #[serde(rename = "client-x509")]
     ClientX509,
 }
@@ -4614,7 +4616,8 @@ mod tests {
 
     #[test]
     fn client_identifier_too_long_fails() {
-        assert!(ClientIdentifier::new("a".repeat(256)).is_err());
+        assert!(ClientIdentifier::new("a".repeat(2048)).is_ok());
+        assert!(ClientIdentifier::new("a".repeat(2049)).is_err());
     }
 
     #[test]
@@ -5401,6 +5404,7 @@ mod tests {
         roundtrip(&ClientAuthenticatorType::ClientSecret);
         roundtrip(&ClientAuthenticatorType::ClientJwt);
         roundtrip(&ClientAuthenticatorType::ClientSecretJwt);
+        roundtrip(&ClientAuthenticatorType::FederatedJwt);
         roundtrip(&ClientAuthenticatorType::ClientX509);
     }
 

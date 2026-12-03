@@ -19324,6 +19324,7 @@
           "client-secret",
           "client-jwt",
           "client-secret-jwt",
+          "federated-jwt",
           "client-x509"
         ]
       },
