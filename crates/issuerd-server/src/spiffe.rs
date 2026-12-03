@@ -153,7 +153,10 @@ fn hash_field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update(value);
 }
 
-pub use issuerd_core::spiffe::{spiffe_bundle_cache_key, spiffe_bundle_kid_miss_cache_key};
+pub use issuerd_core::spiffe::{
+    spiffe_bundle_cache_key, spiffe_bundle_fetch_failure_cache_key,
+    spiffe_bundle_kid_miss_cache_key,
+};
 
 #[derive(Clone)]
 pub struct SpiffeBundleCache {
@@ -177,9 +180,11 @@ impl SpiffeBundleCache {
         }
         let bundle_key = spiffe_bundle_cache_key(realm, provider);
         let cooldown_key = spiffe_bundle_kid_miss_cache_key(realm, provider);
+        let failure_key = spiffe_bundle_fetch_failure_cache_key(realm, provider);
         let bundle = self.cache.delete(&bundle_key);
         let cooldown = self.cache.delete(&cooldown_key);
-        tokio::try_join!(bundle, cooldown).map_err(|_| unavailable())?;
+        let failure = self.cache.delete(&failure_key);
+        tokio::try_join!(bundle, cooldown, failure).map_err(|_| unavailable())?;
         Ok(())
     }
 
@@ -331,6 +336,7 @@ impl SpiffeBundleRefresher {
         let lock = self.provider_lock(&key).await;
         let _guard = lock.lock().await;
         let cached = self.cache.get_fresh(realm, provider, config, now_unix).await?;
+        let has_fresh_bundle = cached.is_some();
         if let Some(cached) = cached {
             if covers(&cached, assertion, config) {
                 return Ok(cached);
@@ -350,7 +356,11 @@ impl SpiffeBundleRefresher {
             }
         }
 
-        let stored = self.fetch_and_store(realm, provider, config, now_unix).await?;
+        let stored = if has_fresh_bundle {
+            self.fetch_and_store(realm, provider, config, now_unix).await?
+        } else {
+            self.fetch_after_miss(realm, provider, config, now_unix).await?
+        };
         if !covers(&stored, assertion, config) {
             return Err(IssuerdError::UnauthorizedClient);
         }
@@ -381,6 +391,39 @@ impl SpiffeBundleRefresher {
             .await
             .map_err(|_| unavailable())?;
         self.cache.store(realm, provider, config, document, now_unix).await
+    }
+
+    async fn fetch_after_miss(
+        &self,
+        realm: &RealmId,
+        provider: &IdentityProviderConfig,
+        config: &SpiffeProviderConfig,
+        now_unix: i64,
+    ) -> Result<CachedSpiffeBundle, IssuerdError> {
+        let failure_key = spiffe_bundle_fetch_failure_cache_key(realm, provider);
+        if self.cache.cache.get(&failure_key).await.map_err(|_| unavailable())?.is_some() {
+            return Err(unavailable());
+        }
+        match self.fetch_and_store(realm, provider, config, now_unix).await {
+            Ok(stored) => {
+                self.cache.cache.delete(&failure_key).await.map_err(|_| unavailable())?;
+                Ok(stored)
+            }
+            Err(error) => {
+                if self.cache.get_fresh(realm, provider, config, now_unix).await?.is_none() {
+                    self.cache
+                        .cache
+                        .set(
+                            &failure_key,
+                            vec![1],
+                            Some(std::time::Duration::from_secs(KID_MISS_REFRESH_COOLDOWN_SECS)),
+                        )
+                        .await
+                        .map_err(|_| unavailable())?;
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -794,27 +837,22 @@ mod tests {
             )
             .await
             .unwrap();
-        backing
-            .set(
-                &spiffe_bundle_kid_miss_cache_key(&context.realm, &context.provider),
-                b"1".to_vec(),
-                None,
-            )
-            .await
-            .unwrap();
+        for key in [
+            spiffe_bundle_kid_miss_cache_key(&context.realm, &context.provider),
+            spiffe_bundle_fetch_failure_cache_key(&context.realm, &context.provider),
+        ] {
+            backing.set(&key, b"1".to_vec(), None).await.unwrap();
+        }
         let mut disabled = context.provider.clone();
         disabled.enabled = false;
         cache.invalidate(&context.realm, &disabled).await.unwrap();
-        assert!(backing
-            .get(&spiffe_bundle_cache_key(&context.realm, &context.provider))
-            .await
-            .unwrap()
-            .is_none());
-        assert!(backing
-            .get(&spiffe_bundle_kid_miss_cache_key(&context.realm, &context.provider))
-            .await
-            .unwrap()
-            .is_none());
+        for key in [
+            spiffe_bundle_cache_key(&context.realm, &context.provider),
+            spiffe_bundle_kid_miss_cache_key(&context.realm, &context.provider),
+            spiffe_bundle_fetch_failure_cache_key(&context.realm, &context.provider),
+        ] {
+            assert!(backing.get(&key).await.unwrap().is_none());
+        }
     }
 
     struct BlockingCasCache {
@@ -1061,6 +1099,39 @@ mod tests {
                 .await
                 .unwrap(),
             Some(b"2".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_outage_shares_failure_cooldown_across_nodes() {
+        let context = context();
+        let backing = Arc::new(InMemoryCache::new());
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker
+            .expect_get_spiffe_bundle()
+            .once()
+            .returning(|_| Err(IssuerdError::TemporarilyUnavailable));
+        let broker = Arc::new(broker);
+        let first = SpiffeBundleRefresher::new(backing.clone(), broker.clone());
+        let second = SpiffeBundleRefresher::new(backing.clone(), broker);
+        for refresher in [&first, &second, &first, &second] {
+            let result = refresher
+                .load_for_assertion(
+                    &context.realm,
+                    &context.provider,
+                    &context.config,
+                    &assertion("unknown-kid"),
+                    1_000,
+                )
+                .await;
+            assert!(matches!(result, Err(IssuerdError::TemporarilyUnavailable)));
+        }
+        assert_eq!(
+            backing
+                .get(&spiffe_bundle_fetch_failure_cache_key(&context.realm, &context.provider))
+                .await
+                .unwrap(),
+            Some(vec![1])
         );
     }
 

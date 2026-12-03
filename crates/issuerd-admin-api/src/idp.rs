@@ -1332,8 +1332,11 @@ mod tests {
         }
         let bundle_key = issuerd_core::spiffe::spiffe_bundle_cache_key(&realm_id, &idp);
         let cooldown_key = issuerd_core::spiffe::spiffe_bundle_kid_miss_cache_key(&realm_id, &idp);
-        state.cache.set(&bundle_key, vec![1], None).await.unwrap();
-        state.cache.set(&cooldown_key, vec![1], None).await.unwrap();
+        let failure_key =
+            issuerd_core::spiffe::spiffe_bundle_fetch_failure_cache_key(&realm_id, &idp);
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            state.cache.set(key, vec![1], None).await.unwrap();
+        }
 
         let mut renamed: IdentityProviderRepresentation = idp.clone().into();
         renamed.alias = issuerd_core::Alias::new("renamed").unwrap();
@@ -1342,24 +1345,28 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let response = app.clone().oneshot(req("DELETE", IDP_URI, None)).await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        assert_eq!(state.cache.get(&bundle_key).await.unwrap(), Some(vec![1]));
-        assert_eq!(state.cache.get(&cooldown_key).await.unwrap(), Some(vec![1]));
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            assert_eq!(state.cache.get(key).await.unwrap(), Some(vec![1]));
+        }
 
         let unchanged: IdentityProviderRepresentation = idp.clone().into();
         let body = serde_json::to_string(&unchanged).unwrap();
         let response = app.clone().oneshot(req("PUT", IDP_URI, Some(&body))).await.unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        assert_eq!(state.cache.get(&bundle_key).await.unwrap(), None);
-        assert_eq!(state.cache.get(&cooldown_key).await.unwrap(), None);
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            assert_eq!(state.cache.get(key).await.unwrap(), None);
+        }
 
         let referenced = referenced.unwrap();
         state.storage.delete_client(&realm_id, &referenced.id).await.unwrap();
-        state.cache.set(&bundle_key, vec![1], None).await.unwrap();
-        state.cache.set(&cooldown_key, vec![1], None).await.unwrap();
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            state.cache.set(key, vec![1], None).await.unwrap();
+        }
         let response = app.oneshot(req("DELETE", IDP_URI, None)).await.unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        assert_eq!(state.cache.get(&bundle_key).await.unwrap(), None);
-        assert_eq!(state.cache.get(&cooldown_key).await.unwrap(), None);
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            assert_eq!(state.cache.get(key).await.unwrap(), None);
+        }
     }
 
     #[tokio::test]

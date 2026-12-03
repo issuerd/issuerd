@@ -4,9 +4,10 @@
 //! Administrative SPIFFE validation and cache lifecycle helpers.
 
 use issuerd_core::spiffe::{
-    spiffe_bundle_cache_key, spiffe_bundle_kid_miss_cache_key,
-    spiffe_subject_client_miss_cache_key, SpiffeClientConfig, SpiffeProviderConfig,
-    CLIENT_PROVIDER_ALIAS_ATTRIBUTE, CLIENT_SUBJECT_ATTRIBUTE, SPIFFE_PROVIDER_ID,
+    spiffe_bundle_cache_key, spiffe_bundle_fetch_failure_cache_key,
+    spiffe_bundle_kid_miss_cache_key, spiffe_subject_client_miss_cache_key, SpiffeClientConfig,
+    SpiffeProviderConfig, CLIENT_PROVIDER_ALIAS_ATTRIBUTE, CLIENT_SUBJECT_ATTRIBUTE,
+    SPIFFE_PROVIDER_ID,
 };
 use issuerd_core::{
     Client, ClientAuthenticatorType, ClientId, IdentityProviderConfig, Pagination, RealmId,
@@ -66,6 +67,10 @@ pub(crate) async fn invalidate_provider(
     }
     state.cache.delete(&spiffe_bundle_cache_key(realm, provider)).await?;
     state.cache.delete(&spiffe_bundle_kid_miss_cache_key(realm, provider)).await?;
+    state
+        .cache
+        .delete(&spiffe_bundle_fetch_failure_cache_key(realm, provider))
+        .await?;
     Ok(())
 }
 

@@ -42,6 +42,14 @@ pub fn spiffe_bundle_kid_miss_cache_key(
     format!("spiffe_bundle_kid_miss:{}:{}", realm, provider.id)
 }
 
+/// Stable cache key for a provider's failed cold/expired-bundle refresh.
+pub fn spiffe_bundle_fetch_failure_cache_key(
+    realm: &RealmId,
+    provider: &IdentityProviderConfig,
+) -> String {
+    format!("spiffe_bundle_fetch_failure:{}:{}", realm, provider.id)
+}
+
 /// Domain-separated negative-cache key for reverse-subject misses.
 pub fn spiffe_subject_client_miss_cache_key(realm: &RealmId, subject: &str) -> String {
     let digest = Sha256::digest(
@@ -453,6 +461,10 @@ mod tests {
         assert_eq!(
             spiffe_bundle_kid_miss_cache_key(&realm, &provider),
             "spiffe_bundle_kid_miss:master:provider-1"
+        );
+        assert_eq!(
+            spiffe_bundle_fetch_failure_cache_key(&realm, &provider),
+            "spiffe_bundle_fetch_failure:master:provider-1"
         );
         let subject = "spiffe://example.org/ns/payments/sa/api";
         let key = spiffe_subject_client_miss_cache_key(&realm, subject);
