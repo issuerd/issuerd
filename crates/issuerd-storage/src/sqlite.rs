@@ -3052,6 +3052,105 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "local 100k-client performance evidence; run explicitly"]
+    async fn sqlite_federated_subject_lookup_benchmark() {
+        const SUBJECT: &str = "spiffe://prod.example.org/ns/Workload";
+        let (storage, _dir) = setup_sqlite().await;
+        let realm = test_realm();
+        storage.create_realm(&realm).await.unwrap();
+        let mut target = test_client(&realm.id);
+        target.client_id = ClientIdentifier::new("benchmark-target").unwrap();
+        target
+            .attributes
+            .insert(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.into(), SUBJECT.into());
+        storage.create_client(&realm.id, &target).await.unwrap();
+
+        let summarize = |samples: &mut [f64]| {
+            samples.sort_unstable_by(f64::total_cmp);
+            let median = (samples[samples.len() / 2 - 1] + samples[samples.len() / 2]) / 2.0;
+            serde_json::json!({
+                "iterations": samples.len(),
+                "median_ms": median,
+                "p95_ms": samples[(samples.len() * 95).div_ceil(100) - 1],
+                "max_ms": samples[samples.len() - 1],
+            })
+        };
+        let mut reports = Vec::new();
+        for count in [1_000_i64, 10_000, 100_000] {
+            let existing = storage.count_clients(&realm.id).await.unwrap();
+            sqlx::query(
+                r#"WITH RECURSIVE seq(n) AS (
+                    SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?3
+                )
+                INSERT INTO clients (
+                    id, realm_id, client_id, name, description, enabled, protocol,
+                    public_client, bearer_only, client_authenticator_type, secret,
+                    redirect_uris, web_origins, default_scopes, optional_scopes,
+                    consent_required, full_scope_allowed, service_accounts_enabled,
+                    protocol_mappers, scope_mappings, attributes
+                )
+                SELECT unhex(printf('%032X', n + 4294967296 + ?4)), realm_id,
+                    printf('load-%d', n + ?4), name, description, enabled, protocol,
+                    public_client, bearer_only, client_authenticator_type, secret,
+                    redirect_uris, web_origins, default_scopes, optional_scopes,
+                    consent_required, full_scope_allowed, service_accounts_enabled,
+                    protocol_mappers, scope_mappings, '{}'
+                FROM seq CROSS JOIN clients
+                WHERE realm_id = ?1 AND client_id = ?2"#,
+            )
+            .bind(to_uuid(realm.id.as_ref()).unwrap())
+            .bind(target.client_id.as_str())
+            .bind(count - existing)
+            .bind(existing)
+            .execute(storage.pool())
+            .await
+            .unwrap();
+            assert_eq!(storage.count_clients(&realm.id).await.unwrap(), count);
+
+            let mut reverse_samples = Vec::with_capacity(30);
+            let mut explicit_samples = Vec::with_capacity(30);
+            for _ in 0..30 {
+                let started = std::time::Instant::now();
+                let found =
+                    storage.find_clients_by_federated_subject(&realm.id, SUBJECT).await.unwrap();
+                reverse_samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+                assert_eq!(found.len(), 1);
+                assert_eq!(found[0].id, target.id);
+
+                let started = std::time::Instant::now();
+                let found =
+                    storage.get_client_by_client_id(&realm.id, &target.client_id).await.unwrap();
+                explicit_samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+                assert_eq!(found.unwrap().id, target.id);
+            }
+            let reverse = summarize(&mut reverse_samples);
+            let explicit = summarize(&mut explicit_samples);
+            let budget = match count {
+                1_000 => 25.0,
+                10_000 => 50.0,
+                100_000 => 100.0,
+                _ => unreachable!(),
+            };
+            let p95 = reverse["p95_ms"].as_f64().unwrap();
+            assert!(p95 <= budget, "SQLite reverse lookup at {count}: {p95} ms");
+            println!(
+                "sqlite-clients={count} explicit-p50={}ms reverse-p50={}ms reverse-p95={}ms",
+                explicit["median_ms"], reverse["median_ms"], reverse["p95_ms"]
+            );
+            reports.push(serde_json::json!({
+                "clients": count,
+                "explicit": explicit,
+                "reverse": reverse,
+            }));
+        }
+        println!(
+            "{}",
+            serde_json::json!({"backend": "sqlite", "status": "pass", "targets": reports})
+        );
+        storage.close().await;
+    }
+
+    #[tokio::test]
     async fn sqlite_client_crud_and_uniqueness() {
         let (storage, _tempdir) = setup_sqlite().await;
         let realm = test_realm();
