@@ -88,8 +88,9 @@ pub trait BrokerClient: Send + Sync {
     /// GET a URL and parse the response body as JSON (discovery, JWKS).
     async fn get_json(&self, url: &str) -> Result<serde_json::Value, IssuerdError>;
 
-    /// GET a SPIFFE bundle over CA-verified HTTPS with no redirects and a
-    /// bounded response body. The caller performs policy-specific key selection.
+    /// GET a structurally validated SPIFFE bundle over CA-verified HTTPS with
+    /// no redirects and a bounded response body. The caller still enforces the
+    /// provider's exact strict or Keycloak-compatible key-selection policy.
     ///
     /// The default deliberately does not delegate to [`BrokerClient::get_json`]:
     /// external implementations must opt in to the stricter transport contract.

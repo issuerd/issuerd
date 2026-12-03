@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **SPIFFE preview foundations.** Add strict SPIFFE ID, trust-domain, identity-provider, and client-mapping parsing primitives, isolated JWT-SVID/bundle validation, and dedicated CA-verified HTTPS bundle retrieval with no redirects. Token endpoints and bundle caching are not yet connected.
+- **SPIFFE preview foundations.** Add strict SPIFFE ID, trust-domain, identity-provider, and client-mapping parsing primitives, isolated JWT-SVID/bundle validation, and dedicated CA-verified HTTPS bundle retrieval with no redirects and structural bundle validation. Token endpoints and bundle caching are not yet connected.
 
 ### Changed
 
