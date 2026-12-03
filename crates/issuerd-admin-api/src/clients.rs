@@ -232,12 +232,14 @@ pub async fn create_client(
     }
     ensure_client_id_available(&state.storage, &realm_id, &client.client_id, None).await?;
     client.realm_id = realm_id.clone();
+    crate::spiffe::validate_client(&state, &realm_id, &client, None).await?;
     // OIDC Core §8.1: pairwise clients must resolve to an
     // unambiguous sector; a configured `sector_identifier_uri` is fetched
     // and validated against the registered redirect URIs.
     issuerd_core::pairwise::validate_pairwise_subject_config(&client, state.broker_client.as_ref())
         .await?;
     state.storage.create_client(&client.realm_id, &client).await?;
+    crate::spiffe::invalidate_subject(&state, &realm_id, &client).await?;
     crate::audit::emit_admin_event(
         &state,
         &auth,
@@ -333,12 +335,12 @@ pub async fn update_client(
         updated.default_scopes.as_slice(),
         state.mcp_enabled,
     )?;
-    updated.id = existing.id;
-    updated.realm_id = existing.realm_id;
+    updated.id = existing.id.clone();
+    updated.realm_id = existing.realm_id.clone();
     // A secret-less update body means "leave the secret unchanged", not
     // "clear it" — the representation never round-trips secrets on read.
     if updated.secret.is_none() {
-        updated.secret = existing.secret;
+        updated.secret = existing.secret.clone();
     }
     let admin_access_key = issuerd_core::Client::ADMIN_API_ACCESS_ATTRIBUTE;
     match updated.attributes.get(admin_access_key) {
@@ -357,6 +359,7 @@ pub async fn update_client(
     updated.scope_mappings = existing.scope_mappings.clone();
     ensure_client_id_available(&state.storage, &realm_id, &updated.client_id, Some(&updated.id))
         .await?;
+    crate::spiffe::validate_client(&state, &realm_id, &updated, Some(&updated.id)).await?;
     // OIDC Core §8.1: re-validate the pairwise configuration —
     // redirect URIs may have changed under an existing sector setup.
     issuerd_core::pairwise::validate_pairwise_subject_config(
@@ -382,6 +385,8 @@ pub async fn update_client(
         )
         .await;
     }
+    crate::spiffe::invalidate_subject(&state, &realm_id, &existing).await?;
+    crate::spiffe::invalidate_subject(&state, &realm_id, &updated).await?;
     // Flipping service accounts on provisions the backing user immediately so
     // the grant and the role-mapping screens can rely on it existing.
     if updated.service_accounts_enabled {
@@ -443,6 +448,7 @@ pub async fn delete_client(
             client.client_id.as_ref(),
         )
         .await;
+        crate::spiffe::invalidate_subject(&state, &realm_id, &client).await?;
     }
     crate::audit::emit_admin_event(
         &state,
@@ -1513,5 +1519,248 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.client_id.as_ref(), "renamed-app");
+    }
+
+    const SPIFFE_SUBJECT: &str = "spiffe://example.org/ns/payments/sa/api";
+    const NEXT_SPIFFE_SUBJECT: &str = "spiffe://example.org/ns/payments/sa/next";
+
+    fn spiffe_client_rep(
+        template: &issuerd_core::Client,
+        client_id: &str,
+        subject: &str,
+    ) -> ClientRepresentation {
+        let mut rep: ClientRepresentation = template.clone().into();
+        rep.id = None;
+        rep.client_id = client_id.to_string();
+        rep.public_client = Some(false);
+        rep.client_authenticator_type = Some(ClientAuthenticatorType::FederatedJwt);
+        rep.service_accounts_enabled = Some(true);
+        rep.attributes = Some(std::collections::HashMap::from([
+            (
+                issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+                "spire".to_string(),
+            ),
+            (issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(), subject.to_string()),
+        ]));
+        rep
+    }
+
+    async fn seed_spiffe_provider(state: &Arc<AdminApiState>, realm: &issuerd_core::RealmId) {
+        let provider = issuerd_core::IdentityProviderConfig {
+            id: issuerd_core::IdentityProviderId::new("spire-id").unwrap(),
+            alias: issuerd_core::Alias::new("spire").unwrap(),
+            provider_id: issuerd_core::ProviderId::new("spiffe"),
+            enabled: true,
+            config: std::collections::HashMap::from([
+                ("trustDomain".to_string(), "spiffe://example.org".to_string()),
+                (
+                    "bundleEndpoint".to_string(),
+                    "https://spire.example.org/bundle.json".to_string(),
+                ),
+            ]),
+        };
+        state.storage.create_identity_provider(realm, &provider).await.unwrap();
+    }
+
+    async fn post_client(app: &Router, rep: &ClientRepresentation) -> axum::response::Response {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/realms/test/clients")
+                    .header("Authorization", "Bearer valid-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(serde_json::to_string(rep).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn put_client(
+        app: &Router,
+        id: &str,
+        rep: &ClientRepresentation,
+    ) -> axum::response::Response {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/admin/realms/test/clients/{id}"))
+                    .header("Authorization", "Bearer valid-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(serde_json::to_string(rep).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn spiffe_client_create_validates_trust_and_duplicates() {
+        let state = crate::test_utils::tests::test_state(vec![issuerd_core::RoleName::new(
+            "manage-clients",
+        )
+        .unwrap()]);
+        let app = client_routes(state.clone());
+        let (_realm_name, template_id) = create_test_realm_and_client(&state).await;
+        let realm = issuerd_core::RealmId::new("realm-1").unwrap();
+        seed_spiffe_provider(&state, &realm).await;
+        let template = state
+            .storage
+            .get_client(&realm, &ClientId::new(template_id).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let rep = spiffe_client_rep(&template, "payments-api", SPIFFE_SUBJECT);
+        let miss_key =
+            issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(&realm, SPIFFE_SUBJECT);
+        state.cache.set(&miss_key, vec![1], None).await.unwrap();
+        let response = post_client(&app, &rep).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(state.cache.get(&miss_key).await.unwrap(), None);
+
+        let duplicate = spiffe_client_rep(&template, "duplicate-api", SPIFFE_SUBJECT);
+        assert_eq!(post_client(&app, &duplicate).await.status(), StatusCode::CONFLICT);
+
+        let mut public = spiffe_client_rep(&template, "public-api", NEXT_SPIFFE_SUBJECT);
+        public.public_client = Some(true);
+        assert_eq!(post_client(&app, &public).await.status(), StatusCode::BAD_REQUEST);
+
+        let wrong_domain = spiffe_client_rep(
+            &template,
+            "wrong-domain",
+            "spiffe://other.example/ns/payments/sa/api",
+        );
+        assert_eq!(post_client(&app, &wrong_domain).await.status(), StatusCode::BAD_REQUEST);
+
+        let mut missing_provider =
+            spiffe_client_rep(&template, "missing-provider", NEXT_SPIFFE_SUBJECT);
+        missing_provider.attributes.as_mut().unwrap().insert(
+            issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+            "missing".into(),
+        );
+        assert_eq!(post_client(&app, &missing_provider).await.status(), StatusCode::BAD_REQUEST);
+
+        let mut provider = state
+            .storage
+            .get_identity_provider_by_alias(&realm, "spire")
+            .await
+            .unwrap()
+            .unwrap();
+        provider.enabled = false;
+        state.storage.update_identity_provider(&realm, &provider).await.unwrap();
+        let disabled = spiffe_client_rep(&template, "disabled-provider", NEXT_SPIFFE_SUBJECT);
+        assert_eq!(post_client(&app, &disabled).await.status(), StatusCode::BAD_REQUEST);
+
+        provider.enabled = true;
+        provider.provider_id = issuerd_core::ProviderId::new("oidc");
+        state.storage.update_identity_provider(&realm, &provider).await.unwrap();
+        let wrong_type = spiffe_client_rep(&template, "wrong-provider-type", NEXT_SPIFFE_SUBJECT);
+        assert_eq!(post_client(&app, &wrong_type).await.status(), StatusCode::BAD_REQUEST);
+
+        assert_eq!(state.storage.count_clients(&realm).await.unwrap(), 2);
+        assert!(state
+            .storage
+            .get_client_by_client_id(&realm, &ClientIdentifier::new("duplicate-api").unwrap())
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn spiffe_client_update_rollback_and_delete_invalidate_subjects() {
+        let state = crate::test_utils::tests::test_state(vec![issuerd_core::RoleName::new(
+            "manage-clients",
+        )
+        .unwrap()]);
+        let app = client_routes(state.clone());
+        let (_realm_name, template_id) = create_test_realm_and_client(&state).await;
+        let realm = issuerd_core::RealmId::new("realm-1").unwrap();
+        seed_spiffe_provider(&state, &realm).await;
+        let template = state
+            .storage
+            .get_client(&realm, &ClientId::new(template_id).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut rep = spiffe_client_rep(&template, "payments-api", SPIFFE_SUBJECT);
+        let response = post_client(&app, &rep).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let created: ClientRepresentation = serde_json::from_slice(&bytes).unwrap();
+        let id = created.id.unwrap();
+        rep.id = Some(id.clone());
+
+        let old_key =
+            issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(&realm, SPIFFE_SUBJECT);
+        let new_key =
+            issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(&realm, NEXT_SPIFFE_SUBJECT);
+        state.cache.set(&old_key, vec![1], None).await.unwrap();
+        assert_eq!(put_client(&app, &id, &rep).await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(state.cache.get(&old_key).await.unwrap(), None);
+
+        rep.attributes.as_mut().unwrap().insert(
+            issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(),
+            NEXT_SPIFFE_SUBJECT.to_string(),
+        );
+        state.cache.set(&old_key, vec![1], None).await.unwrap();
+        state.cache.set(&new_key, vec![1], None).await.unwrap();
+        assert_eq!(put_client(&app, &id, &rep).await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(state.cache.get(&old_key).await.unwrap(), None);
+        assert_eq!(state.cache.get(&new_key).await.unwrap(), None);
+
+        let other_subject = "spiffe://example.org/ns/payments/sa/other";
+        let mut other = spiffe_client_rep(&template, "other-api", other_subject);
+        let response = post_client(&app, &other).await;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let other_created: ClientRepresentation = serde_json::from_slice(&bytes).unwrap();
+        let other_id = other_created.id.unwrap();
+        other.id = Some(other_id.clone());
+        other.attributes.as_mut().unwrap().insert(
+            issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(),
+            NEXT_SPIFFE_SUBJECT.to_string(),
+        );
+        assert_eq!(put_client(&app, &other_id, &other).await.status(), StatusCode::CONFLICT);
+        let stored_other = state
+            .storage
+            .get_client(&realm, &ClientId::new(&other_id).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored_other.attributes.get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE),
+            Some(&other_subject.to_string())
+        );
+
+        rep.client_authenticator_type = Some(ClientAuthenticatorType::ClientSecret);
+        rep.secret = Some("explicit-rollback-secret".to_string());
+        state.cache.set(&new_key, vec![1], None).await.unwrap();
+        assert_eq!(put_client(&app, &id, &rep).await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(state.cache.get(&new_key).await.unwrap(), None);
+        let rolled_back = state
+            .storage
+            .get_client(&realm, &ClientId::new(&id).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rolled_back.client_authenticator_type, ClientAuthenticatorType::ClientSecret);
+        assert_eq!(rolled_back.secret.as_deref(), Some("explicit-rollback-secret"));
+
+        state.cache.set(&new_key, vec![1], None).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/admin/realms/test/clients/{id}"))
+                    .header("Authorization", "Bearer valid-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(state.cache.get(&new_key).await.unwrap(), None);
     }
 }
