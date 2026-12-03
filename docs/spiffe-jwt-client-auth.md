@@ -18,6 +18,7 @@ This guide configures Issuerd to accept SPIFFE JWT-SVIDs as OAuth client asserti
 
 - Supported assertion algorithms: RS256, RS384, RS512, ES256, and ES384. Other algorithms, including EdDSA, PS*, and ES512, are rejected even if discovery lists them for another client-authentication method.
 - No X509-SVID, WIT-SVID, mTLS, Workload API client/server, SVID issuance, or SPIRE replacement is provided.
+- SPIFFE metadata in Client ID Metadata Documents is not supported. Client identity and trust come from the administratively registered client and provider, not an assertion-selected metadata document.
 - The assertion audience must be exactly the canonical realm issuer as its only value. Token, PAR, CIBA, device, revocation, and introspection endpoint URLs are not alternate audiences.
 - A JWT-SVID is a bearer assertion. TLS, exact audience, short lifetime, and optional unique `jti` are the replay controls. DPoP protects the resulting access token; it does not prove possession of the SVID or prevent an attacker from using a stolen SVID with a new DPoP key.
 - Open and token-gated dynamic client registration reject both `spiffe_jwt` and `federated-jwt` and strip `jwt.credential.*`. Configure trust through Admin REST, declarative provisioning, or a validated Keycloak partial import, not DCR.
