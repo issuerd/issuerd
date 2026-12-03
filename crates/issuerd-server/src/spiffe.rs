@@ -3,11 +3,15 @@
 
 //! Provider-scoped SPIFFE bundle caching with freshness and sequence protection.
 
-use std::sync::Arc;
+use std::collections::HashMap as StdHashMap;
+use std::sync::{Arc, Weak};
 
 use issuerd_core::spiffe::{SpiffeProviderConfig, SPIFFE_PROVIDER_ID};
-use issuerd_core::{DistributedCache, IdentityProviderConfig, IssuerdError, RealmId};
-use issuerd_token::spiffe::{parse_spiffe_bundle, SpiffeBundle};
+use issuerd_core::{BrokerClient, DistributedCache, IdentityProviderConfig, IssuerdError, RealmId};
+use issuerd_token::spiffe::{
+    bundle_covers_assertion_with_policy, extract_unverified_subject, parse_spiffe_bundle,
+    SpiffeBundle,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -290,6 +294,111 @@ impl SpiffeBundleCache {
         }
         Err(unavailable())
     }
+}
+
+pub const KID_MISS_REFRESH_COOLDOWN_SECS: u64 = 60;
+type ProviderLocks = StdHashMap<String, Weak<tokio::sync::Mutex<()>>>;
+
+/// Fetch orchestration with per-provider single-flight and distributed
+/// unknown-key refresh cooldown.
+#[derive(Clone)]
+pub struct SpiffeBundleRefresher {
+    cache: SpiffeBundleCache,
+    broker: Arc<dyn BrokerClient>,
+    locks: Arc<tokio::sync::Mutex<ProviderLocks>>,
+}
+
+impl SpiffeBundleRefresher {
+    pub fn new(cache: Arc<dyn DistributedCache>, broker: Arc<dyn BrokerClient>) -> Self {
+        Self {
+            cache: SpiffeBundleCache::new(cache),
+            broker,
+            locks: Arc::new(tokio::sync::Mutex::new(StdHashMap::new())),
+        }
+    }
+
+    /// Return a fresh bundle covering the assertion, refreshing on expiry or a
+    /// bounded unknown-`kid` miss. Unknown clients must be rejected by the
+    /// resolver before calling this method.
+    pub async fn load_for_assertion(
+        &self,
+        realm: &RealmId,
+        provider: &IdentityProviderConfig,
+        config: &SpiffeProviderConfig,
+        assertion: &str,
+        now_unix: i64,
+    ) -> Result<CachedSpiffeBundle, IssuerdError> {
+        extract_unverified_subject(assertion)?;
+        let key = spiffe_bundle_cache_key(realm, provider);
+        let cached = self.cache.get_fresh(realm, provider, config, now_unix).await?;
+        if let Some(cached) = cached {
+            if covers(&cached, assertion, config) {
+                return Ok(cached);
+            }
+        }
+
+        let lock = self.provider_lock(&key).await;
+        let _guard = lock.lock().await;
+        let cached = self.cache.get_fresh(realm, provider, config, now_unix).await?;
+        if let Some(cached) = cached {
+            if covers(&cached, assertion, config) {
+                return Ok(cached);
+            }
+            let cooldown_key = spiffe_bundle_kid_miss_cache_key(realm, provider);
+            let uses = self
+                .cache
+                .cache
+                .increment(
+                    &cooldown_key,
+                    Some(std::time::Duration::from_secs(KID_MISS_REFRESH_COOLDOWN_SECS)),
+                )
+                .await
+                .map_err(|_| unavailable())?;
+            if uses != 1 {
+                return Err(IssuerdError::UnauthorizedClient);
+            }
+        }
+
+        let stored = self.fetch_and_store(realm, provider, config, now_unix).await?;
+        if !covers(&stored, assertion, config) {
+            return Err(IssuerdError::UnauthorizedClient);
+        }
+        Ok(stored)
+    }
+
+    async fn provider_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.locks.lock().await;
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(key.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
+    async fn fetch_and_store(
+        &self,
+        realm: &RealmId,
+        provider: &IdentityProviderConfig,
+        config: &SpiffeProviderConfig,
+        now_unix: i64,
+    ) -> Result<CachedSpiffeBundle, IssuerdError> {
+        let document = self
+            .broker
+            .get_spiffe_bundle(config.bundle_endpoint.as_str())
+            .await
+            .map_err(|_| unavailable())?;
+        self.cache.store(realm, provider, config, document, now_unix).await
+    }
+}
+
+fn covers(cached: &CachedSpiffeBundle, assertion: &str, config: &SpiffeProviderConfig) -> bool {
+    bundle_covers_assertion_with_policy(
+        &cached.bundle,
+        assertion,
+        config.keycloak_key_compatibility,
+    )
 }
 
 fn validate_provider(provider: &IdentityProviderConfig) -> Result<(), IssuerdError> {
@@ -819,5 +928,199 @@ mod tests {
             .unwrap();
         assert_eq!(current.bundle.sequence, Some(2));
         assert_eq!(current.bundle.raw()["pad"], "new");
+    }
+
+    fn assertion(kid: &str) -> String {
+        use base64::Engine;
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(format!(r#"{{"alg":"RS256","kid":"{kid}","typ":"JWT"}}"#));
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+            r#"{"sub":"spiffe://prod.example.org/workload","aud":"https://issuer.example/realms/prod","exp":2000}"#,
+        );
+        format!("{header}.{claims}.AAAA")
+    }
+
+    fn document_kid(document: &Value) -> &str {
+        document["keys"][0]["kid"].as_str().unwrap()
+    }
+
+    #[tokio::test]
+    async fn warm_covering_bundle_does_not_fetch() {
+        let context = context();
+        let broker = issuerd_core::MockBrokerClient::new();
+        let refresher =
+            SpiffeBundleRefresher::new(Arc::new(InMemoryCache::new()), Arc::new(broker));
+        refresher
+            .cache
+            .store(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                document(Some(1), "one"),
+                1_000,
+            )
+            .await
+            .unwrap();
+        let assertion = assertion(document_kid(&document(Some(1), "one")));
+        let loaded = refresher
+            .load_for_assertion(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                &assertion,
+                1_001,
+            )
+            .await
+            .unwrap();
+        assert_eq!(loaded.bundle.sequence, Some(1));
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_refresh_uses_one_outbound_fetch() {
+        let context = context();
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker
+            .expect_get_spiffe_bundle()
+            .once()
+            .returning(|_| Ok(document(Some(1), "one")));
+        let refresher =
+            Arc::new(SpiffeBundleRefresher::new(Arc::new(InMemoryCache::new()), Arc::new(broker)));
+        let assertion = assertion(document_kid(&document(Some(1), "one")));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let refresher = refresher.clone();
+            let context = context.clone();
+            let assertion = assertion.clone();
+            tasks.push(tokio::spawn(async move {
+                refresher
+                    .load_for_assertion(
+                        &context.realm,
+                        &context.provider,
+                        &context.config,
+                        &assertion,
+                        1_000,
+                    )
+                    .await
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_kid_uses_one_forced_refresh_then_cooldown() {
+        let context = context();
+        let backing = Arc::new(InMemoryCache::new());
+        let refresher = SpiffeBundleRefresher::new(backing.clone(), {
+            let mut broker = issuerd_core::MockBrokerClient::new();
+            broker.expect_get_spiffe_bundle().once().returning(|_| {
+                let mut rotated = document(Some(2), "rotated");
+                rotated["keys"][0]["kid"] = Value::String("rotated-kid".into());
+                Ok(rotated)
+            });
+            Arc::new(broker)
+        });
+        refresher
+            .cache
+            .store(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                document(Some(1), "one"),
+                1_000,
+            )
+            .await
+            .unwrap();
+        let rotated_assertion = assertion("rotated-kid");
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let refresher = refresher.clone();
+            let context = context.clone();
+            let assertion = rotated_assertion.clone();
+            tasks.push(tokio::spawn(async move {
+                refresher
+                    .load_for_assertion(
+                        &context.realm,
+                        &context.provider,
+                        &context.config,
+                        &assertion,
+                        1_001,
+                    )
+                    .await
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+        let different_assertion = assertion("different-kid");
+        assert!(refresher
+            .load_for_assertion(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                &different_assertion,
+                1_002,
+            )
+            .await
+            .is_err());
+        assert_eq!(
+            backing
+                .get(&spiffe_bundle_kid_miss_cache_key(&context.realm, &context.provider))
+                .await
+                .unwrap(),
+            Some(b"2".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_cache_and_refresh_outage_fail_closed() {
+        let context = context();
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker
+            .expect_get_spiffe_bundle()
+            .once()
+            .returning(|_| Err(IssuerdError::TemporarilyUnavailable));
+        let refresher =
+            SpiffeBundleRefresher::new(Arc::new(InMemoryCache::new()), Arc::new(broker));
+        refresher
+            .cache
+            .store(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                document(Some(1), "one"),
+                1_000,
+            )
+            .await
+            .unwrap();
+        let result = refresher
+            .load_for_assertion(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                &assertion(document_kid(&document(Some(1), "one"))),
+                1_030,
+            )
+            .await;
+        assert!(matches!(result, Err(IssuerdError::TemporarilyUnavailable)));
+    }
+
+    #[tokio::test]
+    async fn malformed_assertion_does_not_trigger_fetch() {
+        let context = context();
+        let broker = issuerd_core::MockBrokerClient::new();
+        let refresher =
+            SpiffeBundleRefresher::new(Arc::new(InMemoryCache::new()), Arc::new(broker));
+        assert!(refresher
+            .load_for_assertion(
+                &context.realm,
+                &context.provider,
+                &context.config,
+                "not-a-jwt",
+                1_000,
+            )
+            .await
+            .is_err());
     }
 }
