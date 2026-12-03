@@ -35,6 +35,7 @@ Issuerd is a modular Identity and Access Management server implementing OpenID C
 - **OpenID Certified, not merely spec-inspired.** The official registries list 10 OP profiles on v0.1.17 and RP-Initiated Logout OP on v0.1.19. These entries are version-specific and do not certify v0.2.x. Every release separately ships fresh self-hosted conformance evidence.
 - **Keycloak-compatible where it counts.** Realms, clients, roles, scopes, protocol mappers, authentication flows, and the Admin REST API follow the Keycloak model. A dual-target suite runs the same assertions against Issuerd and a live Keycloak 24.0; every deliberate difference is [documented](tests/KEYCLOAK_DIFFS.md).
 - **Built for agent authorization.** DPoP sender-constraining, RFC 8693 per-call audience/scope attenuation, and CIBA human approval are implemented and exercised in live demos, not just listed on a roadmap.
+- **Workload identity preview.** SPIFFE JWT-SVID client authentication supports explicit, reverse-subject, and direct-SPIFFE-ID mappings with CA-verified trust bundles and per-provider replay controls. The preview is opt-in and does not imply X509/WIT support or GA readiness; see the [SPIFFE operations guide](docs/spiffe-jwt-client-auth.md).
 - **One Rust binary, several storage modes.** Use PostgreSQL for shared production state and clusters, embedded SQLite for durable single-node deployments without an external database, or in-memory/JSON backends for development and test rigs. No JVM is required.
 - **Full IAM operations.** SSO, MFA and passkeys, LDAP/Kerberos federation, identity brokering, self-service account management, declarative provisioning, OpenAPI export, audit events, metrics, and health probes are included under Apache-2.0.
 - **Measured and reproducible.** Benchmarks cover throughput, latency, memory, storage, and agentic workloads against Keycloak 26.7. The [methodology and current results](docs/PERFORMANCE.md) are public, including limitations and scenarios where behavior differs.
@@ -125,6 +126,7 @@ The workspace contains **10 library crates plus the `issuerd` binary**, with a s
 | [Operations documentation](docs/README.md) | Installation, configuration, provisioning, deployment, administration, federation, security, backup, and troubleshooting |
 | [Getting started](docs/getting-started.md) | Local installation, first login, and a verified first token |
 | [Configuration](docs/configuration.md) | Server, storage, TLS, cache, cluster, SMTP, and environment settings |
+| [SPIFFE JWT-SVID client authentication](docs/spiffe-jwt-client-auth.md) | Preview workload identity, bundle trust, replay/cache policy, and rollback |
 | [MCP server](docs/mcp-server.md) | The 71-tool surface, resources, scopes, roles, and client operation |
 | [Exact-operation approval](docs/mcp-exact-operation-approval.md) | Canonical approval, atomic execution, and replay reconciliation |
 | [OpenID conformance](docs/openid-conformance.md) | Certification boundaries, hosted submissions, and self-hosted evidence |
