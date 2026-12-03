@@ -217,6 +217,44 @@ mod tests {
             .is_err());
     }
 
+    #[tokio::test]
+    async fn unique_marker_expires_after_remaining_acceptance_window() {
+        let realm = RealmId::new("realm-1").unwrap();
+        let guard = SpiffeReplayGuard::new(Arc::new(InMemoryCache::new()));
+        guard
+            .consume(
+                &realm,
+                &client("client-1"),
+                &provider(true),
+                &claims(970, Some("once")),
+                1_000,
+            )
+            .await
+            .unwrap();
+        assert!(guard
+            .consume(
+                &realm,
+                &client("client-1"),
+                &provider(true),
+                &claims(970, Some("once")),
+                1_000,
+            )
+            .await
+            .is_err());
+
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        guard
+            .consume(
+                &realm,
+                &client("client-1"),
+                &provider(true),
+                &claims(1_060, Some("once")),
+                1_031,
+            )
+            .await
+            .unwrap();
+    }
+
     struct FailingCache;
 
     #[async_trait::async_trait]
