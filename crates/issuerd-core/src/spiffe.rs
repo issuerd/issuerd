@@ -157,28 +157,10 @@ fn validate_workload_path(path: &str) -> Result<(), IssuerdError> {
         if segment.is_empty() || matches!(segment, "." | "..") {
             return Err(invalid("SPIFFE ID workload path contains an empty or dot segment"));
         }
-        if !segment.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(
-                    byte,
-                    b'-' | b'.'
-                        | b'_'
-                        | b'~'
-                        | b'!'
-                        | b'$'
-                        | b'&'
-                        | b'\''
-                        | b'('
-                        | b')'
-                        | b'*'
-                        | b'+'
-                        | b','
-                        | b';'
-                        | b'='
-                        | b':'
-                        | b'@'
-                )
-        }) {
+        if !segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+        {
             return Err(invalid(
                 "SPIFFE ID workload path contains a forbidden or non-ASCII character",
             ));
@@ -376,7 +358,7 @@ mod tests {
             "spiffe://example.org/workload",
             "spiffe://prod.example.org/ns/payments/sa/api",
             "spiffe://prod_example-9/Workload",
-            "spiffe://example.org/ns/payments:api@v1!$&'()*+,;=~",
+            "spiffe://example.org/ns/payments.api_v1-test",
         ] {
             let id = SpiffeId::new(value).unwrap();
             assert_eq!(id.as_str(), value);
@@ -389,6 +371,16 @@ mod tests {
         assert!(
             trust_domain.contains(&SpiffeId::new("spiffe://prod.example.org/ns/payments").unwrap())
         );
+    }
+
+    #[test]
+    fn workload_paths_reject_uri_pchar_outside_the_spiffe_grammar() {
+        for forbidden in [
+            '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@',
+        ] {
+            let value = format!("spiffe://example.org/workload{forbidden}");
+            assert!(SpiffeId::new(&value).is_err(), "accepted invalid ID: {value}");
+        }
     }
 
     #[test]
@@ -556,7 +548,7 @@ mod tests {
         #[test]
         fn generated_canonical_ids_roundtrip(
             host in "[a-z0-9._-]{1,64}",
-            path in "[A-Za-z0-9._~-]{1,64}"
+            path in "[A-Za-z0-9._-]{1,64}"
         ) {
             let value = format!("spiffe://{host}/workload-{path}");
             let id = SpiffeId::new(value).unwrap();
