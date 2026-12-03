@@ -123,15 +123,16 @@ pub async fn discovery_handler(
     match state.resolve_realm(&realm_name).await {
         Ok(Some(realm)) => {
             // Pre-rendered body cache: the document is a pure function of
-            // the realm row + the active signing-key set (see
-            // `discovery_cache`); validated per request, so realm edits and
-            // key rotations take effect immediately.
+            // the realm row, active signing-key set, and SPIFFE capability
+            // (see `discovery_cache`); validated per request, so realm edits,
+            // key rotations, and capability changes take effect immediately.
             let keyset_gen = state.keyset_generation.load(std::sync::atomic::Ordering::Relaxed);
             if let Some(body) = crate::discovery_cache::read(&state, &realm, keyset_gen).await {
                 return raw_json_response(body);
             }
             let mut discovery =
-                DiscoveryResponse::for_realm(&state.config.issuer_url, realm.name.as_str());
+                DiscoveryResponse::for_realm(&state.config.issuer_url, realm.name.as_str())
+                    .with_spiffe_client_auth(state.config.spiffe.enabled);
             // RFC 9126 §5: advertise the realm's PAR policy (default false).
             discovery.require_pushed_authorization_requests =
                 crate::routes::par::realm_requires_par(&realm);
