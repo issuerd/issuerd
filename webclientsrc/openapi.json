@@ -12033,6 +12033,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict - provider alias is referenced by a client",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -12098,6 +12108,16 @@
           },
           "404": {
             "description": "Realm or identity provider not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict - provider is referenced by a client",
             "content": {
               "application/json": {
                 "schema": {
@@ -12518,7 +12538,7 @@
           "Identity Providers"
         ],
         "summary": "Test an identity provider configuration",
-        "description": "Validates the broker configuration and, when OIDC discovery is enabled, fetches and parses the discovery document. Requires `manage-realm` role.",
+        "description": "Validates a broker or SPIFFE provider configuration, fetching OIDC discovery or the SPIFFE bundle when applicable. Requires `manage-realm` role.",
         "operationId": "test_idp_connection",
         "parameters": [
           {
