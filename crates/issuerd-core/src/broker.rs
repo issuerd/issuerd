@@ -88,6 +88,16 @@ pub trait BrokerClient: Send + Sync {
     /// GET a URL and parse the response body as JSON (discovery, JWKS).
     async fn get_json(&self, url: &str) -> Result<serde_json::Value, IssuerdError>;
 
+    /// GET a SPIFFE bundle over CA-verified HTTPS with no redirects and a
+    /// bounded response body. The caller performs policy-specific key selection.
+    ///
+    /// The default deliberately does not delegate to [`BrokerClient::get_json`]:
+    /// external implementations must opt in to the stricter transport contract.
+    async fn get_spiffe_bundle(&self, url: &str) -> Result<serde_json::Value, IssuerdError> {
+        let _ = url;
+        Err(IssuerdError::UnsupportedOperation)
+    }
+
     /// POST an `application/x-www-form-urlencoded` body to the token endpoint.
     /// When `basic_auth` is `Some((client_id, client_secret))`, credentials
     /// travel in the Authorization header (`client_secret_basic`); otherwise
@@ -924,6 +934,10 @@ mod tests {
         assert_eq!(value, serde_json::json!({"fetched": "https://idp.example.com/jwks"}));
         let text = client.get_text_ssrf_guarded("https://idp.example.com/obj.jwt").await.unwrap();
         assert_eq!(text, "fetched:https://idp.example.com/obj.jwt");
+        assert!(matches!(
+            client.get_spiffe_bundle("https://idp.example.com/bundle").await,
+            Err(IssuerdError::UnsupportedOperation)
+        ));
     }
 
     #[test]
