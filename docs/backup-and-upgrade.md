@@ -252,7 +252,7 @@ Because signing keys are restored with the database, tokens and SSO sessions iss
 
 ## Schema migrations
 
-Issuerd manages PostgreSQL with embedded, numbered SQL migrations in `crates/issuerd-storage/migrations/` and SQLite with an independent, mirrored sequence in `crates/issuerd-storage/migrations-sqlite/` (PostgreSQL through `019_webhooks.sql`, SQLite through `020_webhooks.sql`):
+Issuerd manages PostgreSQL with embedded, numbered SQL migrations in `crates/issuerd-storage/migrations/` and SQLite with an independent, mirrored sequence in `crates/issuerd-storage/migrations-sqlite/` (PostgreSQL through `020_federated_subject_index.sql`, SQLite through `021_federated_subject_index.sql`):
 
 - Migrations are compiled into the binary and **applied automatically at startup** (`sqlx::migrate!`, invoked from `ServerState::from_config` and each SQL backend's `run_migrations`). The `issuerd provision` CLI subcommand runs them too before applying a provision file.
 - Applied migrations are recorded in the database's sqlx migration ledger, so restarts and subsequent boots only run what is new.
@@ -262,6 +262,8 @@ Issuerd manages PostgreSQL with embedded, numbered SQL migrations in `crates/iss
 **Append-only discipline (project policy):** existing migration files are immutable — never edited, renamed, or reordered. Schema changes ship as new, sequentially numbered files, and destructive changes follow expand-and-contract (add the new shape, migrate data, drop the old shape in a later migration). Combined with the additive-only API policy this means:
 
 > **No operator action is needed for schema upgrades.** Starting the new binary migrates the database in place. In a cluster, whichever node starts first after the upgrade applies the pending migrations while older nodes keep running against the additively-extended schema.
+
+**Exception — duplicate federated subjects:** migrations `020_federated_subject_index.sql` (PostgreSQL) and `021_federated_subject_index.sql` (SQLite) refuse to create the new unique index when two clients in one realm have the same `jwt.credential.sub`. Use the Admin API to remove or correct every duplicate mapping before restarting the upgrade. The failed preflight releases PostgreSQL's advisory lock, so cleanup and restart are not blocked. Runtime duplicate-subject ambiguity remains rejected even for older data.
 
 ## Upgrading Issuerd
 

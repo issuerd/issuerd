@@ -240,13 +240,31 @@ async fn create_subject_client(
     realm: &Realm,
     public_id: &str,
     subject: &str,
-) {
+) -> Result<(), IssuerdError> {
     let mut client = test_client(&realm.id);
     client.client_id = ClientIdentifier::new(public_id).unwrap();
     client
         .attributes
         .insert(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.into(), subject.into());
-    storage.create_client(&realm.id, &client).await.unwrap();
+    storage.create_client(&realm.id, &client).await
+}
+
+pub(crate) async fn delete_subject_client(storage: &dyn Storage, realm: &Realm, public_id: &str) {
+    let realm = storage.get_realm_by_name(realm.name.as_str()).await.unwrap().unwrap();
+    let identifier = ClientIdentifier::new(public_id).unwrap();
+    let client = storage.get_client_by_client_id(&realm.id, &identifier).await.unwrap().unwrap();
+    storage.delete_client(&realm.id, &client.id).await.unwrap();
+}
+
+pub(crate) async fn assert_duplicate_federated_subject_rejected(storage: &dyn Storage) {
+    const SUBJECT: &str = "spiffe://prod.example.org/ns/Workload";
+    let realm = test_realm();
+    let realm = storage.get_realm_by_name(realm.name.as_str()).await.unwrap().unwrap();
+    let error = create_subject_client(storage, &realm, "exact-2", SUBJECT).await;
+    assert!(error.is_err());
+    let found = storage.find_clients_by_federated_subject(&realm.id, SUBJECT).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].client_id.as_str(), "exact-1");
 }
 
 pub(crate) async fn assert_federated_subject_lookup(storage: &dyn Storage) {
@@ -257,15 +275,17 @@ pub(crate) async fn assert_federated_subject_lookup(storage: &dyn Storage) {
     other_realm.name = RealmName::new("other-realm").unwrap();
     storage.create_realm(&other_realm).await.unwrap();
 
-    create_subject_client(storage, &other_realm, "other-realm", SUBJECT).await;
+    create_subject_client(storage, &other_realm, "other-realm", SUBJECT)
+        .await
+        .unwrap();
     for (public_id, subject) in [
         ("case-variant", "spiffe://prod.example.org/ns/workload"),
         ("path-child", "spiffe://prod.example.org/ns/Workload/child"),
         ("other-subject", "spiffe://prod.example.org/ns/other"),
     ] {
-        create_subject_client(storage, &realm, public_id, subject).await;
+        create_subject_client(storage, &realm, public_id, subject).await.unwrap();
     }
-    create_subject_client(storage, &realm, "exact-1", SUBJECT).await;
+    create_subject_client(storage, &realm, "exact-1", SUBJECT).await.unwrap();
 
     let found = storage.find_clients_by_federated_subject(&realm.id, SUBJECT).await.unwrap();
     assert_eq!(found.len(), 1);
@@ -282,7 +302,7 @@ pub(crate) async fn assert_federated_subject_lookup(storage: &dyn Storage) {
         .unwrap()
         .is_empty());
 
-    create_subject_client(storage, &realm, "exact-2", SUBJECT).await;
+    create_subject_client(storage, &realm, "exact-2", SUBJECT).await.unwrap();
     assert_eq!(
         storage
             .find_clients_by_federated_subject(&realm.id, SUBJECT)
@@ -291,7 +311,7 @@ pub(crate) async fn assert_federated_subject_lookup(storage: &dyn Storage) {
             .len(),
         2
     );
-    create_subject_client(storage, &realm, "exact-3", SUBJECT).await;
+    create_subject_client(storage, &realm, "exact-3", SUBJECT).await.unwrap();
     let capped = storage.find_clients_by_federated_subject(&realm.id, SUBJECT).await.unwrap();
     assert_eq!(capped.len(), 2);
     assert!(capped.iter().all(|client| {

@@ -3017,8 +3017,38 @@ mod tests {
     // ------------------------------------------------------------------
     #[tokio::test]
     async fn sqlite_federated_subject_lookup_contract() {
-        let (storage, _tempdir) = setup_sqlite().await;
+        let (storage, dir) = setup_sqlite().await;
+        sqlx::query("DROP INDEX IF EXISTS clients_federated_subject_unique")
+            .execute(storage.pool())
+            .await
+            .unwrap();
         assert_federated_subject_lookup(&storage).await;
+
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 21")
+            .execute(storage.pool())
+            .await
+            .unwrap();
+        assert!(storage.run_migrations().await.is_err());
+        delete_subject_client(&storage, &test_realm(), "exact-2").await;
+        delete_subject_client(&storage, &test_realm(), "exact-3").await;
+        storage.run_migrations().await.unwrap();
+
+        storage.close().await;
+        let storage = SqliteStorage::connect(&dir.path().join("issuerd.db")).await.unwrap();
+        storage.run_migrations().await.unwrap();
+        assert_duplicate_federated_subject_rejected(&storage).await;
+        let realm = storage.get_realm_by_name(test_realm().name.as_str()).await.unwrap().unwrap();
+        let plan = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT * FROM clients WHERE realm_id = ?1 AND json_extract(attributes, '$.\"jwt.credential.sub\"') = ?2 LIMIT 2",
+        )
+        .bind(to_uuid(realm.id.as_ref()).unwrap())
+        .bind("spiffe://prod.example.org/ns/Workload")
+        .fetch_all(storage.pool())
+        .await
+        .unwrap();
+        assert!(plan.iter().any(|row| {
+            sqlx::Row::get::<String, _>(row, "detail").contains("clients_federated_subject_unique")
+        }));
     }
 
     #[tokio::test]
@@ -4356,7 +4386,7 @@ mod tests {
             .fetch_one(storage.pool())
             .await
             .unwrap();
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
     }
 
     #[tokio::test]

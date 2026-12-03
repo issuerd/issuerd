@@ -21,7 +21,7 @@ This guide configures Issuerd to accept SPIFFE JWT-SVIDs as OAuth client asserti
 - The assertion audience must be exactly the canonical realm issuer as its only value. Token, PAR, CIBA, device, revocation, and introspection endpoint URLs are not alternate audiences.
 - A JWT-SVID is a bearer assertion. TLS, exact audience, short lifetime, and optional unique `jti` are the replay controls. DPoP protects the resulting access token; it does not prove possession of the SVID or prevent an attacker from using a stolen SVID with a new DPoP key.
 - Open and token-gated dynamic client registration reject both `spiffe_jwt` and `federated-jwt` and strip `jwt.credential.*`. Configure trust through Admin REST, declarative provisioning, or a validated Keycloak partial import, not DCR.
-- Reverse-subject lookup currently scans JSON attributes with a two-row ambiguity cap rather than a dedicated expression index. Exact duplicate subjects are rejected at runtime. Large-realm performance and an indexing decision are required before GA.
+- PostgreSQL and SQLite use partial unique expression indexes for exact federated-subject lookup. Duplicate-preflight checks require cleanup before migration; legacy duplicate ambiguity remains rejected at runtime. In-memory and JSON backends preserve the same two-row ambiguity detection contract.
 
 ## Server and provider configuration
 
