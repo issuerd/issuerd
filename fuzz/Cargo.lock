@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "issuerd-core"
-version = "0.2.10"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "issuerd-protocol"
-version = "0.2.10"
+version = "0.3.0"
 dependencies = [
  "base64",
  "issuerd-core",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "issuerd-token"
-version = "0.2.10"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
