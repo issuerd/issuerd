@@ -218,6 +218,9 @@ pub mod tests {
             token_issuer: Arc::new(StubTokenIssuer::new()),
             signing_key_reload: Arc::new(|| {}),
             mcp_enabled: false,
+            spiffe_enabled: false,
+            spiffe_max_assertion_lifetime_secs:
+                issuerd_core::spiffe::DEFAULT_MAX_ASSERTION_LIFETIME_SECS,
             base_url: "http://localhost:8080".to_string(),
             email_bundle: None,
             available_locales,

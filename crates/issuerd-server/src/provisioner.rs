@@ -73,6 +73,24 @@ impl Provisioner {
         base_url: &str,
         mcp_enabled: bool,
     ) -> Result<(), issuerd_core::IssuerdError> {
+        self.apply_once_with_capabilities(
+            storage,
+            base_url,
+            mcp_enabled,
+            issuerd_core::spiffe::DEFAULT_MAX_ASSERTION_LIFETIME_SECS,
+            None,
+        )
+        .await
+    }
+
+    pub async fn apply_once_with_capabilities(
+        &self,
+        storage: &dyn Storage,
+        base_url: &str,
+        mcp_enabled: bool,
+        spiffe_max_assertion_lifetime_secs: u64,
+        cache: Option<&dyn issuerd_core::DistributedCache>,
+    ) -> Result<(), issuerd_core::IssuerdError> {
         let marker = self.config.marker_name();
 
         // Claim the marker atomically *before* applying: a concurrent first
@@ -97,6 +115,8 @@ impl Provisioner {
             self.apply_groups(storage).await?;
             self.apply_users(storage).await?;
             self.apply_identity_providers(storage).await?;
+            self.validate_spiffe_configuration(storage, spiffe_max_assertion_lifetime_secs, cache)
+                .await?;
             self.apply_webhooks(storage).await?;
             self.apply_flow_configs(storage).await?;
             storage.set_provision_marker(marker, "applied").await
@@ -337,12 +357,12 @@ impl Provisioner {
             let mut client_roles = HashMap::new();
             for (client_id, names) in &p.client_roles {
                 let Ok(identifier) = ClientIdentifier::new(client_id) else {
-                    warn!(realm = %p.realm, group = %p.name, client = %client_id, "invalid client_id; skipping group mapping");
+                    warn!(realm = %p.realm, group = %p.name, client = %crate::spiffe_client::pseudonymous_client_id(client_id), "invalid client_id; skipping group mapping");
                     continue;
                 };
                 let Some(client) = storage.get_client_by_client_id(&realm_id, &identifier).await?
                 else {
-                    warn!(realm = %p.realm, group = %p.name, client = %client_id, "client not found; skipping group mapping");
+                    warn!(realm = %p.realm, group = %p.name, client = %crate::spiffe_client::pseudonymous_client_id(client_id), "client not found; skipping group mapping");
                     continue;
                 };
                 let mut resolved = Vec::new();
@@ -358,7 +378,7 @@ impl Provisioner {
                             ))
                         })?);
                     } else {
-                        warn!(realm = %p.realm, group = %p.name, client = %client_id, role = %role_name, "client role not found; skipping group mapping");
+                        warn!(realm = %p.realm, group = %p.name, client = %client.log_label(), role = %role_name, "client role not found; skipping group mapping");
                     }
                 }
                 if !resolved.is_empty() {
@@ -399,24 +419,30 @@ impl Provisioner {
         let mut service_account_jobs: Vec<(&ProvisionClient, ClientId, RealmId)> = Vec::new();
         for p in &self.config.clients {
             let realm_id = self.resolve_realm_id(storage, &p.realm).await?;
-            let client_id = ClientIdentifier::new(&p.client_id).map_err(|e| {
-                issuerd_core::IssuerdError::ServerError(format!("client '{}': {e}", p.client_id))
+            let client_id = ClientIdentifier::new(&p.client_id).map_err(|_| {
+                issuerd_core::IssuerdError::InvalidRequest(
+                    "invalid provision client identifier".to_string(),
+                )
             })?;
 
-            if storage.get_client_by_client_id(&realm_id, &client_id).await?.is_some() {
-                warn!(realm = %p.realm, client = %p.client_id, "client already exists; skipping");
+            if let Some(existing) = storage.get_client_by_client_id(&realm_id, &client_id).await? {
+                warn!(realm = %p.realm, client = %existing.log_label(), "client already exists; skipping");
                 continue;
             }
             issuerd_core::validate_no_default_mcp_scopes(&p.default_scopes, mcp_enabled)?;
 
+            let internal_id = ClientId::new(issuerd_core::utils::generate_id()).unwrap();
+            let authenticator =
+                p.client_authenticator_type.unwrap_or(ClientAuthenticatorType::ClientSecret);
+            let log_label = Client::log_label_for(authenticator, &internal_id, &client_id);
             let wants_service_account_roles = !p.service_account_realm_roles.is_empty()
                 || !p.service_account_client_roles.is_empty();
             if wants_service_account_roles && !p.service_accounts_enabled {
-                info!(realm = %p.realm, client = %p.client_id, "service-account roles requested; enabling service_accounts_enabled");
+                info!(realm = %p.realm, client = %log_label, "service-account roles requested; enabling service_accounts_enabled");
             }
 
             let secret = p.secret.clone().or_else(|| {
-                if p.public_client {
+                if p.public_client || authenticator == ClientAuthenticatorType::FederatedJwt {
                     None
                 } else {
                     Some(issuerd_core::utils::generate_id())
@@ -424,7 +450,7 @@ impl Provisioner {
             });
 
             let client = Client {
-                id: ClientId::new(issuerd_core::utils::generate_id()).unwrap(),
+                id: internal_id,
                 realm_id,
                 client_id,
                 name: p.name.as_ref().and_then(|n| DisplayName::new(n).ok()),
@@ -433,7 +459,7 @@ impl Provisioner {
                 protocol: ClientProtocol::OpenIdConnect,
                 public_client: p.public_client,
                 bearer_only: p.bearer_only,
-                client_authenticator_type: ClientAuthenticatorType::ClientSecret,
+                client_authenticator_type: authenticator,
                 secret,
                 redirect_uris: p
                     .redirect_uris
@@ -441,7 +467,7 @@ impl Provisioner {
                     .filter_map(|u| match RedirectUri::new(u) {
                         Ok(uri) => Some(uri),
                         Err(e) => {
-                            warn!(realm = %p.realm, client = %p.client_id, uri = %u, error = %e, "invalid redirect URI in provision config; dropping");
+                            warn!(realm = %p.realm, client = %log_label, uri = %u, error = %e, "invalid redirect URI in provision config; dropping");
                             None
                         }
                     })
@@ -452,7 +478,7 @@ impl Provisioner {
                     .filter_map(|o| match WebOrigin::new(o) {
                         Ok(origin) => Some(origin),
                         Err(e) => {
-                            warn!(realm = %p.realm, client = %p.client_id, origin = %o, error = %e, "invalid web origin in provision config; dropping");
+                            warn!(realm = %p.realm, client = %log_label, origin = %o, error = %e, "invalid web origin in provision config; dropping");
                             None
                         }
                     })
@@ -479,7 +505,7 @@ impl Provisioner {
             };
 
             storage.create_client(&client.realm_id, &client).await?;
-            info!(realm = %p.realm, client = %p.client_id, "provisioned client");
+            info!(realm = %p.realm, client = %client.log_label(), "provisioned client");
 
             if wants_service_account_roles {
                 service_account_jobs.push((p, client.id.clone(), client.realm_id.clone()));
@@ -504,29 +530,29 @@ impl Provisioner {
         realm_id: &RealmId,
     ) -> Result<(), issuerd_core::IssuerdError> {
         let Some(client) = storage.get_client(realm_id, client_id).await? else {
-            warn!(realm = %p.realm, client = %p.client_id, "provisioned client missing; skipping service-account roles");
+            warn!(realm = %p.realm, client = %client_id, "provisioned client missing; skipping service-account roles");
             return Ok(());
         };
         let user =
             issuerd_core::service_account::ensure_service_account_user(storage, realm_id, &client)
                 .await?;
-        info!(realm = %p.realm, client = %p.client_id, "provisioned service-account user");
+        info!(realm = %p.realm, client = %client.log_label(), "provisioned service-account user");
 
         for role_name in &p.service_account_realm_roles {
             if let Some(role) = storage.get_role_by_name(realm_id, role_name).await? {
                 storage.add_user_realm_role(realm_id, &user.id, &role.id).await?;
             } else {
-                warn!(realm = %p.realm, client = %p.client_id, role = %role_name, "role not found; skipping service-account assignment");
+                warn!(realm = %p.realm, client = %client.log_label(), role = %role_name, "role not found; skipping service-account assignment");
             }
         }
 
         for (target_client_id, role_names) in &p.service_account_client_roles {
             let Ok(identifier) = ClientIdentifier::new(target_client_id) else {
-                warn!(realm = %p.realm, client = %p.client_id, target_client = %target_client_id, "invalid client_id; skipping service-account assignment");
+                warn!(realm = %p.realm, client = %client.log_label(), target_client = %crate::spiffe_client::pseudonymous_client_id(target_client_id), "invalid client_id; skipping service-account assignment");
                 continue;
             };
             let Some(target) = storage.get_client_by_client_id(realm_id, &identifier).await? else {
-                warn!(realm = %p.realm, client = %p.client_id, target_client = %target_client_id, "client not found; skipping service-account assignment");
+                warn!(realm = %p.realm, client = %client.log_label(), target_client = %crate::spiffe_client::pseudonymous_client_id(target_client_id), "client not found; skipping service-account assignment");
                 continue;
             };
             for role_name in role_names {
@@ -535,7 +561,7 @@ impl Provisioner {
                 {
                     storage.add_user_client_role(realm_id, &user.id, &role.id).await?;
                 } else {
-                    warn!(realm = %p.realm, client = %p.client_id, target_client = %target_client_id, role = %role_name, "client role not found; skipping service-account assignment");
+                    warn!(realm = %p.realm, client = %client.log_label(), target_client = %target.log_label(), role = %role_name, "client role not found; skipping service-account assignment");
                 }
             }
         }
@@ -656,6 +682,112 @@ impl Provisioner {
 
             storage.create_identity_provider(&realm_id, &idp).await?;
             info!(realm = %p.realm, alias = %p.alias, "provisioned identity provider");
+        }
+        Ok(())
+    }
+
+    async fn validate_spiffe_configuration(
+        &self,
+        storage: &dyn Storage,
+        max_assertion_lifetime_secs: u64,
+        cache: Option<&dyn issuerd_core::DistributedCache>,
+    ) -> Result<(), issuerd_core::IssuerdError> {
+        let has_spiffe = self
+            .config
+            .identity_providers
+            .iter()
+            .any(|provider| provider.provider_id == issuerd_core::spiffe::SPIFFE_PROVIDER_ID)
+            || self.config.clients.iter().any(|client| {
+                client.client_authenticator_type == Some(ClientAuthenticatorType::FederatedJwt)
+            });
+        if !has_spiffe {
+            return Ok(());
+        }
+        for provider in self
+            .config
+            .identity_providers
+            .iter()
+            .filter(|provider| provider.provider_id == issuerd_core::spiffe::SPIFFE_PROVIDER_ID)
+        {
+            issuerd_core::spiffe::SpiffeProviderConfig::parse(
+                &provider.config,
+                max_assertion_lifetime_secs,
+            )?;
+        }
+        for provisioned in self.config.clients.iter().filter(|client| {
+            client.client_authenticator_type == Some(ClientAuthenticatorType::FederatedJwt)
+        }) {
+            let realm_id = self.resolve_realm_id(storage, &provisioned.realm).await?;
+            let identifier = ClientIdentifier::new(&provisioned.client_id).map_err(|_| {
+                issuerd_core::IssuerdError::InvalidRequest(
+                    "invalid provision client identifier".to_string(),
+                )
+            })?;
+            let mut candidate = storage
+                .get_client_by_client_id(&realm_id, &identifier)
+                .await?
+                .ok_or_else(|| {
+                    issuerd_core::IssuerdError::ServerError(
+                        "provisioned SPIFFE client is missing after creation".to_string(),
+                    )
+                })?;
+            candidate.enabled = provisioned.enabled;
+            candidate.public_client = provisioned.public_client;
+            candidate.client_authenticator_type = ClientAuthenticatorType::FederatedJwt;
+            candidate.attributes = provisioned.attributes.clone();
+            issuerd_core::spiffe::validate_spiffe_client(
+                storage,
+                &realm_id,
+                &candidate,
+                Some(&candidate.id),
+                max_assertion_lifetime_secs,
+            )
+            .await?;
+        }
+
+        let Some(cache) = cache else {
+            return Ok(());
+        };
+        for provider in self
+            .config
+            .identity_providers
+            .iter()
+            .filter(|provider| provider.provider_id == issuerd_core::spiffe::SPIFFE_PROVIDER_ID)
+        {
+            let realm_id = self.resolve_realm_id(storage, &provider.realm).await?;
+            if let Some(stored) = storage
+                .get_identity_provider_by_alias(&realm_id, &provider.alias)
+                .await?
+                .filter(|provider| {
+                    provider.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID
+                })
+            {
+                cache
+                    .delete(&issuerd_core::spiffe::spiffe_bundle_cache_key(&realm_id, &stored))
+                    .await?;
+                cache
+                    .delete(&issuerd_core::spiffe::spiffe_bundle_kid_miss_cache_key(
+                        &realm_id, &stored,
+                    ))
+                    .await?;
+                cache
+                    .delete(&issuerd_core::spiffe::spiffe_bundle_fetch_failure_cache_key(
+                        &realm_id, &stored,
+                    ))
+                    .await?;
+            }
+        }
+        for client in &self.config.clients {
+            if let Some(subject) =
+                client.attributes.get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+            {
+                let realm_id = self.resolve_realm_id(storage, &client.realm).await?;
+                cache
+                    .delete(&issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(
+                        &realm_id, subject,
+                    ))
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -979,8 +1111,9 @@ fn parse_requirement(raw: &str) -> Result<Requirement, issuerd_core::IssuerdErro
 mod tests {
     use super::*;
     use issuerd_core::{
-        CredentialType, Pagination, ProvisionClient, ProvisionFlowConfig, ProvisionFlowStage,
-        ProvisionGroup, ProvisionIdentityProvider, ProvisionRealm, ProvisionRole, ProvisionUser,
+        CredentialType, DistributedCache, Pagination, ProvisionClient, ProvisionFlowConfig,
+        ProvisionFlowStage, ProvisionGroup, ProvisionIdentityProvider, ProvisionRealm,
+        ProvisionRole, ProvisionUser,
     };
     use issuerd_storage::InMemoryStorage;
     use std::io::Write;
@@ -1036,6 +1169,7 @@ mod tests {
                     enabled: true,
                     public_client: false,
                     bearer_only: false,
+                    client_authenticator_type: None,
                     secret: None,
                     redirect_uris: vec!["http://localhost:3000/callback".to_string()],
                     web_origins: vec!["http://localhost:3000".to_string()],
@@ -1062,6 +1196,7 @@ mod tests {
                     enabled: true,
                     public_client: true,
                     bearer_only: false,
+                    client_authenticator_type: None,
                     secret: None,
                     redirect_uris: vec!["http://localhost:3000/callback".to_string()],
                     web_origins: vec![],
@@ -1882,6 +2017,161 @@ users:
             .unwrap()
             .expect("admin-cli should be provisioned");
         assert!(admin_cli.public_client);
+    }
+    fn spiffe_provision_config() -> ProvisionConfig {
+        let mut config = sample_config();
+        config.clients.truncate(1);
+        let client = &mut config.clients[0];
+        client.client_id = "payments-api".to_string();
+        client.client_authenticator_type = Some(ClientAuthenticatorType::FederatedJwt);
+        client.service_accounts_enabled = true;
+        client.attributes = HashMap::from([
+            (
+                issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+                "spire".to_string(),
+            ),
+            (
+                issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(),
+                "spiffe://example.org/ns/payments/sa/api".to_string(),
+            ),
+        ]);
+        config.identity_providers.push(ProvisionIdentityProvider {
+            realm: "testrealm".to_string(),
+            alias: "spire".to_string(),
+            provider_id: "spiffe".to_string(),
+            enabled: true,
+            config: HashMap::from([
+                ("trustDomain".to_string(), "spiffe://example.org".to_string()),
+                (
+                    "bundleEndpoint".to_string(),
+                    "https://spire.example.org/bundle.json".to_string(),
+                ),
+            ]),
+            mappers: vec![],
+        });
+        config.identity_providers.retain(|provider| provider.provider_id == "spiffe");
+        config
+    }
+
+    #[tokio::test]
+    async fn spiffe_provisioning_preserves_mapping_and_invalidates_cache() {
+        let storage = InMemoryStorage::new();
+        let realm = Realm {
+            id: RealmId::new("realm-1").unwrap(),
+            name: RealmName::new("testrealm").unwrap(),
+            ..Default::default()
+        };
+        storage.create_realm(&realm).await.unwrap();
+        let provider = IdentityProviderConfig {
+            id: IdentityProviderId::new("spire-id").unwrap(),
+            alias: Alias::new("spire").unwrap(),
+            provider_id: issuerd_core::ProviderId::new("spiffe"),
+            enabled: true,
+            config: spiffe_provision_config().identity_providers[0].config.clone(),
+        };
+        storage.create_identity_provider(&realm.id, &provider).await.unwrap();
+        let cache = issuerd_cluster::InMemoryCache::new();
+        let bundle_key = issuerd_core::spiffe::spiffe_bundle_cache_key(&realm.id, &provider);
+        let cooldown_key =
+            issuerd_core::spiffe::spiffe_bundle_kid_miss_cache_key(&realm.id, &provider);
+        let failure_key =
+            issuerd_core::spiffe::spiffe_bundle_fetch_failure_cache_key(&realm.id, &provider);
+        let subject_key = issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(
+            &realm.id,
+            "spiffe://example.org/ns/payments/sa/api",
+        );
+        for key in [&bundle_key, &cooldown_key, &failure_key, &subject_key] {
+            cache.set(key, vec![1], None).await.unwrap();
+        }
+
+        let provisioner = Provisioner {
+            config: spiffe_provision_config(),
+        };
+        provisioner
+            .apply_once_with_capabilities(
+                &storage,
+                "http://localhost:8080",
+                false,
+                600,
+                Some(&cache),
+            )
+            .await
+            .unwrap();
+        let client = storage
+            .get_client_by_client_id(&realm.id, &ClientIdentifier::new("payments-api").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(client.client_authenticator_type, ClientAuthenticatorType::FederatedJwt);
+        assert_eq!(client.secret, None);
+        assert!(client.service_accounts_enabled);
+        assert_eq!(
+            client
+                .attributes
+                .get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+                .map(String::as_str),
+            Some("spiffe://example.org/ns/payments/sa/api")
+        );
+        assert!(!client.log_label().contains("payments-api"));
+        for key in [&bundle_key, &cooldown_key, &failure_key, &subject_key] {
+            assert_eq!(cache.get(key).await.unwrap(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn spiffe_provisioning_rejects_invalid_trust_references() {
+        let mut wrong_domain = spiffe_provision_config();
+        wrong_domain.identity_providers[0]
+            .config
+            .insert("trustDomain".to_string(), "spiffe://other.example".to_string());
+        let storage = InMemoryStorage::new();
+        let provisioner = Provisioner {
+            config: wrong_domain,
+        };
+        assert!(matches!(
+            provisioner.apply_once(&storage, "http://localhost:8080").await,
+            Err(issuerd_core::IssuerdError::InvalidRequest(_))
+        ));
+
+        let mut missing_provider = spiffe_provision_config();
+        missing_provider.identity_providers.clear();
+        let storage = InMemoryStorage::new();
+        let provisioner = Provisioner {
+            config: missing_provider,
+        };
+        assert!(matches!(
+            provisioner.apply_once(&storage, "http://localhost:8080").await,
+            Err(issuerd_core::IssuerdError::InvalidRequest(_))
+        ));
+
+        let mut excessive_lifetime = spiffe_provision_config();
+        excessive_lifetime.identity_providers[0]
+            .config
+            .insert("federatedClientAssertionMaxExpiration".to_string(), "301".to_string());
+        let storage = InMemoryStorage::new();
+        let provisioner = Provisioner {
+            config: excessive_lifetime,
+        };
+        assert!(matches!(
+            provisioner
+                .apply_once_with_capabilities(&storage, "http://localhost:8080", false, 300, None,)
+                .await,
+            Err(issuerd_core::IssuerdError::InvalidRequest(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn spiffe_provisioning_rejects_duplicate_subjects() {
+        let mut config = spiffe_provision_config();
+        let mut duplicate = config.clients[0].clone();
+        duplicate.client_id = "duplicate-api".to_string();
+        config.clients.push(duplicate);
+        let storage = InMemoryStorage::new();
+        let provisioner = Provisioner { config };
+        assert!(matches!(
+            provisioner.apply_once(&storage, "http://localhost:8080").await,
+            Err(issuerd_core::IssuerdError::Conflict)
+        ));
     }
 }
 

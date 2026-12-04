@@ -29,7 +29,7 @@
 //! attribute, so an RFC 7592 update with the registration access token
 //! re-applies the same policy (and re-stamps the marker) — the token can
 //! never resurrect a stripped attribute. The token-gated path trusts its
-//! admin-minted initial access token and honors every field.
+//! admin-minted initial access token and honors fields outside the global SPIFFE prohibition.
 //!
 //! RFC 7591 request metadata (`client_name`, `grant_types`, `response_types`,
 //! `token_endpoint_auth_method`, `jwks`/`jwks_uri`, the logout metadata, …)
@@ -797,7 +797,7 @@ fn translate_rfc7591_request(mut body: serde_json::Value) -> Result<serde_json::
 /// Payload vetting for registration creates. The open (unauthenticated)
 /// endpoint applies [`RegistrationPolicy::Open`]; the initial-access-token
 /// gated endpoint trusts the caller (an admin minted the token) and keeps
-/// honoring every field.
+/// honoring fields outside the global SPIFFE prohibition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegistrationPolicy {
     Open,
@@ -825,6 +825,28 @@ const OPEN_REGISTRATION_STRIPPED_ATTRIBUTES: [&str; 8] = [
     client_metadata::ATTR_REQUEST_URIS,
 ];
 
+/// SPIFFE trust roots and workload mappings require Admin/provisioning, never
+/// anonymous or initial-access-token dynamic registration.
+#[allow(clippy::result_large_err)]
+fn enforce_spiffe_registration_policy(rep: &mut ClientRepresentation) -> Result<(), Response> {
+    if rep.client_authenticator_type == Some(issuerd_core::ClientAuthenticatorType::FederatedJwt)
+        || rep
+            .attributes
+            .as_ref()
+            .and_then(|attributes| attributes.get(client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD))
+            .map(String::as_str)
+            == Some("spiffe_jwt")
+    {
+        return Err(invalid_metadata(
+            "SPIFFE client authentication requires administrator provisioning".to_string(),
+        ));
+    }
+    if let Some(attributes) = &mut rep.attributes {
+        attributes.retain(|key, _| !key.starts_with("jwt.credential."));
+    }
+    Ok(())
+}
+
 /// Apply the payload policy of the open (unauthenticated) client
 /// registration endpoint to a parsed representation.
 ///
@@ -832,8 +854,8 @@ const OPEN_REGISTRATION_STRIPPED_ATTRIBUTES: [&str; 8] = [
 /// (`POST /realms/{realm}/clients-registrations/default`). Keycloak gates
 /// the same decisions behind its ClientRegistrationPolicy SPI; this is
 /// Issuerd's fixed equivalent. Write-path only: clients that already exist
-/// are unaffected, and the token-gated and admin registration paths keep
-/// honoring every field.
+/// are unaffected, and these open-only field rules do not apply to the
+/// token-gated or Admin registration paths.
 ///
 /// - the attributes in [`OPEN_REGISTRATION_STRIPPED_ATTRIBUTES`] are
 ///   STRIPPED — and a logout-URI attribute spelling a scriptable or
@@ -897,7 +919,7 @@ fn enforce_open_registration_policy(
         if attributes.len() != before {
             debug!(
                 realm = %realm_id,
-                client_id = %rep.client_id,
+                client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
                 "stripped JWKS/logout attributes on open registration"
             );
         }
@@ -905,7 +927,7 @@ fn enforce_open_registration_policy(
     if rep.service_accounts_enabled == Some(true) {
         debug!(
             realm = %realm_id,
-            client_id = %rep.client_id,
+            client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
             "forcing service_accounts_enabled off on open registration"
         );
     }
@@ -1030,10 +1052,13 @@ async fn register_client(
             );
         }
     };
+    if let Err(resp) = enforce_spiffe_registration_policy(&mut rep) {
+        return resp;
+    }
     // The client-registration policy for the anonymous endpoint lives in
     // `enforce_open_registration_policy` — it strips/forces/rejects the
     // fields an unauthenticated registrant must not control. The
-    // token-gated path is Trusted and skips it entirely.
+    // token-gated path is Trusted and skips these open-only rules.
     if policy == RegistrationPolicy::Open {
         if let Err(resp) =
             enforce_open_registration_policy(&realm.id, &mut rep, state.config.mcp.enabled)
@@ -1049,7 +1074,7 @@ async fn register_client(
     if rep.protocol_mappers.is_some() {
         debug!(
             realm = %realm.id,
-            client_id = %rep.client_id,
+            client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
             "dropping caller-supplied protocol mappers on registration"
         );
         rep.protocol_mappers = None;
@@ -1163,7 +1188,7 @@ async fn register_client(
             Ok(t) => t,
             Err(resp) => return resp,
         };
-    info!(realm = %realm.id, client_id = %client.client_id, "client registered");
+    info!(realm = %realm.id, client_id = %client.log_label(), "client registered");
     build_registration_response(
         &state.config.issuer_url,
         realm.name.as_str(),
@@ -1358,14 +1383,14 @@ async fn authenticate_registration_access(
     let valid =
         stored.is_some_and(|hash| bool::from(provided_hash.as_bytes().ct_eq(hash.as_slice())));
     if !valid {
-        debug!(realm = %realm.id, client_id = %client.client_id, "registration access token mismatch");
+        debug!(realm = %realm.id, client_id = %client.log_label(), "registration access token mismatch");
         return Err(invalid_token_response("invalid registration access token"));
     }
     // An admin-disabled client's registration access token stops working too:
     // these endpoints are not a backdoor around an admin disable. Same
     // uniform 401 — do not reveal which check failed.
     if !client.enabled {
-        debug!(realm = %realm.id, client_id = %client.client_id, "registration access token presented for disabled client");
+        debug!(realm = %realm.id, client_id = %client.log_label(), "registration access token presented for disabled client");
         return Err(invalid_token_response("invalid registration access token"));
     }
     Ok((client, token))
@@ -1541,6 +1566,9 @@ pub async fn update_registered_client_handler(
             );
         }
     };
+    if let Err(resp) = enforce_spiffe_registration_policy(&mut rep) {
+        return resp;
+    }
     // A client created through the open endpoint stays under the open
     // payload policy on update: the registration access token must not
     // resurrect the stripped attributes (JWKS sources, logout URIs,
@@ -1560,7 +1588,7 @@ pub async fn update_registered_client_handler(
     if rep.protocol_mappers.is_some() {
         debug!(
             realm = %realm.id,
-            client_id = %rep.client_id,
+            client_id = %crate::spiffe_client::pseudonymous_client_id(&rep.client_id),
             "dropping caller-supplied protocol mappers on registration update"
         );
         rep.protocol_mappers = None;
@@ -1687,6 +1715,21 @@ pub async fn update_registered_client_handler(
         )
         .await;
     }
+    for client in [&existing, &updated] {
+        if let Some(subject) = client.attributes.get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+        {
+            if let Err(e) =
+                crate::spiffe_client::invalidate_federated_subject(&state, &realm.id, subject).await
+            {
+                warn!(realm = %realm.id, error = %e, "registered client subject invalidation failed");
+                return registration_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    "client subject invalidation failed",
+                );
+            }
+        }
+    }
     audit_registration_event(&state, &realm, OperationType::Update, &updated).await;
     // RFC 7592 §3 / Keycloak: the registration access token rotates on every
     // configuration update; the old one stops working immediately.
@@ -1694,7 +1737,7 @@ pub async fn update_registered_client_handler(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    info!(realm = %realm.id, client_id = %updated.client_id, "registered client updated");
+    info!(realm = %realm.id, client_id = %updated.log_label(), "registered client updated");
     build_registration_response(
         &state.config.issuer_url,
         realm.name.as_str(),
@@ -1737,12 +1780,24 @@ pub async fn delete_registered_client_handler(
         client.client_id.as_ref(),
     )
     .await;
+    if let Some(subject) = client.attributes.get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE) {
+        if let Err(e) =
+            crate::spiffe_client::invalidate_federated_subject(&state, &realm.id, subject).await
+        {
+            warn!(realm = %realm.id, error = %e, "registered client subject invalidation failed");
+            return registration_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "client subject invalidation failed",
+            );
+        }
+    }
     audit_registration_event(&state, &realm, OperationType::Delete, &client).await;
     let _ = state
         .cache
         .delete(&registration_access_cache_key(&realm.id, client.id.as_ref()))
         .await;
-    info!(realm = %realm.id, client_id = %client.client_id, "registered client deleted");
+    info!(realm = %realm.id, client_id = %client.log_label(), "registered client deleted");
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -2310,7 +2365,7 @@ mod tests {
         assert_eq!(
             stored.attributes.get("backchannel_logout_uri").map(String::as_str),
             Some("https://app.example.com/hook"),
-            "the trusted path honors every field"
+            "the trusted path honors fields outside the global SPIFFE prohibition"
         );
         assert!(stored.service_accounts_enabled);
     }

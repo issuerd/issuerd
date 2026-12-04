@@ -418,6 +418,7 @@ async fn import_client(
             )?;
             client.realm_id = realm_id.clone();
             state.storage.create_client(realm_id, &client).await?;
+            crate::spiffe::invalidate_subject(state, realm_id, &client).await?;
             record(summary, ResourceType::Client, name, ImportAction::Added);
         }
         (Some(_), IfResourceExists::Fail) => return Err(conflict("client", &name)),
@@ -432,13 +433,15 @@ async fn import_client(
                 updated.default_scopes.as_slice(),
                 state.mcp_enabled,
             )?;
-            updated.id = existing.id;
-            updated.realm_id = existing.realm_id;
+            updated.id = existing.id.clone();
+            updated.realm_id = existing.realm_id.clone();
             if updated.secret.is_none() {
-                updated.secret = existing.secret;
+                updated.secret = existing.secret.clone();
             }
-            updated.scope_mappings = existing.scope_mappings;
+            updated.scope_mappings = existing.scope_mappings.clone();
             state.storage.update_client(realm_id, &updated).await?;
+            crate::spiffe::invalidate_subject(state, realm_id, &existing).await?;
+            crate::spiffe::invalidate_subject(state, realm_id, &updated).await?;
             record(summary, ResourceType::Client, name, ImportAction::Updated);
         }
     }
@@ -780,6 +783,7 @@ async fn import_idp(
             // The conversion mints a fresh internal id.
             let idp: issuerd_core::IdentityProviderConfig = rep.try_into()?;
             state.storage.create_identity_provider(realm_id, &idp).await?;
+            crate::spiffe::invalidate_provider(state, realm_id, &idp).await?;
             record(summary, ResourceType::IdentityProvider, name, ImportAction::Added);
         }
         (Some(_), IfResourceExists::Fail) => {
@@ -791,8 +795,15 @@ async fn import_idp(
         (Some(existing), IfResourceExists::Overwrite) => {
             // Same preserve rule as `PUT /identity-provider/instances/{alias}`.
             let mut updated: issuerd_core::IdentityProviderConfig = rep.try_into()?;
-            updated.id = existing.id;
+            updated.id = existing.id.clone();
             state.storage.update_identity_provider(realm_id, &updated).await?;
+            let cache_provider =
+                if existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID {
+                    &existing
+                } else {
+                    &updated
+                };
+            crate::spiffe::invalidate_provider(state, realm_id, cache_provider).await?;
             record(summary, ResourceType::IdentityProvider, name, ImportAction::Updated);
         }
     }
@@ -804,7 +815,7 @@ async fn import_idp(
     path = "/admin/realms/{realm}/partialImport",
     tag = "Realms",
     summary = "Partially import realm resources",
-    description = "Imports users, groups, clients, roles, client scopes, scope mappings, user assignments, and identity providers from a realm-partial or full Keycloak export document. `ifResourceExists` (query parameter, or the same field in the body) selects the conflict strategy: `FAIL` (default) stops at the first already-existing resource with 409 naming it — resources imported before the conflict stay imported, there is no transactional rollback; `SKIP` leaves existing resources and their assignments untouched and imports the rest; `OVERWRITE` updates existing resources with the document's fields. Identity matching is name-based: users by username, clients by clientId, realm roles by name, client roles by (clientId, name), client scopes by name, groups by name, and identity providers by alias. Credentials, scope references, role mappings, and composite references are validated before any resource write. Supported Keycloak Argon2id/PBKDF2 password hashes are normalized and imported without a reset; plaintext migration passwords are rejected. OVERWRITE replaces only password/password-history credentials while preserving other credential types. Default/optional client scopes, realm/client role scope mappings, user role/group assignments, group roles, and composite roles are restored in second passes after the catalogs exist. Groups are top-level only (`sub_groups`/`subGroups` is rejected). Requires `manage-realm` role.",
+    description = "Imports users, groups, clients, roles, client scopes, scope mappings, user assignments, and identity providers from a realm-partial or full Keycloak export document. `ifResourceExists` (query parameter, or the same field in the body) selects the conflict strategy: `FAIL` (default) stops at the first already-existing resource with 409 naming it — resources imported before the conflict stay imported, there is no transactional rollback; `SKIP` leaves existing resources and their assignments untouched and imports the rest; `OVERWRITE` updates existing resources with the document's fields. Identity matching is name-based: users by username, clients by clientId, realm roles by name, client roles by (clientId, name), client scopes by name, groups by name, and identity providers by alias. Credentials, scope references, role mappings, composite references, and SPIFFE provider/client trust bindings are validated before any resource write. Supported Keycloak Argon2id/PBKDF2 password hashes are normalized and imported without a reset; plaintext migration passwords are rejected. OVERWRITE replaces only password/password-history credentials while preserving other credential types. Default/optional client scopes, realm/client role scope mappings, user role/group assignments, group roles, and composite roles are restored in second passes after the catalogs exist. Groups are top-level only (`sub_groups`/`subGroups` is rejected). Requires `manage-realm` role.",
     params(
         ("realm" = String, Path, description = "Realm name"),
         PartialImportParams
@@ -834,6 +845,7 @@ pub async fn partial_import(
     let realm_id = realm.id.clone();
     // The query parameter (Keycloak's spelling) wins over the body field.
     let strategy = params.if_resource_exists.or(body.if_resource_exists).unwrap_or_default();
+    crate::spiffe::prevalidate_import(&state, &realm_id, &body, strategy).await?;
     validate_client_scope_document(&state, &realm_id, &body).await?;
     crate::migration::validate_references(&state, &realm_id, &body).await?;
     validate_credential_ids(&state, &realm_id, &body, strategy).await?;
@@ -1133,7 +1145,9 @@ mod tests {
         let json = if bytes.is_empty() {
             serde_json::Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap()
+            serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                panic!("non-JSON response {status}: {error}: {}", String::from_utf8_lossy(&bytes))
+            })
         };
         (status, json)
     }
@@ -2840,6 +2854,272 @@ mod tests {
         let app = test_app(enabled);
         let (status, _) = post_json(&app, "/admin/realms/master/partialImport", Some(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    fn spiffe_import_body() -> serde_json::Value {
+        serde_json::json!({
+            "users": [{"username": "imported-user"}],
+            "identityProviders": [{
+                "alias": "spire",
+                "providerId": "spiffe",
+                "enabled": true,
+                "config": {
+                    "trustDomain": "spiffe://example.org",
+                    "bundleEndpoint": "https://spire.example.org/bundle.json"
+                }
+            }],
+            "clients": [{
+                "clientId": "payments-api",
+                "enabled": true,
+                "publicClient": false,
+                "serviceAccountsEnabled": true,
+                "clientAuthenticatorType": "federated-jwt",
+                "attributes": {
+                    "jwt.credential.issuer": "spire",
+                    "jwt.credential.sub": "spiffe://example.org/ns/payments/sa/api"
+                }
+            }]
+        })
+    }
+
+    #[tokio::test]
+    async fn spiffe_partial_import_preserves_fields_and_invalidates_cache() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let realm = master_realm_id();
+        let subject_key = issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(
+            &realm,
+            "spiffe://example.org/ns/payments/sa/api",
+        );
+        state.cache.set(&subject_key, vec![1], None).await.unwrap();
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(spiffe_import_body())).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(state.cache.get(&subject_key).await.unwrap(), None);
+        let client = state
+            .storage
+            .get_client_by_client_id(
+                &realm,
+                &issuerd_core::ClientIdentifier::new("payments-api").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            client.client_authenticator_type,
+            issuerd_core::ClientAuthenticatorType::FederatedJwt
+        );
+        assert_eq!(client.secret, None);
+        assert_eq!(
+            client
+                .attributes
+                .get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+                .map(String::as_str),
+            Some("spiffe://example.org/ns/payments/sa/api")
+        );
+        let provider = state
+            .storage
+            .get_identity_provider_by_alias(&realm, "spire")
+            .await
+            .unwrap()
+            .unwrap();
+        let bundle_key = issuerd_core::spiffe::spiffe_bundle_cache_key(&realm, &provider);
+        let cooldown_key =
+            issuerd_core::spiffe::spiffe_bundle_kid_miss_cache_key(&realm, &provider);
+        for key in [&bundle_key, &cooldown_key, &subject_key] {
+            state.cache.set(key, vec![1], None).await.unwrap();
+        }
+        let mut overwrite = spiffe_import_body();
+        overwrite["ifResourceExists"] = serde_json::json!("OVERWRITE");
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(overwrite)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        for key in [&bundle_key, &cooldown_key, &subject_key] {
+            assert_eq!(state.cache.get(key).await.unwrap(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_spiffe_import_precedes_every_resource_write() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let mut body = spiffe_import_body();
+        body["identityProviders"] = serde_json::json!([]);
+        let (status, _) = post_json(&app, "/admin/realms/master/partialImport", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(state
+            .storage
+            .get_user_by_username(&master_realm_id(), "imported-user")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(state.storage.count_clients(&master_realm_id()).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn duplicate_spiffe_import_subjects_conflict_before_writes() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let mut body = spiffe_import_body();
+        let mut duplicate = body["clients"][0].clone();
+        duplicate["clientId"] = serde_json::json!("duplicate-api");
+        body["clients"].as_array_mut().unwrap().push(duplicate);
+        let (status, _) = post_json(&app, "/admin/realms/master/partialImport", Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(state
+            .storage
+            .get_user_by_username(&master_realm_id(), "imported-user")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(state.storage.count_clients(&master_realm_id()).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn spiffe_provider_overwrite_revalidates_existing_clients() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(spiffe_import_body())).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let mut overwrite = spiffe_import_body();
+        overwrite["ifResourceExists"] = serde_json::json!("OVERWRITE");
+        overwrite["identityProviders"][0]["config"]["trustDomain"] =
+            serde_json::json!("spiffe://other.example");
+        let (status, _) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(overwrite)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let provider = state
+            .storage
+            .get_identity_provider_by_alias(&master_realm_id(), "spire")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            provider.config.get("trustDomain").map(String::as_str),
+            Some("spiffe://example.org")
+        );
+    }
+
+    #[tokio::test]
+    async fn skipped_spiffe_resources_are_not_validated_or_applied() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(spiffe_import_body())).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+
+        let mut skipped = spiffe_import_body();
+        skipped["ifResourceExists"] = serde_json::json!("SKIP");
+        skipped["identityProviders"][0]["config"]["trustDomain"] =
+            serde_json::json!("not a SPIFFE trust domain");
+        skipped["identityProviders"][0]["config"]["bundleEndpoint"] =
+            serde_json::json!("http://not-https.example.org");
+        skipped["clients"][0]["attributes"]["jwt.credential.sub"] =
+            serde_json::json!("https://not-a-spiffe-id.example.org");
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(skipped)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+
+        let realm = master_realm_id();
+        let provider = state
+            .storage
+            .get_identity_provider_by_alias(&realm, "spire")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            provider.config.get("trustDomain").map(String::as_str),
+            Some("spiffe://example.org")
+        );
+        assert_eq!(
+            provider.config.get("bundleEndpoint").map(String::as_str),
+            Some("https://spire.example.org/bundle.json")
+        );
+        let client = state
+            .storage
+            .get_client_by_client_id(
+                &realm,
+                &issuerd_core::ClientIdentifier::new("payments-api").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            client
+                .attributes
+                .get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+                .map(String::as_str),
+            Some("spiffe://example.org/ns/payments/sa/api")
+        );
+    }
+
+    #[tokio::test]
+    async fn spiffe_import_duplicate_internal_id_does_not_hide_subject_conflict() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let mut body = spiffe_import_body();
+        body["clients"][0]["id"] = serde_json::json!("shared-internal-id");
+        let mut duplicate = body["clients"][0].clone();
+        duplicate["clientId"] = serde_json::json!("duplicate-api");
+        body["clients"].as_array_mut().unwrap().push(duplicate);
+        let (status, _) = post_json(&app, "/admin/realms/master/partialImport", Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(state
+            .storage
+            .get_user_by_username(&master_realm_id(), "imported-user")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(state.storage.count_clients(&master_realm_id()).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn unrelated_legacy_duplicates_do_not_block_new_spiffe_provider() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let realm = master_realm_id();
+        let provider = issuerd_core::IdentityProviderConfig {
+            id: issuerd_core::IdentityProviderId::new("legacy-spire-id").unwrap(),
+            alias: issuerd_core::Alias::new("legacy-spire").unwrap(),
+            provider_id: issuerd_core::ProviderId::new("spiffe"),
+            enabled: true,
+            config: HashMap::from([
+                ("trustDomain".to_string(), "spiffe://example.org".to_string()),
+                (
+                    "bundleEndpoint".to_string(),
+                    "https://legacy-spire.example.org/bundle.json".to_string(),
+                ),
+            ]),
+        };
+        state.storage.create_identity_provider(&realm, &provider).await.unwrap();
+        for client_id in ["legacy-one", "legacy-two"] {
+            let mut client = seed_client(&state, &realm, client_id, None).await;
+            client.client_authenticator_type = issuerd_core::ClientAuthenticatorType::FederatedJwt;
+            client.attributes = HashMap::from([
+                (
+                    issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+                    "legacy-spire".to_string(),
+                ),
+                (
+                    issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(),
+                    "spiffe://example.org/legacy-duplicate".to_string(),
+                ),
+            ]);
+            state.storage.update_client(&realm, &client).await.unwrap();
+        }
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(spiffe_import_body())).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert!(state
+            .storage
+            .get_client_by_client_id(
+                &realm,
+                &issuerd_core::ClientIdentifier::new("payments-api").unwrap(),
+            )
+            .await
+            .unwrap()
+            .is_some());
     }
 
     // -- push-revocation ------------------------------------------------------

@@ -27,6 +27,7 @@ url = { workspace = true }
 async-trait = { workspace = true }
 mockall = { workspace = true }
 zeroize = { workspace = true }
+sha2 = { workspace = true }
 utoipa = { version = "6.0" }
 # Flux refinement annotations (e.g. on `SecondsNonZero` in models.rs). The
 # proc-macro shim expands to nothing in normal builds; only `cargo flux`
@@ -36,6 +37,7 @@ flux-rs = { git = "https://github.com/flux-rs/flux.git" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+proptest = { workspace = true }
 rstest = { workspace = true }
 serde-saphyr = { workspace = true }
 toml = "1.1"

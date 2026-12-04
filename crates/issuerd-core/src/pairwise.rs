@@ -70,10 +70,38 @@ impl Client {
     }
 
     /// Conventional display username for this client's service-account user.
-    /// Resolution and pairwise-subject recognition use the client-linked
-    /// identity instead of trusting this name.
+    /// Federated clients use their bounded internal UUID instead of the public
+    /// client identifier, which may be a 2048-byte SPIFFE ID.
     pub fn service_account_username(&self) -> String {
-        format!("{}{}", crate::models::Username::SERVICE_ACCOUNT_PREFIX, self.client_id)
+        let identifier = if matches!(
+            self.client_authenticator_type,
+            crate::ClientAuthenticatorType::FederatedJwt
+        ) {
+            self.id.to_string()
+        } else {
+            self.client_id.to_string()
+        };
+        format!("{}{}", crate::models::Username::SERVICE_ACCOUNT_PREFIX, identifier)
+    }
+
+    /// Stable log label that does not expose SPIFFE workload identities.
+    pub fn log_label(&self) -> String {
+        Self::log_label_for(self.client_authenticator_type, &self.id, &self.client_id)
+    }
+
+    /// Build the same label before a client has been fully assembled.
+    pub fn log_label_for(
+        authenticator: crate::ClientAuthenticatorType,
+        id: &crate::ClientId,
+        client_id: &crate::ClientIdentifier,
+    ) -> String {
+        if matches!(authenticator, crate::ClientAuthenticatorType::FederatedJwt) {
+            format!("federated-{id}")
+        } else if client_id.as_str().starts_with("spiffe://") {
+            format!("spiffe-{id}")
+        } else {
+            client_id.to_string()
+        }
     }
 
     /// Resolve this client's sector identifier (OIDC Core §8.1): the host of
@@ -337,6 +365,26 @@ mod tests {
     fn service_account_username_convention() {
         let c = client(&[], &[]);
         assert_eq!(c.service_account_username(), "service-account-my-app");
+        assert_eq!(c.log_label(), "my-app");
+    }
+
+    #[test]
+    fn federated_service_account_and_log_labels_use_internal_uuid() {
+        let mut c = client(&[], &[]);
+        c.client_authenticator_type = crate::ClientAuthenticatorType::FederatedJwt;
+        assert_eq!(c.service_account_username(), "service-account-client-uuid");
+        assert_eq!(c.log_label(), "federated-client-uuid");
+
+        let path_len = 2048 - "spiffe://example.org/".len();
+        let direct_id = format!("spiffe://example.org/{}", "a".repeat(path_len));
+        assert_eq!(direct_id.len(), 2048);
+        c.client_id = ClientIdentifier::new(direct_id.clone()).unwrap();
+        crate::Username::new(c.service_account_username()).unwrap();
+        assert!(!c.log_label().contains(&direct_id));
+
+        c.client_authenticator_type = crate::ClientAuthenticatorType::ClientSecret;
+        assert_eq!(c.log_label(), "spiffe-client-uuid");
+        assert!(!c.log_label().contains(&direct_id));
     }
 
     #[tokio::test]

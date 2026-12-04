@@ -197,7 +197,7 @@ async fn enforce_admin_client(
     if client.admin_api_access_allowed() {
         return Ok(());
     }
-    warn!(realm = %realm.name, client_id = %client_name,
+    warn!(realm = %realm.name, client_id = %client.log_label(),
         "admin API authorization denied: client is not enabled for admin access");
     Err(AdminApiError::Forbidden)
 }
@@ -631,6 +631,9 @@ mod tests {
             token_issuer: Arc::new(crate::test_utils::tests::StubTokenIssuer::new()),
             signing_key_reload: Arc::new(|| {}),
             mcp_enabled: false,
+            spiffe_enabled: false,
+            spiffe_max_assertion_lifetime_secs:
+                issuerd_core::spiffe::DEFAULT_MAX_ASSERTION_LIFETIME_SECS,
             base_url: "http://localhost:8080".to_string(),
             email_bundle: None,
             available_locales: issuerd_core::i18n::SHIPPED_LOCALES
@@ -1058,6 +1061,9 @@ mod tests {
             token_issuer: Arc::new(crate::test_utils::tests::StubTokenIssuer::new()),
             signing_key_reload: Arc::new(|| {}),
             mcp_enabled: false,
+            spiffe_enabled: false,
+            spiffe_max_assertion_lifetime_secs:
+                issuerd_core::spiffe::DEFAULT_MAX_ASSERTION_LIFETIME_SECS,
             base_url: "http://localhost:8080".to_string(),
             email_bundle: None,
             available_locales: issuerd_core::i18n::SHIPPED_LOCALES
@@ -1145,6 +1151,9 @@ mod tests {
             token_issuer: Arc::new(crate::test_utils::tests::StubTokenIssuer::new()),
             signing_key_reload: Arc::new(|| {}),
             mcp_enabled: false,
+            spiffe_enabled: false,
+            spiffe_max_assertion_lifetime_secs:
+                issuerd_core::spiffe::DEFAULT_MAX_ASSERTION_LIFETIME_SECS,
             base_url: "http://localhost:8080".to_string(),
             email_bundle: None,
             available_locales: issuerd_core::i18n::SHIPPED_LOCALES

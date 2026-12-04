@@ -59,6 +59,10 @@ pub struct ServerConfig {
     /// MCP endpoint settings (`[mcp]` section). Disabled by default.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// SPIFFE JWT-SVID client authentication (`[spiffe]` section). Preview;
+    /// disabled by default.
+    #[serde(default)]
+    pub spiffe: SpiffeConfig,
     /// Crypto settings (`[crypto]` section).
     #[serde(default)]
     pub crypto: CryptoSettings,
@@ -97,6 +101,7 @@ impl Default for ServerConfig {
             oauth: OAuthConfig::default(),
             dpop: DpopConfig::default(),
             mcp: McpConfig::default(),
+            spiffe: SpiffeConfig::default(),
             crypto: CryptoSettings::default(),
             outbound_http: OutboundHttpConfig::default(),
             themes: ThemesConfig::default(),
@@ -197,6 +202,7 @@ impl ServerConfig {
             oauth: OAuthConfig::default(),
             dpop: DpopConfig::default(),
             mcp: McpConfig::default(),
+            spiffe: SpiffeConfig::default(),
             crypto: CryptoSettings::default(),
             outbound_http: OutboundHttpConfig::default(),
             provision: Some(PathBuf::from("provision.yaml")),
@@ -578,6 +584,52 @@ impl Default for McpConfig {
             allowed_origins: Vec::new(),
             step_up: McpStepUpConfig::default(),
         }
+    }
+}
+
+/// SPIFFE JWT-SVID client-authentication preview settings (`[spiffe]`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpiffeConfig {
+    /// Enable only after every node runs a compatible build with the same value.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Upper bound for assertion age, remaining lifetime, and total issued lifetime.
+    #[serde(default = "default_spiffe_max_assertion_lifetime_secs")]
+    pub max_assertion_lifetime_secs: u64,
+    /// Keycloak-compatible no-`client_id` reverse-subject lookup. Direct and
+    /// explicit client identification remain available when this is disabled.
+    #[serde(default = "default_spiffe_allow_keycloak_subject_lookup")]
+    pub allow_keycloak_subject_lookup: bool,
+}
+
+fn default_spiffe_max_assertion_lifetime_secs() -> u64 {
+    issuerd_core::spiffe::DEFAULT_MAX_ASSERTION_LIFETIME_SECS
+}
+
+fn default_spiffe_allow_keycloak_subject_lookup() -> bool {
+    true
+}
+
+impl Default for SpiffeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_assertion_lifetime_secs: default_spiffe_max_assertion_lifetime_secs(),
+            allow_keycloak_subject_lookup: default_spiffe_allow_keycloak_subject_lookup(),
+        }
+    }
+}
+
+impl SpiffeConfig {
+    pub fn validate(&self) -> Result<(), IssuerdError> {
+        if !(1..=issuerd_core::spiffe::MAX_ASSERTION_LIFETIME_SECS)
+            .contains(&self.max_assertion_lifetime_secs)
+        {
+            return Err(IssuerdError::InvalidRequest(
+                "spiffe.max_assertion_lifetime_secs must be in 1..=3600".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1816,6 +1868,26 @@ key_base64 = "{}"
         assert_eq!(loaded.bind, original.bind);
         assert_eq!(loaded.port, original.port);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spiffe_defaults_and_lifetime_bounds() {
+        let config = ServerConfig::default();
+        assert!(!config.spiffe.enabled);
+        assert_eq!(config.spiffe.max_assertion_lifetime_secs, 600);
+        assert!(config.spiffe.allow_keycloak_subject_lookup);
+        config.spiffe.validate().unwrap();
+        assert_eq!(ServerConfig::generate_example().spiffe.max_assertion_lifetime_secs, 600);
+        for valid in [1, 600, 3600] {
+            let mut config = ServerConfig::default();
+            config.spiffe.max_assertion_lifetime_secs = valid;
+            config.spiffe.validate().unwrap();
+        }
+        for invalid in [0, 3601] {
+            let mut config = ServerConfig::default();
+            config.spiffe.max_assertion_lifetime_secs = invalid;
+            assert!(config.spiffe.validate().is_err());
+        }
     }
 
     /// Verify the committed `examples/issuerd.example.toml` is valid and matches the

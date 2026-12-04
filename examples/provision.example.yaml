@@ -97,6 +97,26 @@ clients:
   full_scope_allowed: true
   service_accounts_enabled: false
   attributes: {}
+- realm: myrealm
+  client_id: payments-api
+  name: SPIFFE workload (preview)
+  description: Requires a reachable SPIFFE bundle endpoint
+  enabled: true
+  public_client: false
+  bearer_only: false
+  client_authenticator_type: federated-jwt
+  secret: null
+  redirect_uris: []
+  web_origins: []
+  default_scopes:
+  - openid
+  optional_scopes: []
+  consent_required: false
+  full_scope_allowed: true
+  service_accounts_enabled: true
+  attributes:
+    jwt.credential.issuer: spire-prod
+    jwt.credential.sub: spiffe://example.org/ns/payments/sa/api
 users:
 - realm: myrealm
   username: alice
@@ -123,6 +143,14 @@ identity_providers:
     bind_dn: cn=admin,dc=example,dc=com
     url: ldap://localhost:389
     users_dn: ou=users,dc=example,dc=com
+  mappers: []
+- realm: myrealm
+  alias: spire-prod
+  provider_id: spiffe
+  enabled: true
+  config:
+    trustDomain: spiffe://example.org
+    bundleEndpoint: https://spire-bundle.example.invalid/bundle.json
   mappers: []
 flow_configs:
 - realm: myrealm

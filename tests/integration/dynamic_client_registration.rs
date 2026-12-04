@@ -1018,8 +1018,8 @@ async fn open_registration_rejects_wildcard_web_origin() {
     assert!(client.web_origins.iter().any(|o| o.as_str() == "https://app.example.com"));
 }
 
-/// The token-gated (initial access token) registration path is trusted: it
-/// keeps honoring every field the open endpoint strips/forces/rejects.
+/// The token-gated (initial access token) registration path keeps honoring
+/// fields outside the global SPIFFE prohibition that open registration strips.
 #[tokio::test]
 async fn token_gated_registration_honors_full_payload() {
     let harness = TestHarness::new().await;
@@ -1054,6 +1054,209 @@ async fn token_gated_registration_honors_full_payload() {
         .redirect_uris
         .iter()
         .any(|u| u.as_str() == "http://dev.internal.example/cb"));
+}
+
+#[tokio::test]
+async fn dcr_rejects_spiffe_methods_and_strips_trust_attributes() {
+    let harness = TestHarness::new().await;
+    let realm = harness.create_realm("dcr-spiffe").await;
+    enable_registration(&harness, &realm).await;
+
+    for (provider, client_id) in [
+        ("default", "open-federated"),
+        ("openid-connect", "trusted-federated"),
+    ] {
+        let initial = if provider == "default" {
+            None
+        } else {
+            Some(mint_initial_access(&harness, realm.name.as_ref(), 3600, 10).await)
+        };
+        let body = serde_json::json!({
+            "client_id": client_id,
+            "client_authenticator_type": "federated-jwt",
+            "public_client": false,
+            "attributes": {
+                "jwt.credential.issuer": "spire",
+                "jwt.credential.sub": "spiffe://example.org/workload"
+            }
+        });
+        let response = match initial {
+            Some(token) => {
+                harness
+                    .post_json_auth(
+                        &registrations_path(realm.name.as_ref(), provider),
+                        token["token"].as_str().unwrap(),
+                        body,
+                    )
+                    .await
+            }
+            None => {
+                harness
+                    .post_json(&registrations_path(realm.name.as_ref(), provider), body)
+                    .await
+            }
+        };
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{provider}");
+        assert_eq!(json_body(response).await["error"], "invalid_client_metadata");
+        assert!(stored_client(&harness, &realm, client_id).await.is_none());
+    }
+
+    let response = harness
+        .post_json(
+            &registrations_path(realm.name.as_ref(), "default"),
+            serde_json::json!({
+                "client_id": "rfc-spiffe",
+                "token_endpoint_auth_method": "spiffe_jwt"
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"], "invalid_client_metadata");
+    assert!(stored_client(&harness, &realm, "rfc-spiffe").await.is_none());
+
+    let response = harness
+        .post_json(
+            &registrations_path(realm.name.as_ref(), "default"),
+            serde_json::json!({
+                "client_id": "attribute-spiffe",
+                "client_authenticator_type": "client-secret",
+                "attributes": {"token_endpoint_auth_method": "spiffe_jwt"}
+            }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(stored_client(&harness, &realm, "attribute-spiffe").await.is_none());
+
+    for provider in ["default", "openid-connect"] {
+        let client_id = format!("strip-{provider}");
+        let body = serde_json::json!({
+            "client_id": client_id,
+            "attributes": {
+                "jwt.credential.issuer": "spire",
+                "jwt.credential.sub": "spiffe://example.org/workload",
+                "jwt.credential.future": "also stripped",
+                "custom": "kept"
+            }
+        });
+        let response = if provider == "default" {
+            harness
+                .post_json(&registrations_path(realm.name.as_ref(), provider), body)
+                .await
+        } else {
+            let initial = mint_initial_access(&harness, realm.name.as_ref(), 3600, 1).await;
+            harness
+                .post_json_auth(
+                    &registrations_path(realm.name.as_ref(), provider),
+                    initial["token"].as_str().unwrap(),
+                    body,
+                )
+                .await
+        };
+        assert_eq!(response.status(), StatusCode::CREATED, "{provider}");
+        let created = json_body(response).await;
+        let stored = stored_client(&harness, &realm, &client_id).await.unwrap();
+        assert!(!stored.attributes.keys().any(|key| key.starts_with("jwt.credential.")));
+        assert_eq!(stored.attributes.get("custom").map(String::as_str), Some("kept"));
+
+        if provider == "default" {
+            let update = serde_json::json!({
+                "client_id": client_id,
+                "attributes": {
+                    "jwt.credential.issuer": "attacker-controlled",
+                    "jwt.credential.sub": "spiffe://example.org/other",
+                    "custom": "updated"
+                }
+            });
+            let response = put_json_auth(
+                &harness,
+                &registration_client_path(realm.name.as_ref(), &client_id),
+                update,
+                created["registrationAccessToken"].as_str().unwrap(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let updated_registration = json_body(response).await;
+            let stored = stored_client(&harness, &realm, &client_id).await.unwrap();
+            assert!(!stored.attributes.keys().any(|key| key.starts_with("jwt.credential.")));
+            assert_eq!(stored.attributes.get("custom").map(String::as_str), Some("updated"));
+
+            let response = put_json_auth(
+                &harness,
+                &registration_client_path(realm.name.as_ref(), &client_id),
+                serde_json::json!({
+                    "client_id": client_id,
+                    "client_authenticator_type": "federated-jwt",
+                    "attributes": {"jwt.credential.sub": "spiffe://example.org/workload"}
+                }),
+                updated_registration["registrationAccessToken"].as_str().unwrap(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(json_body(response).await["error"], "invalid_client_metadata");
+            let stored = stored_client(&harness, &realm, &client_id).await.unwrap();
+            assert_eq!(
+                stored.client_authenticator_type,
+                issuerd_core::ClientAuthenticatorType::ClientSecret
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn dcr_update_and_delete_invalidate_federated_subject_misses() {
+    let harness = TestHarness::new().await;
+    let realm = harness.create_realm("dcr-spiffe-cache").await;
+    enable_registration(&harness, &realm).await;
+    let created = register_open_ok(&harness, realm.name.as_ref()).await;
+    let client_id = created["client_id"].as_str().unwrap();
+    let registration_token = created["registration_access_token"].as_str().unwrap();
+    let subject = "spiffe://example.org/dcr-cache";
+
+    let mut federated = stored_client(&harness, &realm, client_id).await.unwrap();
+    federated.client_authenticator_type = issuerd_core::ClientAuthenticatorType::FederatedJwt;
+    federated.attributes.insert(
+        issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+        "spire".to_string(),
+    );
+    federated
+        .attributes
+        .insert(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(), subject.to_string());
+    harness.storage.update_client(&realm.id, &federated).await.unwrap();
+    let miss_key = issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(&realm.id, subject);
+    harness.cache.set(&miss_key, vec![1], None).await.unwrap();
+
+    let response = put_json_auth(
+        &harness,
+        &registration_client_path(realm.name.as_ref(), client_id),
+        serde_json::json!({"client_id": client_id, "attributes": {"custom": "updated"}}),
+        registration_token,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(harness.cache.get(&miss_key).await.unwrap().is_none());
+
+    let second = register_open_ok(&harness, realm.name.as_ref()).await;
+    let second_id = second["client_id"].as_str().unwrap();
+    let second_token = second["registration_access_token"].as_str().unwrap();
+    let mut second_client = stored_client(&harness, &realm, second_id).await.unwrap();
+    second_client.client_authenticator_type = issuerd_core::ClientAuthenticatorType::FederatedJwt;
+    second_client.attributes.insert(
+        issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+        "spire".to_string(),
+    );
+    second_client
+        .attributes
+        .insert(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(), subject.to_string());
+    harness.storage.update_client(&realm.id, &second_client).await.unwrap();
+    harness.cache.set(&miss_key, vec![1], None).await.unwrap();
+    let response = crate::harness::delete_auth(
+        &harness,
+        &registration_client_path(realm.name.as_ref(), second_id),
+        second_token,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(harness.cache.get(&miss_key).await.unwrap().is_none());
 }
 
 /// The admin client-creation path is likewise unaffected by the

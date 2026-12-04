@@ -488,8 +488,9 @@ pub struct ClientRepresentation {
     pub consent_required: Option<bool>,
     /// If `true`, the client receives all realm roles in the token.
     pub full_scope_allowed: Option<bool>,
-    /// If `true`, the client has a dedicated service account
-    /// (`service-account-{client_id}`) backing the client-credentials grant.
+    /// If `true`, the client has a dedicated service account backing the
+    /// client-credentials grant: `service-account-{client_id}` for ordinary
+    /// clients or `service-account-{client_uuid}` for federated clients.
     pub service_accounts_enabled: Option<bool>,
     /// Client-local protocol mappers (claim mappings applied in addition to
     /// the mappers of granted client scopes).
@@ -501,11 +502,21 @@ pub struct ClientRepresentation {
 }
 
 impl ClientRepresentation {
-    /// Clone with the client secret redacted, suitable for persisting in the
-    /// immutable admin-event audit log (readable via `view-events`).
+    /// Clone with secrets and SPIFFE workload identities redacted, suitable for
+    /// persisting in the immutable admin-event audit log (readable via `view-events`).
     pub fn redacted_for_audit(&self) -> Self {
         let mut redacted = self.clone();
         redacted.secret = None;
+        if redacted.client_authenticator_type
+            == Some(issuerd_core::ClientAuthenticatorType::FederatedJwt)
+        {
+            if let Some(attributes) = redacted.attributes.as_mut() {
+                attributes.remove(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE);
+            }
+        }
+        if redacted.client_id.starts_with("spiffe://") {
+            redacted.client_id = "<redacted-spiffe-id>".to_string();
+        }
         redacted
     }
 }
@@ -881,6 +892,7 @@ pub struct IdentityProviderRepresentation {
     /// Human-readable display name shown on the login page.
     pub display_name: Option<String>,
     /// Provider type: `"google"`, `"github"`, `"oidc"`, `"saml"`, etc.
+    #[serde(alias = "providerId")]
     pub provider_id: ProviderId,
     /// Whether the provider is active. Defaults to `true`.
     pub enabled: Option<bool>,
@@ -2012,10 +2024,18 @@ impl IdentityProviderRepresentation {
         self
     }
 
-    /// Clone with IdP secrets masked, suitable for persisting in the
-    /// immutable admin-event audit log (readable via `view-realm`).
+    /// Clone with IdP secrets and SPIFFE trust-location details masked,
+    /// suitable for persisting in the immutable admin-event audit log
+    /// (readable via `view-realm`).
     pub fn redacted_for_audit(&self) -> Self {
-        self.clone().with_secrets_masked()
+        let mut redacted = self.clone().with_secrets_masked();
+        if redacted.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID {
+            if let Some(config) = redacted.config.as_mut() {
+                config.remove(issuerd_core::spiffe::CONFIG_TRUST_DOMAIN);
+                config.remove(issuerd_core::spiffe::CONFIG_BUNDLE_ENDPOINT);
+            }
+        }
+        redacted
     }
 }
 
@@ -2407,6 +2427,47 @@ pub struct RealmExportRepresentation {
 mod tests {
     use super::*;
     use issuerd_core::{AuthMethod, PasswordPolicy};
+
+    #[test]
+    fn spiffe_client_audit_redacts_workload_identity_and_preserves_other_fields() {
+        let rep: ClientRepresentation = serde_json::from_value(serde_json::json!({
+            "client_id": "spiffe://example.org/ns/payments/sa/api",
+            "client_authenticator_type": "federated-jwt",
+            "secret": "do-not-persist",
+            "attributes": {
+                "jwt.credential.sub": "spiffe://example.org/ns/payments/sa/api",
+                "custom": "retained"
+            }
+        }))
+        .unwrap();
+        let redacted = rep.redacted_for_audit();
+        assert_eq!(redacted.client_id, "<redacted-spiffe-id>");
+        assert_eq!(redacted.secret, None);
+        let attributes = redacted.attributes.unwrap();
+        assert!(!attributes.contains_key(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE));
+        assert_eq!(attributes.get("custom").map(String::as_str), Some("retained"));
+    }
+
+    #[test]
+    fn spiffe_provider_audit_redacts_trust_location_and_preserves_policy() {
+        let rep: IdentityProviderRepresentation = serde_json::from_value(serde_json::json!({
+            "alias": "spire",
+            "provider_id": "spiffe",
+            "config": {
+                "trustDomain": "spiffe://example.org",
+                "bundleEndpoint": "https://spire.example.org/bundle.json",
+                "allowedClockSkew": "30",
+                "clientSecret": "do-not-persist"
+            }
+        }))
+        .unwrap();
+        let redacted = rep.redacted_for_audit();
+        let config = redacted.config.unwrap();
+        assert!(!config.contains_key(issuerd_core::spiffe::CONFIG_TRUST_DOMAIN));
+        assert!(!config.contains_key(issuerd_core::spiffe::CONFIG_BUNDLE_ENDPOINT));
+        assert_eq!(config.get("allowedClockSkew").map(String::as_str), Some("30"));
+        assert_eq!(config.get("clientSecret").map(String::as_str), Some("**********"));
+    }
 
     #[test]
     fn realm_representation_roundtrip() {

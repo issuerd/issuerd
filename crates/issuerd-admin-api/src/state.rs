@@ -61,6 +61,10 @@ pub struct AdminApiState {
     pub signing_key_reload: Arc<dyn Fn() + Send + Sync>,
     /// Whether the MCP surface and its optional-only scope policy are enabled.
     pub mcp_enabled: bool,
+    /// Whether SPIFFE client authentication is enabled on this node.
+    pub spiffe_enabled: bool,
+    /// Server-wide upper bound for a SPIFFE assertion's accepted lifetime.
+    pub spiffe_max_assertion_lifetime_secs: u64,
     /// Public base URL of the server (the configured issuer URL without a
     /// trailing slash); used to build absolute links in outbound email.
     pub base_url: String,

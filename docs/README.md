@@ -84,6 +84,7 @@ Depending on your role, you will typically read the set in this order:
 | [User federation](user-federation.md) | LDAP (Samba AD, OpenLDAP, MS Active Directory) and Kerberos/SPNEGO: provider configuration, user synchronization, group-mapping semantics, and operating a federated realm. |
 | [LDAP group mapping and token claims](ldap-group-mapping.md) | The end-to-end pipeline: directory memberships → synced Issuerd groups → group role mappings → `realm_access` / `resource_access` / `groups` claims in tokens, with MS AD, Samba, and OpenLDAP specifics. |
 | [Identity brokering](identity-brokering.md) | External OIDC and social identity providers (Google, GitHub, Microsoft): configuration, first broker login, account linking, IdP mappers, and `kc_idp_hint`. |
+| [SPIFFE JWT-SVID client authentication](spiffe-jwt-client-auth.md) | Preview workload authentication: exact provider/subject mapping, CA-verified bundles, replay/cache policy, cluster operation, metrics, and rollback. |
 
 ### Operations
 

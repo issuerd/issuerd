@@ -147,6 +147,16 @@ pub trait Storage: Send + Sync {
         realm: &RealmId,
         client_id: &ClientIdentifier,
     ) -> Result<Option<Client>, IssuerdError>;
+    /// Find up to two clients whose `jwt.credential.sub` exactly equals
+    /// `subject`. Two rows are sufficient to reject ambiguous mappings.
+    async fn find_clients_by_federated_subject(
+        &self,
+        realm: &RealmId,
+        subject: &str,
+    ) -> Result<Vec<Client>, IssuerdError> {
+        let _ = (realm, subject);
+        Err(IssuerdError::UnsupportedOperation)
+    }
     /// Batch variant of [`Storage::get_client`]: returns the found clients in
     /// the order of `ids`, skipping unknown ids. The default loops over
     /// [`Storage::get_client`]; backends override with a single `IN` query
@@ -2535,6 +2545,18 @@ mod tests {
         let scopes = storage.get_client_scopes_by_names(&realm, &names).await.unwrap();
         let got: Vec<&str> = scopes.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(got, vec!["email", "profile"], "input order kept, unknown names skipped");
+    }
+
+    #[tokio::test]
+    async fn default_federated_subject_lookup_is_unsupported() {
+        let storage = StubStorage::default();
+        let realm = RealmId::new("r1").unwrap();
+        assert!(matches!(
+            storage
+                .find_clients_by_federated_subject(&realm, "spiffe://prod.example.org/workload")
+                .await,
+            Err(IssuerdError::UnsupportedOperation)
+        ));
     }
 
     #[tokio::test]

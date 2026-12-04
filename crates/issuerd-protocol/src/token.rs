@@ -18,6 +18,10 @@ use crate::utils::parse_scope;
 pub const CLIENT_ASSERTION_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
+/// `client_assertion_type` value carrying a SPIFFE JWT-SVID.
+pub const CLIENT_ASSERTION_TYPE_JWT_SPIFFE: &str =
+    "urn:ietf:params:oauth:client-assertion-type:jwt-spiffe";
+
 /// `subject_token_type` / `requested_token_type` value for OAuth2 access
 /// tokens (RFC 8693 §3). This is the only token type the
 /// token-exchange grant accepts and issues.

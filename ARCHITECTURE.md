@@ -140,6 +140,14 @@ Access tokens are self-contained JWTs. The validation path:
 
 This allows unlimited horizontal scaling of the validation path.
 
+### SPIFFE JWT client authentication (preview)
+
+- `issuerd-core` owns strict SPIFFE identities, provider/client mappings, and cache-key vocabulary; `issuerd-token` performs isolated JWT-SVID/JWK validation. `issuerd-server` resolves explicit, direct-ID, and exact reverse-subject clients before retrieving trust material, then applies the normal grant, service-account, scope, role, and token semantics.
+- PostgreSQL and SQLite use partial unique expression indexes for exact federated-subject lookup. Migration preflight requires duplicate cleanup before index creation. PostgreSQL's migration runner explicitly unlocks on success and failure and closes its connection on drop, so failure or cancellation cannot return a held advisory lock to the pool.
+- Bundle retrieval uses CA-verified HTTPS with no redirects, independent of private-IdP address policy. Provider-scoped cache entries carry freshness and sequence state. Equal-sequence comparison ignores harmless JWK array order but rejects real content conflicts and sequence rollback. Process-wide per-provider single-flight, distributed unknown-key cooldown, and failed-refresh backoff bound outbound work. Admin and provisioning invalidation clear bundle and cooldown state.
+- Unique-`jti` replay markers are opt-in per provider and shared through Redis. Volatile cache loss removes those markers and other ephemeral trust state; persistent Redis is required to preserve replay protection across outages. Expired bundles and cache/fetch failures fail closed.
+- The preview is disabled by default. It does not perform X509/WIT authentication, operate a Workload API, or infer trust from an untrusted issuer claim. Metrics and routine logs use fixed reasons and pseudonyms, not SPIFFE IDs, key IDs, client assertions, or bundle URLs.
+
 ### Dependency Direction Rule
 > The crate dependency graph must stay a DAG — no mutual dependencies between crates, ever.
 

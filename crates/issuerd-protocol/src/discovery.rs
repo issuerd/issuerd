@@ -45,6 +45,7 @@ pub enum TokenEndpointAuthMethod {
     ClientSecretBasic,
     ClientSecretJwt,
     PrivateKeyJwt,
+    SpiffeJwt,
     TlsClientAuth,
     SelfSignedTlsClientAuth,
     None,
@@ -58,6 +59,7 @@ impl TokenEndpointAuthMethod {
             TokenEndpointAuthMethod::ClientSecretBasic => "client_secret_basic",
             TokenEndpointAuthMethod::ClientSecretJwt => "client_secret_jwt",
             TokenEndpointAuthMethod::PrivateKeyJwt => "private_key_jwt",
+            TokenEndpointAuthMethod::SpiffeJwt => "spiffe_jwt",
             TokenEndpointAuthMethod::TlsClientAuth => "tls_client_auth",
             TokenEndpointAuthMethod::SelfSignedTlsClientAuth => "self_signed_tls_client_auth",
             TokenEndpointAuthMethod::None => "none",
@@ -74,6 +76,7 @@ impl std::str::FromStr for TokenEndpointAuthMethod {
             "client_secret_basic" => Ok(TokenEndpointAuthMethod::ClientSecretBasic),
             "client_secret_jwt" => Ok(TokenEndpointAuthMethod::ClientSecretJwt),
             "private_key_jwt" => Ok(TokenEndpointAuthMethod::PrivateKeyJwt),
+            "spiffe_jwt" => Ok(TokenEndpointAuthMethod::SpiffeJwt),
             "tls_client_auth" => Ok(TokenEndpointAuthMethod::TlsClientAuth),
             "self_signed_tls_client_auth" => Ok(TokenEndpointAuthMethod::SelfSignedTlsClientAuth),
             "none" => Ok(TokenEndpointAuthMethod::None),
@@ -165,9 +168,15 @@ pub struct DiscoveryResponse {
     /// §5.3.2). Same source as the id_token list: the active signing keys.
     pub userinfo_signing_alg_values_supported: Vec<issuerd_core::Algorithm>,
     pub token_endpoint_auth_methods_supported: Vec<TokenEndpointAuthMethod>,
-    /// Signing algorithms accepted for `private_key_jwt` / `client_secret_jwt`
-    /// client assertions (OIDC Discovery 1.0; required when either method is
-    /// advertised).
+    /// Client authentication methods accepted by RFC 7009 revocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revocation_endpoint_auth_methods_supported: Vec<TokenEndpointAuthMethod>,
+    /// Client authentication methods accepted by RFC 7662 introspection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub introspection_endpoint_auth_methods_supported: Vec<TokenEndpointAuthMethod>,
+    /// Union of algorithms accepted by the advertised assertion methods, not a
+    /// method-by-algorithm cross-product. `spiffe_jwt` accepts only RS256,
+    /// RS384, RS512, ES256, and ES384; EdDSA here belongs to `private_key_jwt`.
     pub token_endpoint_auth_signing_alg_values_supported: Vec<issuerd_core::Algorithm>,
     /// Signing algorithms accepted for DPoP proof JWTs (RFC 9449 §5.1): the
     /// asymmetric accept set of the proof validator.
@@ -191,6 +200,22 @@ pub struct DiscoveryResponse {
 }
 
 impl DiscoveryResponse {
+    /// Set the SPIFFE JWT client-authentication capability on every applicable
+    /// endpoint. No X509 or WIT method is advertised by this preview.
+    pub fn with_spiffe_client_auth(mut self, enabled: bool) -> Self {
+        for methods in [
+            &mut self.token_endpoint_auth_methods_supported,
+            &mut self.revocation_endpoint_auth_methods_supported,
+            &mut self.introspection_endpoint_auth_methods_supported,
+        ] {
+            methods.retain(|method| *method != TokenEndpointAuthMethod::SpiffeJwt);
+            if enabled {
+                methods.push(TokenEndpointAuthMethod::SpiffeJwt);
+            }
+        }
+        self
+    }
+
     /// Build the discovery document for a realm.
     ///
     /// # Examples
@@ -213,6 +238,13 @@ impl DiscoveryResponse {
         let urls = issuerd_core::urls::RealmUrlBuilder::new(base_url, realm)
             .expect("the configured base URL and a valid realm name form canonical URLs");
         let issuer = urls.issuer();
+        let token_auth_methods = vec![
+            TokenEndpointAuthMethod::ClientSecretPost,
+            TokenEndpointAuthMethod::ClientSecretBasic,
+            TokenEndpointAuthMethod::ClientSecretJwt,
+            TokenEndpointAuthMethod::PrivateKeyJwt,
+            TokenEndpointAuthMethod::None,
+        ];
         Self {
             authorization_endpoint: urls.path(&["protocol", "openid-connect", "auth"]),
             token_endpoint: urls.path(&["protocol", "openid-connect", "token"]),
@@ -330,14 +362,9 @@ impl DiscoveryResponse {
             subject_types_supported: vec![SubjectType::Public, SubjectType::Pairwise],
             id_token_signing_alg_values_supported: vec![issuerd_core::Algorithm::Rs256],
             userinfo_signing_alg_values_supported: vec![issuerd_core::Algorithm::Rs256],
-            token_endpoint_auth_methods_supported: vec![
-                TokenEndpointAuthMethod::ClientSecretPost,
-                TokenEndpointAuthMethod::ClientSecretBasic,
-                // JWT client assertions are implemented.
-                TokenEndpointAuthMethod::ClientSecretJwt,
-                TokenEndpointAuthMethod::PrivateKeyJwt,
-                TokenEndpointAuthMethod::None,
-            ],
+            token_endpoint_auth_methods_supported: token_auth_methods.clone(),
+            revocation_endpoint_auth_methods_supported: token_auth_methods.clone(),
+            introspection_endpoint_auth_methods_supported: token_auth_methods,
             token_endpoint_auth_signing_alg_values_supported: vec![
                 issuerd_core::Algorithm::Rs256,
                 issuerd_core::Algorithm::Rs384,
@@ -785,6 +812,7 @@ mod tests {
             (TokenEndpointAuthMethod::ClientSecretBasic, "client_secret_basic"),
             (TokenEndpointAuthMethod::ClientSecretJwt, "client_secret_jwt"),
             (TokenEndpointAuthMethod::PrivateKeyJwt, "private_key_jwt"),
+            (TokenEndpointAuthMethod::SpiffeJwt, "spiffe_jwt"),
             (TokenEndpointAuthMethod::TlsClientAuth, "tls_client_auth"),
             (TokenEndpointAuthMethod::SelfSignedTlsClientAuth, "self_signed_tls_client_auth"),
             (TokenEndpointAuthMethod::None, "none"),
@@ -796,6 +824,55 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", wire));
         }
         assert!("unknown".parse::<TokenEndpointAuthMethod>().is_err());
+    }
+
+    #[test]
+    fn spiffe_metadata_is_opt_in_and_scoped() {
+        let discovery = DiscoveryResponse::for_realm("https://auth.example.com", "test-realm");
+        for methods in [
+            &discovery.token_endpoint_auth_methods_supported,
+            &discovery.revocation_endpoint_auth_methods_supported,
+            &discovery.introspection_endpoint_auth_methods_supported,
+        ] {
+            assert!(methods.contains(&TokenEndpointAuthMethod::PrivateKeyJwt));
+            assert!(!methods.contains(&TokenEndpointAuthMethod::SpiffeJwt));
+        }
+        let signing_algs = discovery.token_endpoint_auth_signing_alg_values_supported.clone();
+        let enabled = discovery.with_spiffe_client_auth(true);
+        for methods in [
+            &enabled.token_endpoint_auth_methods_supported,
+            &enabled.revocation_endpoint_auth_methods_supported,
+            &enabled.introspection_endpoint_auth_methods_supported,
+        ] {
+            assert_eq!(
+                methods
+                    .iter()
+                    .filter(|method| **method == TokenEndpointAuthMethod::SpiffeJwt)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(enabled.token_endpoint_auth_signing_alg_values_supported, signing_algs);
+        let json = serde_json::to_string(&enabled).unwrap();
+        assert!(json.contains("\"spiffe_jwt\""));
+        assert!(!json.contains("spiffe_x509"));
+        assert!(!json.contains("spiffe_wit"));
+        let decoded: DiscoveryResponse = serde_json::from_str(&json).unwrap();
+        for methods in [
+            &decoded.token_endpoint_auth_methods_supported,
+            &decoded.revocation_endpoint_auth_methods_supported,
+            &decoded.introspection_endpoint_auth_methods_supported,
+        ] {
+            assert!(methods.contains(&TokenEndpointAuthMethod::SpiffeJwt));
+        }
+        let disabled = enabled.with_spiffe_client_auth(false);
+        for methods in [
+            &disabled.token_endpoint_auth_methods_supported,
+            &disabled.revocation_endpoint_auth_methods_supported,
+            &disabled.introspection_endpoint_auth_methods_supported,
+        ] {
+            assert!(!methods.contains(&TokenEndpointAuthMethod::SpiffeJwt));
+        }
     }
 
     #[test]
@@ -979,6 +1056,7 @@ mod proptests {
         TokenEndpointAuthMethod::ClientSecretBasic,
         TokenEndpointAuthMethod::ClientSecretJwt,
         TokenEndpointAuthMethod::PrivateKeyJwt,
+        TokenEndpointAuthMethod::SpiffeJwt,
         TokenEndpointAuthMethod::TlsClientAuth,
         TokenEndpointAuthMethod::SelfSignedTlsClientAuth,
         TokenEndpointAuthMethod::None,
@@ -1069,6 +1147,7 @@ mod proptests {
                 | TokenEndpointAuthMethod::ClientSecretBasic
                 | TokenEndpointAuthMethod::ClientSecretJwt
                 | TokenEndpointAuthMethod::PrivateKeyJwt
+                | TokenEndpointAuthMethod::SpiffeJwt
                 | TokenEndpointAuthMethod::TlsClientAuth
                 | TokenEndpointAuthMethod::SelfSignedTlsClientAuth
                 | TokenEndpointAuthMethod::None => {}
@@ -1087,7 +1166,7 @@ mod proptests {
             assert_parses_exactly_wire_names(&s, SUBJECT_TYPES, SubjectType::as_str)?;
         }
 
-        /// Exactly the seven wire names parse; everything else is `Err(())`.
+        /// Exactly the eight wire names parse; everything else is `Err(())`.
         #[test]
         fn token_endpoint_auth_method_parses_exactly_wire_names(
             s in wire_candidate(AUTH_METHODS.iter().map(TokenEndpointAuthMethod::as_str).collect()),

@@ -270,8 +270,8 @@ fn requirements() -> Vec<EnumValueRepresentation> {
     .collect()
 }
 
-fn provider_ids() -> Vec<EnumValueRepresentation> {
-    vec![
+fn provider_ids(spiffe_enabled: bool) -> Vec<EnumValueRepresentation> {
+    let mut values = vec![
         ("ldap", "LDAP", "LDAP directory server (OpenLDAP, Active Directory)"),
         ("kerberos", "Kerberos", "Kerberos / SPNEGO authentication (Unix only)"),
         // Broker-capable providers: login via an external IdP.
@@ -280,18 +280,22 @@ fn provider_ids() -> Vec<EnumValueRepresentation> {
         ("microsoft", "Microsoft", "Sign in with a Microsoft account"),
         ("github", "GitHub", "Sign in with GitHub (userinfo-based, no ID token)"),
         ("facebook", "Facebook", "Sign in with Facebook"),
-    ]
-    .into_iter()
-    .map(|(id, name, desc)| EnumValueRepresentation {
-        id: id.to_string(),
-        name: name.to_string(),
-        description: Some(desc.to_string()),
-    })
-    .collect()
+    ];
+    if spiffe_enabled {
+        values.push(("spiffe", "SPIFFE", "SPIFFE JWT-SVID client authentication (preview)"));
+    }
+    values
+        .into_iter()
+        .map(|(id, name, desc)| EnumValueRepresentation {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: Some(desc.to_string()),
+        })
+        .collect()
 }
 
-fn client_authenticator_types() -> Vec<EnumValueRepresentation> {
-    vec![
+fn client_authenticator_types(spiffe_enabled: bool) -> Vec<EnumValueRepresentation> {
+    let mut values = vec![
         ("client-secret", "Client Secret", "Authenticate with client ID and secret"),
         ("client-jwt", "Client JWT", "Authenticate with signed JWT assertion"),
         (
@@ -300,14 +304,22 @@ fn client_authenticator_types() -> Vec<EnumValueRepresentation> {
             "Authenticate with HMAC-signed JWT using client secret",
         ),
         ("client-x509", "Client X.509", "Authenticate with X.509 client certificate"),
-    ]
-    .into_iter()
-    .map(|(id, name, desc)| EnumValueRepresentation {
-        id: id.to_string(),
-        name: name.to_string(),
-        description: Some(desc.to_string()),
-    })
-    .collect()
+    ];
+    if spiffe_enabled {
+        values.push((
+            "federated-jwt",
+            "Signed JWT — Federated (SPIFFE preview)",
+            "Authenticate with an externally issued JWT-SVID and an exact SPIFFE ID mapping",
+        ));
+    }
+    values
+        .into_iter()
+        .map(|(id, name, desc)| EnumValueRepresentation {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: Some(desc.to_string()),
+        })
+        .collect()
 }
 
 fn operation_types() -> Vec<EnumValueRepresentation> {
@@ -728,8 +740,8 @@ pub async fn build_server_info(state: &AdminApiState) -> ServerInfoRepresentatio
         response_modes: response_modes(),
         requirements: requirements(),
         authenticators: authenticators(state).await,
-        provider_ids: provider_ids(),
-        client_authenticator_types: client_authenticator_types(),
+        provider_ids: provider_ids(state.spiffe_enabled),
+        client_authenticator_types: client_authenticator_types(state.spiffe_enabled),
         operation_types: operation_types(),
         prompts: prompts(),
         resource_types: resource_types(),
@@ -804,6 +816,28 @@ macro_rules! enum_endpoint {
     };
 }
 
+macro_rules! spiffe_capability_enum_endpoint {
+    ($name:ident, $path:expr, $builder:ident) => {
+        #[utoipa::path(
+            get,
+            path = $path,
+            responses(
+                (status = 200, description = "List of enum values", body = Vec<EnumValueRepresentation>),
+                (status = 401, description = "Unauthorized", body = crate::error::AdminApiErrorResponse),
+                (status = 403, description = "Forbidden", body = crate::error::AdminApiErrorResponse),
+            ),
+            tag = "Enums"
+        )]
+        pub async fn $name(
+            State(state): State<Arc<AdminApiState>>,
+            Extension(auth): Extension<AdminAuth>,
+        ) -> Result<Json<Vec<EnumValueRepresentation>>, AdminApiError> {
+            require_roles(&auth, &["view-realm", "manage-realm"])?;
+            Ok(Json($builder(state.spiffe_enabled)))
+        }
+    };
+}
+
 enum_endpoint!(list_protocols, "/admin/enums/protocols", protocols, "Enums");
 enum_endpoint!(list_ssl_required, "/admin/enums/ssl-required", ssl_required, "Enums");
 enum_endpoint!(list_event_types, "/admin/enums/event-types", event_types, "Enums");
@@ -819,12 +853,11 @@ enum_endpoint!(list_grant_types, "/admin/enums/grant-types", grant_types, "Enums
 enum_endpoint!(list_response_types, "/admin/enums/response-types", response_types, "Enums");
 enum_endpoint!(list_response_modes, "/admin/enums/response-modes", response_modes, "Enums");
 enum_endpoint!(list_requirements, "/admin/enums/requirements", requirements, "Enums");
-enum_endpoint!(list_provider_ids, "/admin/enums/provider-ids", provider_ids, "Enums");
-enum_endpoint!(
+spiffe_capability_enum_endpoint!(list_provider_ids, "/admin/enums/provider-ids", provider_ids);
+spiffe_capability_enum_endpoint!(
     list_client_authenticator_types,
     "/admin/enums/client-authenticator-types",
-    client_authenticator_types,
-    "Enums"
+    client_authenticator_types
 );
 enum_endpoint!(list_operation_types, "/admin/enums/operation-types", operation_types, "Enums");
 enum_endpoint!(list_prompts, "/admin/enums/prompts", prompts, "Enums");
@@ -1155,16 +1188,58 @@ mod tests {
 
     #[test]
     fn provider_ids_include_broker_providers() {
-        let list = provider_ids();
+        let list = provider_ids(false);
         let ids: Vec<&str> = list.iter().map(|v| v.id.as_str()).collect();
         for expected in ["oidc", "google", "microsoft", "github", "facebook"] {
             assert!(ids.contains(&expected), "provider_ids missing {expected}");
         }
     }
 
+    #[tokio::test]
+    async fn spiffe_enums_follow_the_node_capability() {
+        let mut state = crate::test_utils::tests::test_state(vec![]);
+        let auth = auth_with_role("view-realm");
+        for enabled in [false, true] {
+            Arc::get_mut(&mut state).unwrap().spiffe_enabled = enabled;
+            let Json(providers) =
+                list_provider_ids(State(state.clone()), Extension(auth.clone())).await.unwrap();
+            let Json(authenticators) =
+                list_client_authenticator_types(State(state.clone()), Extension(auth.clone()))
+                    .await
+                    .unwrap();
+            let info = build_server_info(&state).await;
+            for values in [&providers, &info.provider_ids] {
+                assert_eq!(values.iter().any(|value| value.id == "spiffe"), enabled);
+            }
+            for values in [&authenticators, &info.client_authenticator_types] {
+                assert_eq!(values.iter().any(|value| value.id == "federated-jwt"), enabled);
+            }
+            for legacy in ["ldap", "oidc", "github"] {
+                assert!(providers.iter().any(|value| value.id == legacy));
+            }
+            for legacy in [
+                "client-secret",
+                "client-jwt",
+                "client-secret-jwt",
+                "client-x509",
+            ] {
+                assert!(authenticators.iter().any(|value| value.id == legacy));
+            }
+            if enabled {
+                let provider = providers.iter().find(|value| value.id == "spiffe").unwrap();
+                let authenticator =
+                    authenticators.iter().find(|value| value.id == "federated-jwt").unwrap();
+                assert_eq!(authenticator.name, "Signed JWT — Federated (SPIFFE preview)");
+                for value in [provider, authenticator] {
+                    assert!(value.description.as_ref().is_some_and(|text| !text.is_empty()));
+                }
+            }
+        }
+    }
+
     #[test]
     fn identity_provider_presets_have_provider_ids_and_descriptions() {
-        let list = provider_ids();
+        let list = provider_ids(false);
         let known: Vec<&str> = list.iter().map(|v| v.id.as_str()).collect();
         for preset in issuerd_core::identity_provider_presets() {
             assert!(
@@ -1189,8 +1264,8 @@ mod tests {
             response_types(),
             response_modes(),
             requirements(),
-            provider_ids(),
-            client_authenticator_types(),
+            provider_ids(false),
+            client_authenticator_types(false),
             operation_types(),
             prompts(),
             resource_types(),
@@ -1398,16 +1473,6 @@ mod tests {
                 "/admin/enums/requirements",
                 |a| Box::pin(list_requirements(a)),
                 &["required", "conditional"],
-            ),
-            (
-                "/admin/enums/provider-ids",
-                |a| Box::pin(list_provider_ids(a)),
-                &["ldap", "oidc", "github"],
-            ),
-            (
-                "/admin/enums/client-authenticator-types",
-                |a| Box::pin(list_client_authenticator_types(a)),
-                &["client-secret", "client-x509"],
             ),
             (
                 "/admin/enums/operation-types",

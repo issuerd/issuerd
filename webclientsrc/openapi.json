@@ -11,7 +11,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.2.10"
+    "version": "0.3.0"
   },
   "paths": {
     "/admin/enums/algorithms": {
@@ -12033,6 +12033,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict - provider alias is referenced by a client",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -12098,6 +12108,16 @@
           },
           "404": {
             "description": "Realm or identity provider not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict - provider is referenced by a client",
             "content": {
               "application/json": {
                 "schema": {
@@ -12518,7 +12538,7 @@
           "Identity Providers"
         ],
         "summary": "Test an identity provider configuration",
-        "description": "Validates the broker configuration and, when OIDC discovery is enabled, fetches and parses the discovery document. Requires `manage-realm` role.",
+        "description": "Validates a broker or SPIFFE provider configuration, fetching OIDC discovery or the SPIFFE bundle when applicable. Requires `manage-realm` role.",
         "operationId": "test_idp_connection",
         "parameters": [
           {
@@ -12858,7 +12878,7 @@
           "Realms"
         ],
         "summary": "Partially import realm resources",
-        "description": "Imports users, groups, clients, roles, client scopes, scope mappings, user assignments, and identity providers from a realm-partial or full Keycloak export document. `ifResourceExists` (query parameter, or the same field in the body) selects the conflict strategy: `FAIL` (default) stops at the first already-existing resource with 409 naming it — resources imported before the conflict stay imported, there is no transactional rollback; `SKIP` leaves existing resources and their assignments untouched and imports the rest; `OVERWRITE` updates existing resources with the document's fields. Identity matching is name-based: users by username, clients by clientId, realm roles by name, client roles by (clientId, name), client scopes by name, groups by name, and identity providers by alias. Credentials, scope references, role mappings, and composite references are validated before any resource write. Supported Keycloak Argon2id/PBKDF2 password hashes are normalized and imported without a reset; plaintext migration passwords are rejected. OVERWRITE replaces only password/password-history credentials while preserving other credential types. Default/optional client scopes, realm/client role scope mappings, user role/group assignments, group roles, and composite roles are restored in second passes after the catalogs exist. Groups are top-level only (`sub_groups`/`subGroups` is rejected). Requires `manage-realm` role.",
+        "description": "Imports users, groups, clients, roles, client scopes, scope mappings, user assignments, and identity providers from a realm-partial or full Keycloak export document. `ifResourceExists` (query parameter, or the same field in the body) selects the conflict strategy: `FAIL` (default) stops at the first already-existing resource with 409 naming it — resources imported before the conflict stay imported, there is no transactional rollback; `SKIP` leaves existing resources and their assignments untouched and imports the rest; `OVERWRITE` updates existing resources with the document's fields. Identity matching is name-based: users by username, clients by clientId, realm roles by name, client roles by (clientId, name), client scopes by name, groups by name, and identity providers by alias. Credentials, scope references, role mappings, composite references, and SPIFFE provider/client trust bindings are validated before any resource write. Supported Keycloak Argon2id/PBKDF2 password hashes are normalized and imported without a reset; plaintext migration passwords are rejected. OVERWRITE replaces only password/password-history credentials while preserving other credential types. Default/optional client scopes, realm/client role scope mappings, user role/group assignments, group roles, and composite roles are restored in second passes after the catalogs exist. Groups are top-level only (`sub_groups`/`subGroups` is rejected). Requires `manage-realm` role.",
         "operationId": "partial_import",
         "parameters": [
           {
@@ -19324,6 +19344,7 @@
           "client-secret",
           "client-jwt",
           "client-secret-jwt",
+          "federated-jwt",
           "client-x509"
         ]
       },
@@ -19570,7 +19591,7 @@
               "boolean",
               "null"
             ],
-            "description": "If `true`, the client has a dedicated service account\n(`service-account-{client_id}`) backing the client-credentials grant."
+            "description": "If `true`, the client has a dedicated service account backing the\nclient-credentials grant: `service-account-{client_id}` for ordinary\nclients or `service-account-{client_uuid}` for federated clients."
           },
           "web_origins": {
             "type": [

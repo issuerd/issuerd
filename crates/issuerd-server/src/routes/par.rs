@@ -104,8 +104,8 @@ pub async fn par_handler(
     };
     let realm_id = realm.id.clone();
 
-    let mut params: HashMap<String, String> = match serde_urlencoded::from_str(&body) {
-        Ok(p) => p,
+    let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
+        Ok(pairs) => pairs,
         Err(_) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -114,6 +114,10 @@ pub async fn par_handler(
                 .into_response();
         }
     };
+    if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
+        return oidc::spiffe_auth_error_response(e);
+    }
+    let mut params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     if let Err(e) = issuerd_protocol::resource::validate_resource_parameter_count(
         issuerd_protocol::resource::resource_parameter_count(&body),
@@ -240,7 +244,7 @@ pub async fn par_handler(
         return oidc::cache_failure_response(&e);
     }
 
-    debug!(realm = %realm_id, client_id = %client.client_id, "pushed authorization request stored");
+    debug!(realm = %realm_id, client_id = %client.log_label(), "pushed authorization request stored");
     let mut response = (
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -371,11 +375,11 @@ pub(crate) async fn resolve_par_params(
 
     // RFC 9126 §2.2: the request_uri is bound to the client that posted it.
     if data.client_id != *client_id {
-        warn!(realm = %realm.id, client_id = %client_id, "PAR request_uri presented by a different client");
+        warn!(realm = %realm.id, client_id = %crate::spiffe_client::pseudonymous_client_id(client_id), "PAR request_uri presented by a different client");
         reject!(IssuerdError::InvalidRequest("request_uri was not issued to this client".into()));
     }
 
-    debug!(realm = %realm.id, client_id = %client_id, "pushed authorization request consumed");
+    debug!(realm = %realm.id, client_id = %crate::spiffe_client::pseudonymous_client_id(client_id), "pushed authorization request consumed");
     Ok((data.params, true))
 }
 

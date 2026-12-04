@@ -796,7 +796,7 @@ async fn auth_code_store_failure(
     cookie_value: &str,
     error: &issuerd_core::IssuerdError,
 ) -> Response {
-    error!(realm = %realm.id, client_id = %client.client_id, error = %error, "failed to persist authorization code");
+    error!(realm = %realm.id, client_id = %client.log_label(), error = %error, "failed to persist authorization code");
     let mut details = std::collections::HashMap::new();
     details.insert("error".to_string(), "temporarily_unavailable".to_string());
     super::oidc::emit_oidc_event(

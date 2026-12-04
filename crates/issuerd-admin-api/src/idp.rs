@@ -95,6 +95,7 @@ pub async fn create_idp(
         .id;
     let mut idp: issuerd_core::IdentityProviderConfig = body.clone().try_into()?;
     idp.id = issuerd_core::IdentityProviderId::new(issuerd_core::utils::generate_id()).unwrap();
+    crate::spiffe::validate_provider(&state, &idp)?;
     state.storage.create_identity_provider(&realm_id, &idp).await?;
     crate::audit::emit_admin_event(
         &state,
@@ -163,6 +164,7 @@ pub async fn get_idp(
         (status = 401, description = "Unauthorized", body = crate::error::AdminApiErrorResponse),
         (status = 403, description = "Forbidden", body = crate::error::AdminApiErrorResponse),
         (status = 404, description = "Realm or identity provider not found", body = crate::error::AdminApiErrorResponse),
+        (status = 409, description = "Conflict - provider alias is referenced by a client", body = crate::error::AdminApiErrorResponse),
         (status = 500, description = "Internal server error", body = crate::error::AdminApiErrorResponse),
     )
 )]
@@ -185,8 +187,24 @@ pub async fn update_idp(
         .await?
         .ok_or(AdminApiError::NotFound)?;
     let mut updated: issuerd_core::IdentityProviderConfig = body.clone().try_into()?;
-    updated.id = existing.id;
+    updated.id = existing.id.clone();
+    crate::spiffe::validate_provider(&state, &updated)?;
+    if updated.alias != existing.alias
+        && (existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID
+            || updated.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID)
+        && crate::spiffe::has_client_provider_reference(&state, &realm_id, existing.alias.as_str())
+            .await?
+    {
+        return Err(AdminApiError::Conflict);
+    }
     state.storage.update_identity_provider(&realm_id, &updated).await?;
+    let cache_provider =
+        if existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID {
+            &existing
+        } else {
+            &updated
+        };
+    crate::spiffe::invalidate_provider(&state, &realm_id, cache_provider).await?;
     crate::audit::emit_admin_event(
         &state,
         &auth,
@@ -215,6 +233,7 @@ pub async fn update_idp(
         (status = 401, description = "Unauthorized", body = crate::error::AdminApiErrorResponse),
         (status = 403, description = "Forbidden", body = crate::error::AdminApiErrorResponse),
         (status = 404, description = "Realm or identity provider not found", body = crate::error::AdminApiErrorResponse),
+        (status = 409, description = "Conflict - provider is referenced by a client", body = crate::error::AdminApiErrorResponse),
         (status = 500, description = "Internal server error", body = crate::error::AdminApiErrorResponse),
     )
 )]
@@ -235,7 +254,14 @@ pub async fn delete_idp(
         .get_identity_provider_by_alias(&realm_id, &alias)
         .await?
         .ok_or(AdminApiError::NotFound)?;
+    if existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID
+        && crate::spiffe::has_client_provider_reference(&state, &realm_id, existing.alias.as_str())
+            .await?
+    {
+        return Err(AdminApiError::Conflict);
+    }
     state.storage.delete_identity_provider(&realm_id, &existing.id).await?;
+    crate::spiffe::invalidate_provider(&state, &realm_id, &existing).await?;
     crate::audit::emit_admin_event(
         &state,
         &auth,
@@ -504,7 +530,7 @@ pub struct IdpTestConnectionResponse {
     path = "/admin/realms/{realm}/identity-provider/instances/{alias}/test-connection",
     tag = "Identity Providers",
     summary = "Test an identity provider configuration",
-    description = "Validates the broker configuration and, when OIDC discovery is enabled, fetches and parses the discovery document. Requires `manage-realm` role.",
+    description = "Validates a broker or SPIFFE provider configuration, fetching OIDC discovery or the SPIFFE bundle when applicable. Requires `manage-realm` role.",
     params(
         ("realm" = String, Path, description = "Realm name"),
         ("alias" = String, Path, description = "IdP alias")
@@ -525,6 +551,45 @@ pub async fn test_idp_connection(
 ) -> Result<(StatusCode, Json<IdpTestConnectionResponse>), AdminApiError> {
     require_roles(&auth, &["manage-realm"])?;
     let (_realm_id, idp) = load_idp(&state, &realm, &alias).await?;
+
+    if idp.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID {
+        let outcome = async {
+            if !state.spiffe_enabled {
+                return Err("SPIFFE support is disabled on this node".to_string());
+            }
+            let config = crate::spiffe::validate_provider(&state, &idp)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "provider is not SPIFFE".to_string())?;
+            let document = state
+                .broker_client
+                .get_spiffe_bundle(config.bundle_endpoint.as_str())
+                .await
+                .map_err(|_| "SPIFFE bundle could not be fetched".to_string())?;
+            let bundle = issuerd_token::spiffe::parse_spiffe_bundle(&document)
+                .map_err(|_| "SPIFFE bundle is invalid".to_string())?;
+            if !bundle.has_usable_keys(config.keycloak_key_compatibility) {
+                return Err("SPIFFE bundle has no usable JWT-SVID keys".to_string());
+            }
+            Ok(())
+        }
+        .await;
+        return match outcome {
+            Ok(()) => Ok((
+                StatusCode::OK,
+                Json(IdpTestConnectionResponse {
+                    status: "ok".to_string(),
+                    problems: vec![],
+                }),
+            )),
+            Err(problem) => Ok((
+                StatusCode::BAD_REQUEST,
+                Json(IdpTestConnectionResponse {
+                    status: "error".to_string(),
+                    problems: vec![problem],
+                }),
+            )),
+        };
+    }
 
     let settings = issuerd_core::BrokerIdpSettings::new(&idp);
     let mut problems = settings.validate();
@@ -1185,6 +1250,229 @@ mod tests {
         // Malformed JSON is a 500, never silently an empty list.
         let broken = idp_config(&[("mappers", "not-json")]);
         assert!(matches!(read_mappers(&idp(broken)), Err(AdminApiError::Internal(_))));
+    }
+
+    fn spiffe_representation(alias: &str) -> IdentityProviderRepresentation {
+        IdentityProviderRepresentation {
+            alias: issuerd_core::Alias::new(alias).unwrap(),
+            display_name: None,
+            provider_id: issuerd_core::ProviderId::new("spiffe"),
+            enabled: Some(true),
+            config: Some(idp_config(&[
+                ("trustDomain", "spiffe://example.org"),
+                ("bundleEndpoint", "https://spire.example.org/bundle.json"),
+            ])),
+        }
+    }
+
+    #[tokio::test]
+    async fn spiffe_create_validates_configuration_before_storage() {
+        let mut state = manage_realm_state();
+        Arc::get_mut(&mut state).unwrap().spiffe_max_assertion_lifetime_secs = 300;
+        let app = idp_routes(state.clone());
+        seed_realm(&state).await;
+        let mut invalid = spiffe_representation("spire");
+        invalid.config = Some(std::collections::HashMap::new());
+        let body = serde_json::to_string(&invalid).unwrap();
+        let response = app.clone().oneshot(req("POST", IDPS_URI, Some(&body))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let mut invalid = spiffe_representation("spire");
+        invalid
+            .config
+            .as_mut()
+            .unwrap()
+            .insert("federatedClientAssertionMaxExpiration".to_string(), "301".to_string());
+        let body = serde_json::to_string(&invalid).unwrap();
+        let response = app.clone().oneshot(req("POST", IDPS_URI, Some(&body))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let valid = spiffe_representation("spire");
+        let body = serde_json::to_string(&valid).unwrap();
+        let response = app.oneshot(req("POST", IDPS_URI, Some(&body))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED, "{body}");
+        let stored = state
+            .storage
+            .get_identity_provider_by_alias(
+                &issuerd_core::RealmId::new("realm-1").unwrap(),
+                "spire",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.config.get("federatedClientAssertionMaxExpiration"), None);
+    }
+
+    #[tokio::test]
+    async fn spiffe_provider_references_and_cache_lifecycle_are_enforced() {
+        let state = manage_realm_state();
+        let app = idp_routes(state.clone());
+        let realm_id = seed_realm(&state).await;
+        seed_idp(&state, &realm_id, "spiffe", spiffe_representation("corpidp").config.unwrap())
+            .await;
+        let idp = state
+            .storage
+            .get_identity_provider_by_alias(&realm_id, "corpidp")
+            .await
+            .unwrap()
+            .unwrap();
+        let base =
+            crate::realms::build_admin_cli_client(&realm_id, "http://localhost:8080").unwrap();
+        let mut referenced = None;
+        for index in 0..101 {
+            let mut client = base.clone();
+            client.id = issuerd_core::ClientId::new(issuerd_core::utils::generate_id()).unwrap();
+            client.client_id =
+                issuerd_core::ClientIdentifier::new(format!("client-{index}")).unwrap();
+            if index == 100 {
+                client.attributes.insert(
+                    issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+                    "corpidp".to_string(),
+                );
+                referenced = Some(client.clone());
+            }
+            state.storage.create_client(&realm_id, &client).await.unwrap();
+        }
+        let bundle_key = issuerd_core::spiffe::spiffe_bundle_cache_key(&realm_id, &idp);
+        let cooldown_key = issuerd_core::spiffe::spiffe_bundle_kid_miss_cache_key(&realm_id, &idp);
+        let failure_key =
+            issuerd_core::spiffe::spiffe_bundle_fetch_failure_cache_key(&realm_id, &idp);
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            state.cache.set(key, vec![1], None).await.unwrap();
+        }
+
+        let mut renamed: IdentityProviderRepresentation = idp.clone().into();
+        renamed.alias = issuerd_core::Alias::new("renamed").unwrap();
+        let body = serde_json::to_string(&renamed).unwrap();
+        let response = app.clone().oneshot(req("PUT", IDP_URI, Some(&body))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response = app.clone().oneshot(req("DELETE", IDP_URI, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            assert_eq!(state.cache.get(key).await.unwrap(), Some(vec![1]));
+        }
+
+        let unchanged: IdentityProviderRepresentation = idp.clone().into();
+        let body = serde_json::to_string(&unchanged).unwrap();
+        let response = app.clone().oneshot(req("PUT", IDP_URI, Some(&body))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            assert_eq!(state.cache.get(key).await.unwrap(), None);
+        }
+
+        let referenced = referenced.unwrap();
+        state.storage.delete_client(&realm_id, &referenced.id).await.unwrap();
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            state.cache.set(key, vec![1], None).await.unwrap();
+        }
+        let response = app.oneshot(req("DELETE", IDP_URI, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        for key in [&bundle_key, &cooldown_key, &failure_key] {
+            assert_eq!(state.cache.get(key).await.unwrap(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn non_spiffe_provider_references_do_not_change_legacy_lifecycle() {
+        let state = manage_realm_state();
+        let app = idp_routes(state.clone());
+        let realm_id = seed_realm(&state).await;
+        seed_idp(&state, &realm_id, "oidc", std::collections::HashMap::new()).await;
+        let idp = state
+            .storage
+            .get_identity_provider_by_alias(&realm_id, "corpidp")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut client =
+            crate::realms::build_admin_cli_client(&realm_id, "http://localhost:8080").unwrap();
+        client.attributes.insert(
+            issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+            "corpidp".to_string(),
+        );
+        state.storage.create_client(&realm_id, &client).await.unwrap();
+
+        let mut renamed: IdentityProviderRepresentation = idp.into();
+        renamed.alias = issuerd_core::Alias::new("renamed").unwrap();
+        let body = serde_json::to_string(&renamed).unwrap();
+        let response = app.clone().oneshot(req("PUT", IDP_URI, Some(&body))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .oneshot(req("DELETE", &IDP_URI.replace("corpidp", "renamed"), None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn spiffe_test_connection_validates_a_real_public_bundle() {
+        let key = issuerd_token::crypto_provider::KeyStore::generate_key(
+            issuerd_core::Algorithm::Rs256,
+            2048,
+        )
+        .unwrap();
+        let mut jwk = serde_json::to_value(&key.public_jwk).unwrap();
+        jwk["use"] = serde_json::json!("jwt-svid");
+        let document = serde_json::json!({"keys": [jwk], "spiffe_sequence": 1});
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker
+            .expect_get_spiffe_bundle()
+            .withf(|url| url == "https://spire.example.org/bundle.json")
+            .once()
+            .returning(move |_| Ok(document.clone()));
+        let mut state = crate::test_utils::tests::test_state_with_broker_client(
+            vec![issuerd_core::RoleName::new("manage-realm").unwrap()],
+            Arc::new(broker),
+        );
+        Arc::get_mut(&mut state).unwrap().spiffe_enabled = true;
+        let app = idp_routes(state.clone());
+        let realm_id = seed_realm(&state).await;
+        seed_idp(&state, &realm_id, "spiffe", spiffe_representation("corpidp").config.unwrap())
+            .await;
+
+        let response = app.oneshot(req("POST", TEST_CONNECTION_URI, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await, serde_json::json!({"status": "ok", "problems": []}));
+    }
+
+    #[tokio::test]
+    async fn spiffe_test_connection_sanitizes_bundle_failures() {
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker
+            .expect_get_spiffe_bundle()
+            .once()
+            .returning(|_| Ok(serde_json::json!({"keys": []})));
+        let mut state = crate::test_utils::tests::test_state_with_broker_client(
+            vec![issuerd_core::RoleName::new("manage-realm").unwrap()],
+            Arc::new(broker),
+        );
+        Arc::get_mut(&mut state).unwrap().spiffe_enabled = true;
+        let app = idp_routes(state.clone());
+        let realm_id = seed_realm(&state).await;
+        seed_idp(&state, &realm_id, "spiffe", spiffe_representation("corpidp").config.unwrap())
+            .await;
+
+        let response = app.oneshot(req("POST", TEST_CONNECTION_URI, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert_eq!(body["status"], "error");
+        assert_eq!(body["problems"], serde_json::json!(["SPIFFE bundle is invalid"]));
+    }
+
+    #[tokio::test]
+    async fn disabled_spiffe_test_connection_does_not_fetch() {
+        let state = manage_realm_state();
+        let app = idp_routes(state.clone());
+        let realm_id = seed_realm(&state).await;
+        seed_idp(&state, &realm_id, "spiffe", spiffe_representation("corpidp").config.unwrap())
+            .await;
+
+        let response = app.oneshot(req("POST", TEST_CONNECTION_URI, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_json(response).await["problems"],
+            serde_json::json!(["SPIFFE support is disabled on this node"])
+        );
     }
 
     #[tokio::test]

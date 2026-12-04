@@ -714,6 +714,22 @@ impl Storage for PostgresStorage {
         pg.map(|c| c.try_into()).transpose()
     }
 
+    async fn find_clients_by_federated_subject(
+        &self,
+        realm: &RealmId,
+        subject: &str,
+    ) -> Result<Vec<Client>, IssuerdError> {
+        let rows: Vec<PgClient> = sqlx::query_as(
+            "SELECT * FROM clients WHERE realm_id = $1 AND attributes->>'jwt.credential.sub' = $2 COLLATE \"C\" LIMIT 2",
+        )
+        .bind(to_uuid(realm.as_ref())?)
+        .bind(subject)
+        .fetch_all(self.pool())
+        .await
+        .map_err(sqlx_err)?;
+        rows.into_iter().map(|c| c.try_into()).collect()
+    }
+
     async fn get_clients_batch(
         &self,
         realm: &RealmId,
@@ -3005,6 +3021,71 @@ mod tests {
     // ------------------------------------------------------------------
     // Client CRUD
     // ------------------------------------------------------------------
+    #[tokio::test]
+    #[ignore = "requires Docker"]
+    async fn pg_federated_subject_lookup_contract() {
+        let (url, _container) = start_pg_container().await;
+        let storage = PostgresStorage::connect(&url).await.unwrap();
+        storage.run_migrations().await.unwrap();
+        sqlx::query("DROP INDEX IF EXISTS clients_federated_subject_unique")
+            .execute(storage.pool())
+            .await
+            .unwrap();
+        assert_federated_subject_lookup(&storage).await;
+
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 20")
+            .execute(storage.pool())
+            .await
+            .unwrap();
+        assert!(storage.run_migrations().await.is_err());
+        delete_subject_client(&storage, &test_realm(), "exact-2").await;
+        delete_subject_client(&storage, &test_realm(), "exact-3").await;
+        storage.run_migrations().await.unwrap();
+
+        storage.close().await;
+        let storage = PostgresStorage::connect(&url).await.unwrap();
+        storage.run_migrations().await.unwrap();
+        assert_duplicate_federated_subject_rejected(&storage).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Docker"]
+    async fn pg_migration_cancellation_releases_lock() {
+        let (storage, _container) = setup_pg().await;
+        let mut transaction = storage.pool().begin().await.unwrap();
+        sqlx::query("LOCK TABLE _sqlx_migrations IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let pool = storage.pool().clone();
+        let migration = tokio::spawn(async move { crate::migration::run_migrations(&pool).await });
+        for _ in 0..500 {
+            let locks: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")
+                    .fetch_one(storage.pool())
+                    .await
+                    .unwrap();
+            if locks > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let locks: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")
+                .fetch_one(storage.pool())
+                .await
+                .unwrap();
+        assert!(locks > 0, "migration did not acquire its advisory lock");
+        migration.abort();
+        assert!(migration.await.unwrap_err().is_cancelled());
+        transaction.rollback().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), storage.run_migrations())
+            .await
+            .expect("cancelled migration retained its advisory lock")
+            .unwrap();
+        storage.close().await;
+    }
+
     #[tokio::test]
     #[ignore = "requires Docker"]
     async fn pg_client_crud_and_uniqueness() {

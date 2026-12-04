@@ -251,6 +251,7 @@ impl ServerState {
         // silently clamping them (e.g. an operator typo of 6000 s).
         config.oauth.validate()?;
         config.dpop.validate()?;
+        config.spiffe.validate()?;
         // Log only the storage variant — the full config would leak the
         // Postgres password into the logs.
         let storage_kind = match &config.storage {
@@ -656,10 +657,12 @@ impl ServerState {
             match crate::provisioner::Provisioner::from_file(provision_path) {
                 Ok(provisioner) => {
                     if let Err(e) = provisioner
-                        .apply_once_with_mcp(
+                        .apply_once_with_capabilities(
                             state.storage.as_ref(),
                             &state.config.issuer_url,
                             config.mcp.enabled,
+                            config.spiffe.max_assertion_lifetime_secs,
+                            Some(state.cache.as_ref()),
                         )
                         .await
                     {

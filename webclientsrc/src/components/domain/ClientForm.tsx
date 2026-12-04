@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Dmitry Andreev. <da@issuerd.org>
 
 import { useForm, Controller } from 'react-hook-form'
-import type { ClientRepresentation, ClientProtocol, ClientAuthenticatorType } from '@generated'
+import type { ClientRepresentation, ClientProtocol, ClientAuthenticatorType, ProviderId } from '@generated'
 import { useServerInfo } from '../../api/hooks/useServerInfo'
+import { useIdps } from '../../api/hooks/useIdentityProviders'
+import { useAuthStore } from '../../state/authStore'
 import { useEnumDescription } from '../../hooks/useEnumDescription'
 import Input from '../ui/Input'
 import FormSwitch from '../ui/FormSwitch'
@@ -19,6 +21,7 @@ interface ClientFormProps {
   defaultValues?: Partial<ClientRepresentation>
   onSubmit: (data: ClientRepresentation) => void
   onCancel: () => void
+  onAuthenticatorChange?: (authenticator: string) => void
   loading?: boolean
 }
 
@@ -43,15 +46,24 @@ interface ClientFormValues {
   jwks_source: 'inline' | 'url'
   jwks_string: string
   jwks_url: string
+  spiffe_provider_alias: string
+  spiffe_subject: string
 }
 
-export default function ClientForm({ defaultValues, onSubmit, onCancel, loading }: ClientFormProps) {
+function providerIdToString(providerId: ProviderId | null | undefined): string {
+  if (!providerId) return ''
+  if (typeof providerId === 'string') return providerId
+  return providerId.Custom
+}
+
+export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthenticatorChange, loading }: ClientFormProps) {
   const {
     register,
     handleSubmit,
     control,
     watch,
     setValue,
+    setError,
     formState: { errors },
   } = useForm<ClientFormValues>({
     defaultValues: {
@@ -79,6 +91,8 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, loading 
           : 'inline',
       jwks_string: defaultValues?.attributes?.['jwks.string'] ?? '',
       jwks_url: defaultValues?.attributes?.['jwks.url'] ?? '',
+      spiffe_provider_alias: defaultValues?.attributes?.['jwt.credential.issuer'] ?? '',
+      spiffe_subject: defaultValues?.attributes?.['jwt.credential.sub'] ?? '',
     },
   })
 
@@ -102,18 +116,47 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, loading 
     })) ?? []
 
   const watched = watch()
+  const isSpiffe = watched.client_authenticator_type === 'federated-jwt'
+  const realm = useAuthStore((state) => state.currentRealm)!
+  const { data: identityProviders, isLoading: providersLoading } = useIdps(isSpiffe ? realm : '')
   const protocolDesc = useEnumDescription(serverInfo?.protocols, watched.protocol)
   const authenticatorDesc = useEnumDescription(serverInfo?.client_authenticator_types, watched.client_authenticator_type)
   const subjectTypeDesc = useEnumDescription(serverInfo?.subject_types, watched.subject_type)
+  const spiffeProviderOptions = (identityProviders ?? [])
+    .filter((provider) => (provider.enabled ?? true) && providerIdToString(provider.provider_id) === 'spiffe')
+    .map((provider) => ({
+      value: provider.alias,
+      label: provider.display_name || provider.alias,
+      description: 'Enabled SPIFFE provider',
+    }))
+  if (watched.spiffe_provider_alias && !spiffeProviderOptions.some((option) => option.value === watched.spiffe_provider_alias)) {
+    spiffeProviderOptions.push({
+      value: watched.spiffe_provider_alias,
+      label: `${watched.spiffe_provider_alias} (current)`,
+      description: 'Currently configured provider',
+    })
+  }
 
   const basicConfigured = [watched.client_id, watched.name].filter(Boolean).length
   const basicTotal = 2
-  const authConfigured = [watched.public_client, watched.bearer_only, watched.consent_required, watched.full_scope_allowed, watched.service_accounts_enabled, watched.token_exchange_enabled, watched.subject_type === 'pairwise', watched.sector_identifier_uri !== ''].filter(Boolean).length
-  const authTotal = 8
+  const authConfigured = [watched.public_client, watched.bearer_only, watched.consent_required, watched.full_scope_allowed, watched.service_accounts_enabled, watched.token_exchange_enabled, watched.subject_type === 'pairwise', watched.sector_identifier_uri !== '', isSpiffe && watched.spiffe_provider_alias !== '', isSpiffe && watched.spiffe_subject !== ''].filter(Boolean).length
+  const authTotal = 8 + (isSpiffe ? 2 : 0)
   const advConfigured = [watched.redirect_uris.length > 0, watched.web_origins.length > 0].filter(Boolean).length
   const advTotal = 2
 
   const submit = handleSubmit((data) => {
+    if (isSpiffe && data.public_client) {
+      setError('public_client', { type: 'validate', message: 'SPIFFE requires a confidential client' })
+      return
+    }
+    if (isSpiffe && data.spiffe_provider_alias.trim() === '') {
+      setError('spiffe_provider_alias', { type: 'validate', message: 'SPIFFE provider is required' })
+      return
+    }
+    if (isSpiffe && data.spiffe_subject.trim() === '') {
+      setError('spiffe_subject', { type: 'validate', message: 'Exact SPIFFE ID is required' })
+      return
+    }
     // Round-trip attributes the form does not manage, then apply the
     // JWKS keys: exactly one source is kept for `client-jwt`;
     // the keys are stripped for every other authenticator (and for public
@@ -147,6 +190,12 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, loading 
       if (data.sector_identifier_uri !== '') {
         attributes['sector_identifier_uri'] = data.sector_identifier_uri
       }
+    }
+    delete attributes['jwt.credential.issuer']
+    delete attributes['jwt.credential.sub']
+    if (isSpiffe && !data.public_client) {
+      attributes['jwt.credential.issuer'] = data.spiffe_provider_alias
+      attributes['jwt.credential.sub'] = data.spiffe_subject
     }
     onSubmit({
       client_id: data.client_id,
@@ -240,6 +289,7 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, loading 
             />
           )}
         />
+        {errors.public_client && <FormContextLine text={errors.public_client.message} />}
         {!watched.public_client && (
           <>
             <Controller
@@ -251,13 +301,43 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, loading 
                     label="Client Authenticator"
                     options={authenticatorOptions}
                     value={field.value}
-                    onChange={field.onChange}
+                    onChange={(value) => {
+                      field.onChange(value)
+                      onAuthenticatorChange?.(value)
+                      if (value === 'federated-jwt') setValue('public_client', false)
+                    }}
                     placeholder={infoLoading ? 'Loading...' : 'Select authenticator'}
                   />
                   <FormContextLine text={authenticatorDesc?.description} />
                 </div>
               )}
             />
+            {isSpiffe && (
+              <div className="flex flex-col gap-3 rounded-lg border border-border-custom p-4">
+                <Controller
+                  name="spiffe_provider_alias"
+                  control={control}
+                  render={({ field }) => (
+                    <FormSelect
+                      label="SPIFFE Provider"
+                      options={spiffeProviderOptions}
+                      value={field.value}
+                      onChange={field.onChange}
+                      placeholder={providersLoading ? 'Loading providers...' : 'Select SPIFFE provider'}
+                      error={errors.spiffe_provider_alias?.message}
+                      helperText={spiffeProviderOptions.length === 0 ? 'Create an enabled SPIFFE provider first' : undefined}
+                    />
+                  )}
+                />
+                <Input
+                  label="Exact SPIFFE ID"
+                  placeholder="spiffe://prod.example.org/ns/payments/sa/api"
+                  {...register('spiffe_subject', { required: 'Exact SPIFFE ID is required' })}
+                  error={errors.spiffe_subject?.message}
+                  helperText="Registered workload identity; it must exactly match the JWT-SVID sub claim"
+                />
+              </div>
+            )}
             {watched.client_authenticator_type === 'client-jwt' && (
               <div className="flex flex-col gap-3 rounded-lg border border-border-custom p-4">
                 <div className="flex items-center justify-between gap-3">
@@ -455,7 +535,7 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, loading 
         <Button type="button" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
-        <Button type="submit" loading={loading || infoLoading}>
+        <Button type="submit" loading={loading || infoLoading || (isSpiffe && providersLoading)}>
           Save
         </Button>
       </div>

@@ -139,6 +139,7 @@ impl ProvisionConfig {
                     enabled: true,
                     public_client: false,
                     bearer_only: false,
+                    client_authenticator_type: None,
                     secret: None,
                     redirect_uris: vec![
                         "http://localhost:3000/callback".to_string(),
@@ -162,6 +163,7 @@ impl ProvisionConfig {
                     enabled: true,
                     public_client: true,
                     bearer_only: false,
+                    client_authenticator_type: None,
                     secret: None,
                     redirect_uris: vec!["http://localhost:4000/callback".to_string()],
                     web_origins: vec!["http://localhost:4000".to_string()],
@@ -173,6 +175,36 @@ impl ProvisionConfig {
                     service_account_realm_roles: vec![],
                     service_account_client_roles: HashMap::new(),
                     attributes: HashMap::new(),
+                },
+                ProvisionClient {
+                    realm: "myrealm".to_string(),
+                    client_id: "payments-api".to_string(),
+                    name: Some("SPIFFE workload (preview)".to_string()),
+                    description: Some("Requires a reachable SPIFFE bundle endpoint".to_string()),
+                    enabled: true,
+                    public_client: false,
+                    bearer_only: false,
+                    client_authenticator_type: Some(crate::ClientAuthenticatorType::FederatedJwt),
+                    secret: None,
+                    redirect_uris: vec![],
+                    web_origins: vec![],
+                    default_scopes: vec!["openid".to_string()],
+                    optional_scopes: vec![],
+                    consent_required: false,
+                    full_scope_allowed: true,
+                    service_accounts_enabled: true,
+                    service_account_realm_roles: vec![],
+                    service_account_client_roles: HashMap::new(),
+                    attributes: HashMap::from([
+                        (
+                            crate::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+                            "spire-prod".to_string(),
+                        ),
+                        (
+                            crate::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(),
+                            "spiffe://example.org/ns/payments/sa/api".to_string(),
+                        ),
+                    ]),
                 },
             ],
             users: vec![ProvisionUser {
@@ -188,14 +220,33 @@ impl ProvisionConfig {
                 groups: vec!["developers".to_string()],
                 attributes: user_attrs,
             }],
-            identity_providers: vec![ProvisionIdentityProvider {
-                realm: "myrealm".to_string(),
-                alias: "corporate-ldap".to_string(),
-                provider_id: "ldap".to_string(),
-                enabled: true,
-                config: idp_config,
-                mappers: vec![],
-            }],
+            identity_providers: vec![
+                ProvisionIdentityProvider {
+                    realm: "myrealm".to_string(),
+                    alias: "corporate-ldap".to_string(),
+                    provider_id: "ldap".to_string(),
+                    enabled: true,
+                    config: idp_config,
+                    mappers: vec![],
+                },
+                ProvisionIdentityProvider {
+                    realm: "myrealm".to_string(),
+                    alias: "spire-prod".to_string(),
+                    provider_id: "spiffe".to_string(),
+                    enabled: true,
+                    config: HashMap::from([
+                        (
+                            crate::spiffe::CONFIG_TRUST_DOMAIN.to_string(),
+                            "spiffe://example.org".to_string(),
+                        ),
+                        (
+                            crate::spiffe::CONFIG_BUNDLE_ENDPOINT.to_string(),
+                            "https://spire-bundle.example.invalid/bundle.json".to_string(),
+                        ),
+                    ]),
+                    mappers: vec![],
+                },
+            ],
             webhooks: vec![],
             flow_configs: vec![ProvisionFlowConfig {
                 realm: "myrealm".to_string(),
@@ -340,6 +391,9 @@ pub struct ProvisionClient {
     pub public_client: bool,
     #[serde(default)]
     pub bearer_only: bool,
+    /// Client authentication method; omitted values retain `client-secret`.
+    #[serde(default)]
+    pub client_authenticator_type: Option<crate::ClientAuthenticatorType>,
     #[serde(default)]
     pub secret: Option<String>,
     #[serde(default)]
@@ -675,6 +729,27 @@ default_locale: en
         let flow: ProvisionFlowConfig = serde_saphyr::from_str("realm: r1\nalias: f1").unwrap();
         assert!(!flow.built_in);
         assert!(flow.top_level);
+    }
+
+    #[test]
+    fn client_authenticator_defaults_and_spiffe_spelling_parse() {
+        let legacy: ProvisionClient =
+            serde_saphyr::from_str("realm: myrealm\nclient_id: legacy").unwrap();
+        assert_eq!(legacy.client_authenticator_type, None);
+        assert_eq!(
+            legacy
+                .client_authenticator_type
+                .unwrap_or(crate::ClientAuthenticatorType::ClientSecret),
+            crate::ClientAuthenticatorType::ClientSecret
+        );
+        let federated: ProvisionClient = serde_saphyr::from_str(
+            "realm: myrealm\nclient_id: payments-api\nclient_authenticator_type: federated-jwt",
+        )
+        .unwrap();
+        assert_eq!(
+            federated.client_authenticator_type,
+            Some(crate::ClientAuthenticatorType::FederatedJwt)
+        );
     }
 
     /// Verify the committed `examples/provision.example.yaml` is valid and matches the

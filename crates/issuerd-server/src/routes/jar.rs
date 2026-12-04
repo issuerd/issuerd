@@ -116,13 +116,13 @@ pub(crate) async fn extract_request_object_params(
                     .await
                     {
                         debug!(
-                            client_id = %client.client_id,
+                            client_id = %client.log_label(),
                             "client JWKS kid-miss refetch still in cooldown; rejecting"
                         );
                         return Err(first_err);
                     }
                     debug!(
-                        client_id = %client.client_id,
+                        client_id = %client.log_label(),
                         "cached client JWKS does not cover the request object kid; refetching"
                     );
                     let fresh = crate::client_assertion::fetch_client_jwks(
@@ -202,7 +202,7 @@ pub(crate) async fn fetch_request_uri(
     let registered = crate::client_metadata::request_uris(client);
     if !registered.iter().any(|u| u == uri) {
         debug!(
-            client_id = %client.client_id,
+            client_id = %client.log_label(),
             "request_uri is not in the client's registered request_uris list"
         );
         return Err(IssuerdError::InvalidRequest(
@@ -210,7 +210,7 @@ pub(crate) async fn fetch_request_uri(
         ));
     }
     let body = state.broker_client.get_text_ssrf_guarded(uri).await.map_err(|e| {
-        debug!(client_id = %client.client_id, error = %e, "request_uri fetch failed");
+        debug!(client_id = %client.log_label(), error = %e, "request_uri fetch failed");
         IssuerdError::InvalidRequest("request_uri could not be fetched".into())
     })?;
     Ok(body.trim().to_string())

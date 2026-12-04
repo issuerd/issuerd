@@ -7,11 +7,10 @@
 //! orchestration that turns an external authorization code into a verified
 //! [`BrokeredIdentity`].
 //!
-//! The HTTP surface is deliberately tiny — four JSON calls behind
-//! [`ReqwestBrokerClient`]. Endpoint discovery and the IdP's JWKS are cached
-//! in the distributed cache per (realm, alias) so a brokered login costs at
-//! most one server-to-server call (the code exchange) in the steady state.
-//! The fourth call, [`BrokerClient::get_json_ssrf_guarded`], fetches
+//! The HTTP surface is deliberately small. Endpoint discovery and the IdP's
+//! JWKS are cached in the distributed cache per (realm, alias) so a brokered
+//! login costs at most one server-to-server call (the code exchange) in the
+//! steady state. [`BrokerClient::get_json_ssrf_guarded`] fetches
 //! attacker-influenced URLs (pairwise `sector_identifier_uri`, client
 //! `jwks.url`) behind an SSRF guard: https-only, public-IP-only against an
 //! explicit non-public CIDR blocklist, no redirects, capped body, and a
@@ -24,6 +23,11 @@
 //! be publicly routable, unless the operator sets `[outbound_http]
 //! allow_private_identity_providers` for an internal development IdP. Redirects
 //! never downgrade HTTPS to HTTP. Response bodies are capped in both modes.
+//!
+//! SPIFFE bundle retrieval uses a separate client and error path. It always
+//! requires CA-verified HTTPS, rejects every redirect, caps the body at 1 MiB,
+//! and never logs or returns the configured URL. Private-IdP mode relaxes only
+//! address reachability for this fetch.
 
 use std::time::Duration;
 
@@ -66,6 +70,8 @@ pub struct ReqwestBrokerClient {
     /// IdP-facing client (discovery, JWKS, token, userinfo), built for
     /// `idp_egress`.
     client: reqwest::Client,
+    /// Dedicated SPIFFE bundle client. Redirects are disabled in every mode.
+    spiffe_client: reqwest::Client,
     /// Separate client for attacker-influenced URLs (`get_json_ssrf_guarded`).
     untrusted_client: SsrfGuardedClient,
     /// How the IdP-facing calls are SSRF-gated.
@@ -75,8 +81,8 @@ pub struct ReqwestBrokerClient {
 /// How the IdP-facing calls are SSRF-gated, fixed when the client is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IdpEgress {
-    /// `[outbound_http] allow_private_identity_providers`: no gate (IdPs on
-    /// the internal network, trusted by the operator).
+    /// `[outbound_http] allow_private_identity_providers`: no address gate
+    /// (IdPs on the internal network, trusted by the operator).
     Unrestricted,
     /// Direct connections: [`PublicOnlyResolver`] checks every address the
     /// connector dials, on every hop.
@@ -141,6 +147,9 @@ impl ReqwestBrokerClient {
         let client = idp_client_builder(extra_roots, idp_egress)
             .build()
             .map_err(|e| IssuerdError::ServerError(format!("broker HTTP client init: {e}")))?;
+        let spiffe_client = spiffe_client_builder(extra_roots, idp_egress)
+            .build()
+            .map_err(|e| IssuerdError::ServerError(format!("broker HTTP client init: {e}")))?;
         let untrusted_client = SsrfGuardedClient::new(
             extra_roots,
             allow_private_addresses,
@@ -149,6 +158,7 @@ impl ReqwestBrokerClient {
         .map_err(|e| IssuerdError::ServerError(format!("broker HTTP client init: {e}")))?;
         Ok(Self {
             client,
+            spiffe_client,
             untrusted_client,
             idp_egress,
         })
@@ -172,6 +182,23 @@ fn idp_client_builder(
             .dns_resolver(std::sync::Arc::new(PublicOnlyResolver))
             .redirect(idp_redirect_policy(false)),
         IdpEgress::Proxied => builder.redirect(idp_redirect_policy(true)),
+    }
+}
+
+/// SPIFFE bundles share only the IdP address-policy modes. HTTPS, certificate
+/// verification, and the no-redirect rule are identical in every mode.
+fn spiffe_client_builder(
+    extra_roots: &[reqwest::Certificate],
+    egress: IdpEgress,
+) -> reqwest::ClientBuilder {
+    let builder = crate::outbound_http::client_builder(extra_roots)
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none());
+    match egress {
+        IdpEgress::Unrestricted | IdpEgress::Proxied => builder,
+        IdpEgress::Direct => {
+            builder.no_proxy().dns_resolver(std::sync::Arc::new(PublicOnlyResolver))
+        }
     }
 }
 
@@ -369,6 +396,29 @@ async fn read_idp_json(
     serde_json::from_slice(&body).map_err(|e| idp_unreachable(url, &format!("json parse: {e}")))
 }
 
+fn spiffe_bundle_failed(reason: &'static str) -> IssuerdError {
+    warn!(reason, "SPIFFE bundle request rejected or failed");
+    IssuerdError::TemporarilyUnavailable
+}
+
+async fn read_spiffe_bundle_json(
+    mut resp: reqwest::Response,
+) -> Result<serde_json::Value, IssuerdError> {
+    if resp.content_length().is_some_and(|length| length > MAX_IDP_BODY_BYTES as u64) {
+        return Err(spiffe_bundle_failed("response_too_large"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| spiffe_bundle_failed("response_body"))? {
+        if chunk.len() > MAX_IDP_BODY_BYTES - body.len() {
+            return Err(spiffe_bundle_failed("response_too_large"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let bundle = issuerd_token::spiffe::parse_spiffe_bundle_json(&body)
+        .map_err(|_| spiffe_bundle_failed("invalid_json"))?;
+    Ok(bundle.raw().clone())
+}
+
 impl ReqwestBrokerClient {
     /// Up-front part of the IdP SSRF gate (their URLs come from realm-admin
     /// IdP config or from the IdP's discovery document). The connector never
@@ -397,6 +447,31 @@ impl ReqwestBrokerClient {
         }
         Ok(())
     }
+
+    async fn check_spiffe_bundle_url(&self, url: &str) -> Result<url::Url, IssuerdError> {
+        let parsed = url::Url::parse(url).map_err(|_| spiffe_bundle_failed("invalid_url"))?;
+        if parsed.scheme() != "https" || parsed.host_str().is_none() || parsed.cannot_be_a_base() {
+            return Err(spiffe_bundle_failed("https_required"));
+        }
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(spiffe_bundle_failed("forbidden_url_component"));
+        }
+        if self.idp_egress != IdpEgress::Unrestricted && is_non_public_ip_literal(&parsed) {
+            return Err(spiffe_bundle_failed("non_public_address"));
+        }
+        if self.idp_egress == IdpEgress::Proxied {
+            if let Some(url::Host::Domain(host)) = parsed.host() {
+                resolve_public(host, 0)
+                    .await
+                    .map_err(|_| spiffe_bundle_failed("non_public_address"))?;
+            }
+        }
+        Ok(parsed)
+    }
 }
 
 #[async_trait::async_trait]
@@ -417,6 +492,30 @@ impl BrokerClient for ReqwestBrokerClient {
             ));
         }
         read_idp_json(resp, url).await
+    }
+
+    async fn get_spiffe_bundle(&self, url: &str) -> Result<serde_json::Value, IssuerdError> {
+        let url = self.check_spiffe_bundle_url(url).await?;
+        let resp = self
+            .spiffe_client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|_| spiffe_bundle_failed("request_failed"))?;
+        if resp.status().is_redirection() {
+            return Err(spiffe_bundle_failed("redirect_rejected"));
+        }
+        if !resp.status().is_success() {
+            return Err(spiffe_bundle_failed("non_success_status"));
+        }
+        let value = read_spiffe_bundle_json(resp).await?;
+        let bundle = issuerd_token::spiffe::parse_spiffe_bundle(&value)
+            .map_err(|_| spiffe_bundle_failed("invalid_bundle"))?;
+        if !bundle.has_usable_keys(false) && !bundle.has_usable_keys(true) {
+            return Err(spiffe_bundle_failed("no_usable_keys"));
+        }
+        Ok(value)
     }
 
     async fn post_form(
@@ -1107,6 +1206,29 @@ mod tests {
         // axum_server registers the socket with the tokio runtime.
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
+        let bundle = {
+            let key = issuerd_token::crypto_provider::KeyStore::generate_key(
+                issuerd_core::Algorithm::Rs256,
+                2048,
+            )
+            .unwrap();
+            let mut jwk = serde_json::to_value(&key.public_jwk).unwrap();
+            jwk["use"] = serde_json::json!("jwt-svid");
+            serde_json::json!({
+                "keys": [jwk],
+                "spiffe_sequence": 1,
+                "spiffe_refresh_hint": 300
+            })
+        };
+        let bundle_with_size = |mut value: serde_json::Value, size: usize| {
+            value["pad"] = serde_json::json!("");
+            let padding = size.checked_sub(serde_json::to_vec(&value).unwrap().len()).unwrap();
+            value["pad"] = serde_json::json!("x".repeat(padding));
+            assert_eq!(serde_json::to_vec(&value).unwrap().len(), size);
+            value
+        };
+        let exact_bundle = bundle_with_size(bundle.clone(), MAX_IDP_BODY_BYTES);
+        let oversized_bundle = bundle_with_size(bundle.clone(), MAX_IDP_BODY_BYTES + 1);
         let app = axum::Router::new()
             .route(
                 "/jwks",
@@ -1125,6 +1247,46 @@ mod tests {
                 }),
             )
             .route(
+                "/bundle",
+                axum::routing::get(move || {
+                    let bundle = bundle.clone();
+                    async move { axum::Json(bundle) }
+                }),
+            )
+            .route(
+                "/exact-cap",
+                axum::routing::get(move || {
+                    let bundle = exact_bundle.clone();
+                    async move { axum::Json(bundle) }
+                }),
+            )
+            .route(
+                "/over-cap",
+                axum::routing::get(move || {
+                    let bundle = oversized_bundle.clone();
+                    async move { axum::Json(bundle) }
+                }),
+            )
+            .route(
+                "/empty-bundle",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({"keys": []})) }),
+            )
+            .route(
+                "/duplicate-bundle",
+                axum::routing::get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"keys":[],"spiffe_sequence":1,"spiffe_sequence":2}"#,
+                    )
+                }),
+            )
+            .route(
+                "/invalid-json",
+                axum::routing::get(|| async {
+                    ([(axum::http::header::CONTENT_TYPE, "application/json")], "not-json")
+                }),
+            )
+            .route(
                 "/doc",
                 axum::routing::get(|| async { axum::Json(serde_json::json!({"ok": true})) }),
             )
@@ -1133,6 +1295,14 @@ mod tests {
                 axum::routing::get(|| async {
                     axum::Json(serde_json::json!({"pad": "x".repeat(MAX_IDP_BODY_BYTES)}))
                 }),
+            )
+            .route(
+                "/redirect-doc",
+                axum::routing::get(|| async { axum::response::Redirect::permanent("/doc") }),
+            )
+            .route(
+                "/redirect-bundle",
+                axum::routing::get(|| async { axum::response::Redirect::permanent("/bundle") }),
             )
             .route(
                 "/to",
@@ -1205,6 +1375,7 @@ mod tests {
     fn gated_client(egress: IdpEgress, builder: reqwest::ClientBuilder) -> ReqwestBrokerClient {
         ReqwestBrokerClient {
             client: builder.build().unwrap(),
+            spiffe_client: spiffe_client_builder(&[], egress).build().unwrap(),
             untrusted_client: SsrfGuardedClient::new(
                 &[],
                 false,
@@ -1401,5 +1572,106 @@ mod tests {
         assert_eq!(client.get_json(&hop).await.unwrap()["ok"], true);
         let url = format!("{base}/big");
         assert_idp_unreachable(&client.get_json(&url).await.unwrap_err(), &url);
+    }
+
+    fn assert_spiffe_unavailable(err: &IssuerdError, url: &str) {
+        assert!(matches!(err, IssuerdError::TemporarilyUnavailable), "{err}");
+        assert!(!err.to_string().contains(url), "error leaked a bundle URL");
+    }
+
+    #[tokio::test]
+    async fn spiffe_bundle_private_https_uses_ca_and_separate_address_policy() {
+        let (base, root) = start_loopback_tls_json().await;
+        let url = format!("{base}/bundle");
+
+        let client = ReqwestBrokerClient::new(std::slice::from_ref(&root), false, true).unwrap();
+        let value = client.get_spiffe_bundle(&url).await.unwrap();
+        assert_eq!(value["spiffe_sequence"], 1);
+
+        for allow_untrusted_urls in [false, true] {
+            let client =
+                ReqwestBrokerClient::new(std::slice::from_ref(&root), allow_untrusted_urls, false)
+                    .unwrap();
+            assert_spiffe_unavailable(&client.get_spiffe_bundle(&url).await.unwrap_err(), &url);
+        }
+
+        let client = ReqwestBrokerClient::new(&[], false, true).unwrap();
+        assert_spiffe_unavailable(&client.get_spiffe_bundle(&url).await.unwrap_err(), &url);
+    }
+
+    #[tokio::test]
+    async fn spiffe_bundle_direct_mode_fetches_and_rejects_redirects() {
+        let (base, root) = start_loopback_tls_json().await;
+        let port = base.parse::<url::Url>().unwrap().port().unwrap();
+        let pinned = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let builder = idp_client_builder(std::slice::from_ref(&root), IdpEgress::Direct)
+            .resolve("idp.test", pinned);
+        let mut client = gated_client(IdpEgress::Direct, builder);
+        client.spiffe_client =
+            spiffe_client_builder(std::slice::from_ref(&root), IdpEgress::Direct)
+                .resolve("idp.test", pinned)
+                .build()
+                .unwrap();
+        let base = base.replace("127.0.0.1", "idp.test");
+
+        let value = client.get_spiffe_bundle(&format!("{base}/bundle")).await.unwrap();
+        assert_eq!(value["keys"].as_array().unwrap().len(), 1);
+        let redirect = format!("{base}/redirect-bundle");
+        assert_spiffe_unavailable(
+            &client.get_spiffe_bundle(&redirect).await.unwrap_err(),
+            &redirect,
+        );
+    }
+
+    #[tokio::test]
+    async fn spiffe_bundle_proxied_mode_enforces_url_policy() {
+        let client = gated_client(IdpEgress::Proxied, idp_client_builder(&[], IdpEgress::Proxied));
+        client.check_spiffe_bundle_url("https://8.8.8.8/bundle.json").await.unwrap();
+        for url in [
+            "http://8.8.8.8/bundle.json",
+            "https://127.0.0.1/bundle.json",
+            "https://localhost/bundle.json",
+        ] {
+            assert_spiffe_unavailable(&client.check_spiffe_bundle_url(url).await.unwrap_err(), url);
+        }
+    }
+
+    #[tokio::test]
+    async fn spiffe_bundle_rejects_invalid_documents_and_large_bodies() {
+        let (base, root) = start_loopback_tls_json().await;
+        let client = ReqwestBrokerClient::new(&[root], false, true).unwrap();
+        for url in [
+            "http://127.0.0.1/bundle.json".to_string(),
+            format!("{base}/redirect-bundle"),
+            format!("{base}/missing"),
+            format!("{base}/doc"),
+            format!("{base}/empty-bundle"),
+            format!("{base}/duplicate-bundle"),
+            format!("{base}/invalid-json"),
+            format!("{base}/big"),
+            format!("{base}/over-cap"),
+        ] {
+            assert_spiffe_unavailable(&client.get_spiffe_bundle(&url).await.unwrap_err(), &url);
+        }
+    }
+
+    #[tokio::test]
+    async fn spiffe_bundle_accepts_exactly_one_mebibyte() {
+        let (base, root) = start_loopback_tls_json().await;
+        let client = ReqwestBrokerClient::new(&[root], false, true).unwrap();
+        let value = client.get_spiffe_bundle(&format!("{base}/exact-cap")).await.unwrap();
+        assert_eq!(value["spiffe_sequence"], 1);
+    }
+
+    #[tokio::test]
+    async fn spiffe_bundle_rejects_sensitive_url_components_before_fetching() {
+        let client = ReqwestBrokerClient::new(&[], false, true).unwrap();
+        for url in [
+            "https://user:password@example.org/bundle.json",
+            "https://example.org/bundle.json?token=secret",
+            "https://example.org/bundle.json#fragment",
+        ] {
+            assert_spiffe_unavailable(&client.get_spiffe_bundle(url).await.unwrap_err(), url);
+        }
     }
 }

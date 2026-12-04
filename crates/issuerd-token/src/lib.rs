@@ -16,6 +16,7 @@ pub mod introspection;
 pub mod jwt;
 pub mod pairwise;
 pub mod request_object;
+pub mod spiffe;
 pub mod token_manager;
 
 pub use action_tokens::{action_token_claims, issue_action_token, verify_action_token};

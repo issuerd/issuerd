@@ -59,6 +59,11 @@ allowed_origins = []
 [mcp.step_up]
 enabled = false
 
+[spiffe]
+enabled = false
+max_assertion_lifetime_secs = 600
+allow_keycloak_subject_lookup = true
+
 [crypto]
 
 [outbound_http]

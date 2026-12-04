@@ -36,6 +36,7 @@ pub mod realms;
 pub mod roles;
 pub mod scope_mappings;
 pub mod sessions;
+mod spiffe;
 pub mod user_actions;
 pub mod users;
 pub mod webhooks;

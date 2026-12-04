@@ -254,6 +254,7 @@ impl From<&Client> for ClientOutput {
                 ClientAuthenticatorType::ClientSecret => "client-secret",
                 ClientAuthenticatorType::ClientJwt => "client-jwt",
                 ClientAuthenticatorType::ClientSecretJwt => "client-secret-jwt",
+                ClientAuthenticatorType::FederatedJwt => "federated-jwt",
                 ClientAuthenticatorType::ClientX509 => "client-x509",
             }
             .into(),

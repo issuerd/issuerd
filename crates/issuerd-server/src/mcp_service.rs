@@ -30,6 +30,8 @@ pub fn admin_state(state: &Arc<ServerState>) -> Arc<AdminApiState> {
         token_issuer: state.token_manager.clone(),
         signing_key_reload: state.signing_key_reload.clone(),
         mcp_enabled: state.config.mcp.enabled,
+        spiffe_enabled: state.config.spiffe.enabled,
+        spiffe_max_assertion_lifetime_secs: state.config.spiffe.max_assertion_lifetime_secs,
         base_url: state.config.issuer_url.trim_end_matches('/').to_string(),
         email_bundle: {
             let themes_dir = state.config.themes.dir.clone();

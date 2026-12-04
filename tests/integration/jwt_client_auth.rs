@@ -651,6 +651,52 @@ async fn discovery_advertises_jwt_client_auth() {
     for alg in ["RS256", "ES256", "EdDSA", "HS256", "HS384", "HS512"] {
         assert!(algs.iter().any(|a| a == alg), "missing {alg}");
     }
+    for field in [
+        "token_endpoint_auth_methods_supported",
+        "revocation_endpoint_auth_methods_supported",
+        "introspection_endpoint_auth_methods_supported",
+    ] {
+        let methods = json[field].as_array().unwrap();
+        assert!(
+            methods.iter().any(|method| method == "private_key_jwt"),
+            "missing legacy method on {field}"
+        );
+        assert!(
+            !methods.iter().any(|method| method == "spiffe_jwt"),
+            "disabled SPIFFE advertised on {field}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn discovery_advertises_spiffe_only_when_enabled() {
+    let mut config = crate::harness::test_config();
+    config.spiffe.enabled = true;
+    let state = std::sync::Arc::new(
+        issuerd_server::state::ServerState::from_config(&config).await.unwrap(),
+    );
+    let harness = TestHarness::with_state(state);
+    harness.create_realm("jwt-spiffe-disc").await;
+    let response = harness.get("/realms/jwt-spiffe-disc/.well-known/openid-configuration").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = json_body(response).await;
+    for field in [
+        "token_endpoint_auth_methods_supported",
+        "revocation_endpoint_auth_methods_supported",
+        "introspection_endpoint_auth_methods_supported",
+    ] {
+        let methods = json[field].as_array().unwrap();
+        assert_eq!(methods.iter().filter(|method| **method == "spiffe_jwt").count(), 1, "{field}");
+        assert!(methods.iter().any(|method| method == "private_key_jwt"));
+    }
+    let document = serde_json::to_string(&json).unwrap();
+    assert!(!document.contains("spiffe_x509"));
+    assert!(!document.contains("spiffe_wit"));
+    assert!(json["token_endpoint_auth_signing_alg_values_supported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|algorithm| algorithm == "EdDSA"));
 }
 
 // ---------------------------------------------------------------------------

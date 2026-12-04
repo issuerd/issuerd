@@ -4,7 +4,7 @@
 // Embedded SQLx migration runner.
 
 use issuerd_core::IssuerdError;
-use sqlx::migrate::MigrateError;
+use sqlx::migrate::{Migrate, MigrateError};
 use tracing::info;
 
 pub(crate) const SQLITE_BUSY: &str = "SQLite database is locked";
@@ -30,12 +30,30 @@ fn map_sqlite_migration_error(error: MigrateError) -> IssuerdError {
 /// Run embedded SQLx migrations.
 pub async fn run_migrations(pool: &sqlx::PgPool) -> Result<(), IssuerdError> {
     info!("running database schema migrations");
-    sqlx::migrate!("./migrations")
-        .run(pool)
+    let mut connection = pool
+        .acquire()
         .await
-        .map_err(|e| IssuerdError::ServerError(format!("migration failed: {e}")))?;
-    info!("database schema migrations completed");
-    Ok(())
+        .map_err(|e| IssuerdError::ServerError(format!("migration connection failed: {e}")))?;
+    connection.close_on_drop();
+    connection
+        .lock()
+        .await
+        .map_err(|e| IssuerdError::ServerError(format!("migration lock failed: {e}")))?;
+    let result = sqlx::migrate!()
+        .set_locking(false)
+        .run_direct(None, &mut *connection, false)
+        .await;
+    let unlock_result = connection.unlock().await;
+    match (result, unlock_result) {
+        (Ok(()), Ok(())) => {
+            info!("database schema migrations completed");
+            Ok(())
+        }
+        (Err(error), _) => Err(IssuerdError::ServerError(format!("migration failed: {error}"))),
+        (Ok(()), Err(error)) => {
+            Err(IssuerdError::ServerError(format!("migration unlock failed: {error}")))
+        }
+    }
 }
 
 /// Run the embedded SQLite schema migrations.

@@ -33,7 +33,7 @@ pub(crate) mod login_api;
 pub mod logout;
 mod mcp;
 pub(crate) mod oidc;
-mod par;
+pub(crate) mod par;
 pub(crate) mod protected_resource;
 mod registration;
 mod required_actions;

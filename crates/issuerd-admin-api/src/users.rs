@@ -2660,6 +2660,9 @@ mod tests {
             token_issuer: base.token_issuer.clone(),
             signing_key_reload: base.signing_key_reload.clone(),
             mcp_enabled: false,
+            spiffe_enabled: false,
+            spiffe_max_assertion_lifetime_secs:
+                issuerd_core::spiffe::DEFAULT_MAX_ASSERTION_LIFETIME_SECS,
             base_url: base.base_url.clone(),
             email_bundle: base.email_bundle.clone(),
             available_locales: base.available_locales.clone(),
