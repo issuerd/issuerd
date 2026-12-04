@@ -59,6 +59,63 @@ Issuerd also exposes a realm-scoped MCP server with **71 curated administration 
 
 Guides: [MCP server](docs/mcp-server.md) · [Exact-operation approval](docs/mcp-exact-operation-approval.md) · [Official-SDK acceptance example](examples/mcp-admin/) · [External DPoP/token-exchange demo](docs/agentic-iam-mcp.md)
 
+## SPIFFE workload identity (preview)
+
+Issuerd can authenticate confidential OAuth clients with externally issued SPIFFE JWT-SVIDs. The preview implements `draft-ietf-oauth-spiffe-client-auth-02` behavior plus Keycloak 26.8.x provider/client compatibility. It is disabled by default: existing clients retain their current authentication behavior, and disabled nodes do not advertise `spiffe_jwt`, perform reverse-subject lookups, or fetch SPIFFE bundles.
+
+### Enable and authenticate
+
+Enable the same configuration on every node:
+
+```toml
+[spiffe]
+enabled = true
+max_assertion_lifetime_secs = 600
+allow_keycloak_subject_lookup = true
+```
+
+Create a `spiffe` identity provider with `manage-realm`, setting its exact `trustDomain` and an HTTPS `https_web` `bundleEndpoint`. Bundle retrieval always requires CA verification and rejects redirects. Private endpoints and private CA roots use the existing outbound HTTP controls without relaxing HTTPS or certificate checks.
+
+Register a confidential client with an exact provider/subject mapping:
+
+```json
+{
+  "client_id": "payments-api",
+  "public_client": false,
+  "service_accounts_enabled": true,
+  "client_authenticator_type": "federated-jwt",
+  "attributes": {
+    "jwt.credential.issuer": "spire-prod",
+    "jwt.credential.sub": "spiffe://prod.example.org/ns/payments/sa/api"
+  }
+}
+```
+
+The workload then presents its JWT-SVID as the client assertion:
+
+```bash
+curl --fail-with-body \
+  --data-urlencode "grant_type=client_credentials" \
+  --data-urlencode "client_id=payments-api" \
+  --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-spiffe" \
+  --data-urlencode "client_assertion=${JWT_SVID}" \
+  "https://auth.example.com/realms/myrealm/protocol/openid-connect/token"
+```
+
+Three identification forms are supported: an explicit local `client_id`, Keycloak-compatible reverse-subject lookup without `client_id`, and direct association where the registered `client_id` is the full SPIFFE ID. Duplicate or ambiguous mappings fail closed. The assertion's sole audience must be the canonical realm issuer.
+
+The shared authenticator covers client credentials, authorization-code and refresh grants, password grant, token exchange, PAR, CIBA initiation and polling, device initiation and polling, revocation, and introspection. Existing grant, PKCE, approval, token, and service-account policies remain unchanged.
+
+### Boundaries and rollback
+
+- Supported JWT-SVID algorithms are **RS256, RS384, RS512, ES256, and ES384**. Other algorithms are rejected for SPIFFE even if another authentication method supports them.
+- X509-SVID, WIT-SVID, mTLS, the Workload API, SVID issuance, attestation, and SPIRE replacement are outside this preview.
+- Dynamic client registration rejects SPIFFE authentication metadata. Configure trust through Admin REST, declarative provisioning, or validated Keycloak partial import.
+- A JWT-SVID is a bearer assertion. Short lifetimes, TLS, exact audience, and optional per-provider unique `jti` provide replay controls; DPoP protects the resulting access token but does not make the SVID single-use.
+- Expired bundles and refresh failures fail closed; there is no stale-grace acceptance. Before rollout, read the rollback consequences for refresh/device/CIBA flows and older binaries that do not understand `federated-jwt`.
+
+The [SPIFFE operations guide](docs/spiffe-jwt-client-auth.md) provides provider JSON, CA and private-endpoint configuration, Keycloak key compatibility, bundle rotation, replay/cache policy, metrics, cluster operation, rollback, and verification boundaries. Its real-SPIRE two-node evidence is engineering compatibility evidence, not certification, production adoption, or a GA claim.
+
 ## OIDC conformance
 
 The accepted OIDF-hosted submissions used the OpenID Foundation Conformance Suite release v5.3.3:

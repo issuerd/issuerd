@@ -197,7 +197,7 @@ async fn enforce_admin_client(
     if client.admin_api_access_allowed() {
         return Ok(());
     }
-    warn!(realm = %realm.name, client_id = %client_name,
+    warn!(realm = %realm.name, client_id = %client.log_label(),
         "admin API authorization denied: client is not enabled for admin access");
     Err(AdminApiError::Forbidden)
 }

@@ -24,7 +24,8 @@ pub fn spiffe_assertion_jti_cache_key(realm: &RealmId, client_id: &ClientId, jti
 }
 
 /// Size the replay marker for the remaining acceptance window, including
-/// clock-skew leeway and bounded by the provider's maximum assertion lifetime.
+/// clock-skew leeway. The maximum remaining window is the assertion lifetime
+/// cap plus the skew allowed on both sides of that cap.
 pub fn spiffe_replay_ttl_secs(
     claims: &VerifiedSpiffeClaims,
     provider: &SpiffeProviderConfig,
@@ -35,7 +36,9 @@ pub fn spiffe_replay_ttl_secs(
     }
     let remaining = i128::from(claims.exp) - i128::from(now_unix)
         + i128::from(provider.allowed_clock_skew_secs);
-    let ttl = remaining.clamp(1, i128::from(provider.max_assertion_lifetime_secs));
+    let max_acceptance_window = i128::from(provider.max_assertion_lifetime_secs)
+        + 2 * i128::from(provider.allowed_clock_skew_secs);
+    let ttl = remaining.clamp(1, max_acceptance_window);
     Ok(ttl as u64)
 }
 
@@ -130,8 +133,12 @@ mod tests {
         );
         assert_eq!(spiffe_replay_ttl_secs(&claims(970, Some("id")), &provider, 1_000).unwrap(), 1);
         assert_eq!(
+            spiffe_replay_ttl_secs(&claims(1_630, Some("id")), &provider, 1_000).unwrap(),
+            660
+        );
+        assert_eq!(
             spiffe_replay_ttl_secs(&claims(2_000, Some("id")), &provider, 1_000).unwrap(),
-            600
+            660
         );
         assert!(spiffe_replay_ttl_secs(&claims(1_000, Some("id")), &provider, -1).is_err());
     }

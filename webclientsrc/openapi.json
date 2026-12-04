@@ -19591,7 +19591,7 @@
               "boolean",
               "null"
             ],
-            "description": "If `true`, the client has a dedicated service account\n(`service-account-{client_id}`) backing the client-credentials grant."
+            "description": "If `true`, the client has a dedicated service account backing the\nclient-credentials grant: `service-account-{client_id}` for ordinary\nclients or `service-account-{client_uuid}` for federated clients."
           },
           "web_origins": {
             "type": [

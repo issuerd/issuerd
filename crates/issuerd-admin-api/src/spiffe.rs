@@ -190,10 +190,10 @@ pub(crate) async fn prevalidate_import(
     let mut revalidate_aliases = Vec::new();
     for rep in imported_providers {
         let mut provider: IdentityProviderConfig = rep.clone().try_into()?;
-        validate_provider(state, &provider)?;
         let existing = providers.iter().position(|existing| existing.alias == provider.alias);
         match existing {
             Some(index) if strategy == IfResourceExists::Overwrite => {
+                validate_provider(state, &provider)?;
                 provider.id = providers[index].id.clone();
                 let affects_spiffe = provider.provider_id.as_str() == SPIFFE_PROVIDER_ID
                     || providers[index].provider_id.as_str() == SPIFFE_PROVIDER_ID;
@@ -204,6 +204,7 @@ pub(crate) async fn prevalidate_import(
             }
             Some(_) => {}
             None => {
+                validate_provider(state, &provider)?;
                 if provider.provider_id.as_str() == SPIFFE_PROVIDER_ID
                     && !revalidate_aliases.contains(&provider.alias)
                 {
@@ -223,13 +224,22 @@ pub(crate) async fn prevalidate_import(
         if let Some(index) = existing {
             client.id = clients[index].id.clone();
         }
-        if client.client_authenticator_type == ClientAuthenticatorType::FederatedJwt {
-            candidates.push(client.clone());
-        }
-        match existing {
-            Some(index) if strategy == IfResourceExists::Overwrite => clients[index] = client,
-            Some(_) => {}
-            None => clients.push(client),
+        let effective_index = match existing {
+            Some(index) if strategy == IfResourceExists::Overwrite => {
+                clients[index] = client;
+                Some(index)
+            }
+            Some(_) => None,
+            None => {
+                clients.push(client);
+                Some(clients.len() - 1)
+            }
+        };
+        if let Some(index) = effective_index {
+            let client = &clients[index];
+            if client.client_authenticator_type == ClientAuthenticatorType::FederatedJwt {
+                candidates.push(client.clone());
+            }
         }
     }
     for client in clients.iter().filter(|client| {

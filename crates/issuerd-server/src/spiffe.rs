@@ -254,9 +254,9 @@ impl SpiffeBundleCache {
         if now_unix < 0 {
             return Err(invalid("negative fetch timestamp"));
         }
-        let candidate = parse_spiffe_bundle(&document)?;
+        let candidate = parse_spiffe_bundle(&document).map_err(|_| unavailable())?;
         if !candidate.has_usable_keys(config.keycloak_key_compatibility) {
-            return Err(invalid("no usable keys under the provider policy"));
+            return Err(unavailable());
         }
         let config_hash = spiffe_provider_config_hash(config);
         let key = spiffe_bundle_cache_key(realm, provider);
@@ -835,7 +835,7 @@ mod tests {
         let context = context();
         let backing = Arc::new(InMemoryCache::new());
         let cache = SpiffeBundleCache::new(backing.clone());
-        assert!(cache
+        let error = cache
             .store(
                 &context.realm,
                 &context.provider,
@@ -844,7 +844,8 @@ mod tests {
                 1_000,
             )
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(matches!(error, IssuerdError::TemporarilyUnavailable));
         assert!(backing
             .get(&spiffe_bundle_cache_key(&context.realm, &context.provider))
             .await

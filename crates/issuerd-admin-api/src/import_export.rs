@@ -3002,6 +3002,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skipped_spiffe_resources_are_not_validated_or_applied() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(spiffe_import_body())).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+
+        let mut skipped = spiffe_import_body();
+        skipped["ifResourceExists"] = serde_json::json!("SKIP");
+        skipped["identityProviders"][0]["config"]["trustDomain"] =
+            serde_json::json!("not a SPIFFE trust domain");
+        skipped["identityProviders"][0]["config"]["bundleEndpoint"] =
+            serde_json::json!("http://not-https.example.org");
+        skipped["clients"][0]["attributes"]["jwt.credential.sub"] =
+            serde_json::json!("https://not-a-spiffe-id.example.org");
+        let (status, result) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(skipped)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+
+        let realm = master_realm_id();
+        let provider = state
+            .storage
+            .get_identity_provider_by_alias(&realm, "spire")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            provider.config.get("trustDomain").map(String::as_str),
+            Some("spiffe://example.org")
+        );
+        assert_eq!(
+            provider.config.get("bundleEndpoint").map(String::as_str),
+            Some("https://spire.example.org/bundle.json")
+        );
+        let client = state
+            .storage
+            .get_client_by_client_id(
+                &realm,
+                &issuerd_core::ClientIdentifier::new("payments-api").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            client
+                .attributes
+                .get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+                .map(String::as_str),
+            Some("spiffe://example.org/ns/payments/sa/api")
+        );
+    }
+
+    #[tokio::test]
     async fn spiffe_import_duplicate_internal_id_does_not_hide_subject_conflict() {
         let state = manage_realm_state();
         let app = test_app(state.clone());

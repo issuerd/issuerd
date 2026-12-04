@@ -190,6 +190,8 @@ pub async fn update_idp(
     updated.id = existing.id.clone();
     crate::spiffe::validate_provider(&state, &updated)?;
     if updated.alias != existing.alias
+        && (existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID
+            || updated.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID)
         && crate::spiffe::has_client_provider_reference(&state, &realm_id, existing.alias.as_str())
             .await?
     {
@@ -252,8 +254,9 @@ pub async fn delete_idp(
         .get_identity_provider_by_alias(&realm_id, &alias)
         .await?
         .ok_or(AdminApiError::NotFound)?;
-    if crate::spiffe::has_client_provider_reference(&state, &realm_id, existing.alias.as_str())
-        .await?
+    if existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID
+        && crate::spiffe::has_client_provider_reference(&state, &realm_id, existing.alias.as_str())
+            .await?
     {
         return Err(AdminApiError::Conflict);
     }
@@ -1367,6 +1370,38 @@ mod tests {
         for key in [&bundle_key, &cooldown_key, &failure_key] {
             assert_eq!(state.cache.get(key).await.unwrap(), None);
         }
+    }
+
+    #[tokio::test]
+    async fn non_spiffe_provider_references_do_not_change_legacy_lifecycle() {
+        let state = manage_realm_state();
+        let app = idp_routes(state.clone());
+        let realm_id = seed_realm(&state).await;
+        seed_idp(&state, &realm_id, "oidc", std::collections::HashMap::new()).await;
+        let idp = state
+            .storage
+            .get_identity_provider_by_alias(&realm_id, "corpidp")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut client =
+            crate::realms::build_admin_cli_client(&realm_id, "http://localhost:8080").unwrap();
+        client.attributes.insert(
+            issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+            "corpidp".to_string(),
+        );
+        state.storage.create_client(&realm_id, &client).await.unwrap();
+
+        let mut renamed: IdentityProviderRepresentation = idp.into();
+        renamed.alias = issuerd_core::Alias::new("renamed").unwrap();
+        let body = serde_json::to_string(&renamed).unwrap();
+        let response = app.clone().oneshot(req("PUT", IDP_URI, Some(&body))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .oneshot(req("DELETE", &IDP_URI.replace("corpidp", "renamed"), None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
     #[tokio::test]

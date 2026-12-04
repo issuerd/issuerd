@@ -33,7 +33,8 @@ assertions:
   `serviceAccountsEnabled: true` on confidential clients for the grant to
   work; Issuerd needs no flag. `KeycloakTarget::create_client` sets it.
   Issuerd honors `service_accounts_enabled`: when enabled, the grant is
-  backed by the lazily created `service-account-{client_id}` user (via
+  backed by the lazily created `service-account-{client_id}` user for ordinary
+  clients or `service-account-{client_uuid}` for federated SPIFFE clients (via
   `GET /admin/realms/{realm}/clients/{id}/service-account-user` or
   automatically when the flag flips on), `sub` is that user's id, and its
   role mappings flow into `realm_access`/`resource_access` — Keycloak's
@@ -318,7 +319,7 @@ spellings.
 - **Sector identifier**: host of `sector_identifier_uri` when set — the document is fetched and validated at registration time (admin create/update client, DCR register/update): it must be a JSON array of URI strings listing every registered redirect URI, else 400. Without a sector URI, all registered redirect URIs must share one host; multiple hosts are rejected at registration. Issuance never fetches the document. The §8.1 `https`-scheme requirement **is** enforced (the fetch is unauthenticated-reachable via open DCR, i.e. an SSRF surface): the fetch goes through `BrokerClient::get_json_ssrf_guarded` — https only, publicly routable resolved IPs, no redirects, 64 KiB body cap, and one generic `sector_identifier_uri could not be fetched` error for every failure mode (details logged server-side only).
 - **Refresh and logout tokens are pairwise too** (beyond the minimum list of ID token / access token / userinfo / introspection): refresh tokens are client-readable JWTs, so a public `sub` there would let colluding clients correlate users across sectors; the refresh grant resolves the user through the token's session (`sid`) instead of `sub`. Backchannel logout tokens carry the pairwise sub because the client must correlate the logout with the subject it knows from its ID tokens.
 - **Server-side user resolution is session-first** wherever an access-token `sub` must be mapped back to a user (userinfo, token exchange subject validation): pairwise subjects are keyed HMACs and cannot be reversed. Sessionless tokens (client credentials) still resolve via the public `sub`.
-- **Client-credentials subjects are exempt**: the synthetic subject (`sub = client_id`) and the per-client service-account user (`service-account-{client_id}`) are already unique per client, so derivation is skipped for them.
+- **Client-credentials subjects are exempt**: the synthetic subject (`sub = client_id`) and the per-client service-account user (`service-account-{client_id}` for ordinary clients or `service-account-{client_uuid}` for federated SPIFFE clients) are already unique per client, so derivation is skipped for them.
 - **Discovery**: `subject_types_supported` is `["public", "pairwise"]` for every realm (always available; per-client opt-in).
 
 ## Passwordless Email-Code Login (Issuerd extension)

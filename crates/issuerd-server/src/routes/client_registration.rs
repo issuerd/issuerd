@@ -1715,6 +1715,21 @@ pub async fn update_registered_client_handler(
         )
         .await;
     }
+    for client in [&existing, &updated] {
+        if let Some(subject) = client.attributes.get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE)
+        {
+            if let Err(e) =
+                crate::spiffe_client::invalidate_federated_subject(&state, &realm.id, subject).await
+            {
+                warn!(realm = %realm.id, error = %e, "registered client subject invalidation failed");
+                return registration_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    "client subject invalidation failed",
+                );
+            }
+        }
+    }
     audit_registration_event(&state, &realm, OperationType::Update, &updated).await;
     // RFC 7592 §3 / Keycloak: the registration access token rotates on every
     // configuration update; the old one stops working immediately.
@@ -1765,6 +1780,18 @@ pub async fn delete_registered_client_handler(
         client.client_id.as_ref(),
     )
     .await;
+    if let Some(subject) = client.attributes.get(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE) {
+        if let Err(e) =
+            crate::spiffe_client::invalidate_federated_subject(&state, &realm.id, subject).await
+        {
+            warn!(realm = %realm.id, error = %e, "registered client subject invalidation failed");
+            return registration_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                "client subject invalidation failed",
+            );
+        }
+    }
     audit_registration_event(&state, &realm, OperationType::Delete, &client).await;
     let _ = state
         .cache

@@ -770,6 +770,11 @@ impl Provisioner {
                         &realm_id, &stored,
                     ))
                     .await?;
+                cache
+                    .delete(&issuerd_core::spiffe::spiffe_bundle_fetch_failure_cache_key(
+                        &realm_id, &stored,
+                    ))
+                    .await?;
             }
         }
         for client in &self.config.clients {
@@ -2069,11 +2074,13 @@ users:
         let bundle_key = issuerd_core::spiffe::spiffe_bundle_cache_key(&realm.id, &provider);
         let cooldown_key =
             issuerd_core::spiffe::spiffe_bundle_kid_miss_cache_key(&realm.id, &provider);
+        let failure_key =
+            issuerd_core::spiffe::spiffe_bundle_fetch_failure_cache_key(&realm.id, &provider);
         let subject_key = issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(
             &realm.id,
             "spiffe://example.org/ns/payments/sa/api",
         );
-        for key in [&bundle_key, &cooldown_key, &subject_key] {
+        for key in [&bundle_key, &cooldown_key, &failure_key, &subject_key] {
             cache.set(key, vec![1], None).await.unwrap();
         }
 
@@ -2106,7 +2113,7 @@ users:
             Some("spiffe://example.org/ns/payments/sa/api")
         );
         assert!(!client.log_label().contains("payments-api"));
-        for key in [&bundle_key, &cooldown_key, &subject_key] {
+        for key in [&bundle_key, &cooldown_key, &failure_key, &subject_key] {
             assert_eq!(cache.get(key).await.unwrap(), None);
         }
     }

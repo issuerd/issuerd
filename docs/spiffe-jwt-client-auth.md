@@ -118,6 +118,7 @@ By default, cached/repeated SVIDs and missing `jti` are accepted for SPIRE inter
 - `jti` is required and atomically single-use per realm and internal client UUID.
 - Token, refresh, PAR, CIBA, device, revocation, and introspection calls each need a fresh SVID, including retries after a downstream DPoP or grant failure.
 - Repeating a `jti` on the same or another Redis-backed node is rejected.
+- Replay-marker TTL is `exp - now + allowedClockSkew`, bounded by the maximum remaining acceptance window (`max_assertion_lifetime + 2 * allowedClockSkew`). A marker therefore cannot expire while the same assertion remains valid during clock-skew leeway.
 - Replay markers are volatile: an in-memory restart or Redis wipe removes them. Use persistent Redis when replay state must survive those events. Bundle and negative-subject caches are also ephemeral and are rebuilt after recovery.
 
 A DPoP proof can be sent with a valid SPIFFE assertion. The access token then retains its normal `cnf.jkt` binding. DPoP does not make the SVID itself single-use.

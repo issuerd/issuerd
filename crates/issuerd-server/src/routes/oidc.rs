@@ -4922,10 +4922,10 @@ async fn token_handler_inner(
             let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
             let scope = token_req.scope.clone();
 
-            // Service accounts: when enabled on the client, the
-            // grant is backed by the dedicated `service-account-{client_id}`
-            // user — its role mappings flow into the token via the claims
-            // overlay, and `sub` is that user's id (Keycloak behavior).
+            // Service accounts: when enabled on the client, the grant is backed
+            // by its dedicated user — `service-account-{client_id}` for ordinary
+            // clients or the internal UUID for federated clients. Its role mappings
+            // flow into the token via the claims overlay, and `sub` is that user's id.
             // Otherwise the legacy synthetic shape is kept (sub = client_id,
             // no role claims).
             let service_account = if client.service_accounts_enabled {

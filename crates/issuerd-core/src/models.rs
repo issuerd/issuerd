@@ -155,8 +155,9 @@ impl Username {
         &self.0
     }
 
-    /// Prefix of the usernames reserved for client service-account users
-    /// (`service-account-{client_id}`, see `Client::service_account_username`).
+    /// Prefix of the usernames reserved for client service-account users.
+    /// Ordinary clients use `service-account-{client_id}` and federated clients
+    /// use `service-account-{client_uuid}`; see `Client::service_account_username`.
     pub const SERVICE_ACCOUNT_PREFIX: &'static str = "service-account-";
 
     /// Whether the name lies in the reserved service-account namespace.
@@ -2368,9 +2369,10 @@ pub struct Client {
     pub consent_required: bool,
     pub full_scope_allowed: bool,
     /// Whether the client credentials grant is backed by a dedicated
-    /// service-account user (`service-account-{client_id}`) that can hold
-    /// role mappings. When disabled the grant keeps the legacy synthetic
-    /// token (`sub = client_id`, no role claims).
+    /// service-account user that can hold role mappings. Ordinary clients use
+    /// `service-account-{client_id}`; federated clients use the bounded internal
+    /// UUID. When disabled the grant keeps the legacy synthetic token
+    /// (`sub = client_id`, no role claims).
     #[serde(default)]
     pub service_accounts_enabled: bool,
     /// Client-local protocol mappers (Keycloak "dedicated scope" mappers).

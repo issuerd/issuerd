@@ -1202,6 +1202,63 @@ async fn dcr_rejects_spiffe_methods_and_strips_trust_attributes() {
     }
 }
 
+#[tokio::test]
+async fn dcr_update_and_delete_invalidate_federated_subject_misses() {
+    let harness = TestHarness::new().await;
+    let realm = harness.create_realm("dcr-spiffe-cache").await;
+    enable_registration(&harness, &realm).await;
+    let created = register_open_ok(&harness, realm.name.as_ref()).await;
+    let client_id = created["client_id"].as_str().unwrap();
+    let registration_token = created["registration_access_token"].as_str().unwrap();
+    let subject = "spiffe://example.org/dcr-cache";
+
+    let mut federated = stored_client(&harness, &realm, client_id).await.unwrap();
+    federated.client_authenticator_type = issuerd_core::ClientAuthenticatorType::FederatedJwt;
+    federated.attributes.insert(
+        issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+        "spire".to_string(),
+    );
+    federated
+        .attributes
+        .insert(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(), subject.to_string());
+    harness.storage.update_client(&realm.id, &federated).await.unwrap();
+    let miss_key = issuerd_core::spiffe::spiffe_subject_client_miss_cache_key(&realm.id, subject);
+    harness.cache.set(&miss_key, vec![1], None).await.unwrap();
+
+    let response = put_json_auth(
+        &harness,
+        &registration_client_path(realm.name.as_ref(), client_id),
+        serde_json::json!({"client_id": client_id, "attributes": {"custom": "updated"}}),
+        registration_token,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(harness.cache.get(&miss_key).await.unwrap().is_none());
+
+    let second = register_open_ok(&harness, realm.name.as_ref()).await;
+    let second_id = second["client_id"].as_str().unwrap();
+    let second_token = second["registration_access_token"].as_str().unwrap();
+    let mut second_client = stored_client(&harness, &realm, second_id).await.unwrap();
+    second_client.client_authenticator_type = issuerd_core::ClientAuthenticatorType::FederatedJwt;
+    second_client.attributes.insert(
+        issuerd_core::spiffe::CLIENT_PROVIDER_ALIAS_ATTRIBUTE.to_string(),
+        "spire".to_string(),
+    );
+    second_client
+        .attributes
+        .insert(issuerd_core::spiffe::CLIENT_SUBJECT_ATTRIBUTE.to_string(), subject.to_string());
+    harness.storage.update_client(&realm.id, &second_client).await.unwrap();
+    harness.cache.set(&miss_key, vec![1], None).await.unwrap();
+    let response = crate::harness::delete_auth(
+        &harness,
+        &registration_client_path(realm.name.as_ref(), second_id),
+        second_token,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(harness.cache.get(&miss_key).await.unwrap().is_none());
+}
+
 /// The admin client-creation path is likewise unaffected by the
 /// open-endpoint payload policy.
 #[tokio::test]
