@@ -103,7 +103,7 @@ The shared resolver also covers authorization-code and refresh grants, password 
 
 ## Bundle transport, caching, and rotation
 
-Bundles are public trust documents, never credentials to embed in logs or audit representations. Transport enforces a 1 MiB response cap, JSON/JWK validation, CA verification, and no redirects. Unknown clients are rejected before any bundle request.
+Bundles are public trust documents, never credentials to embed in logs or audit representations. Transport enforces a 1 MiB response cap, JSON/JWK validation, CA verification, and no redirects. Raw JSON parsing rejects duplicate top-level and per-JWK members rather than accepting last-key-wins trust material. Unknown clients are rejected before any bundle request.
 
 Cached bundles honor `spiffe_refresh_hint`, clamped to 30–3600 seconds (default 300). Warm authentication does not require a bundle request. Unknown `kid` values get a bounded forced refresh, followed by a 60-second distributed cooldown. Failed cold or expired-cache retrieval also gets a shared 60-second failure cooldown; successful peer retrieval clears it. Each process shares per-provider single-flight locks across all request-local refreshers.
 
@@ -140,7 +140,7 @@ Common responses:
 - Admin `400`: invalid provider/client configuration, including plain HTTP endpoints.
 - Admin `409`: provider alias rename or deletion with client references.
 
-Routine logs and metric labels contain no assertions, raw SPIFFE IDs, bundle bodies, or sensitive bundle URLs.
+Routine logs and metric labels contain no assertions, raw SPIFFE IDs, bundle bodies, or sensitive bundle URLs. Admin audit representations use the same redaction, and `AdminEvent.auth_client_id` stores the ordinary public client ID only for non-SPIFFE clients; federated and direct-SPIFFE-ID actors use their pseudonymous log label instead.
 
 ## Rollback
 

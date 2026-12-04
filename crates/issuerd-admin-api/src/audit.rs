@@ -65,6 +65,25 @@ async fn issuing_realm_id(state: &AdminApiState, auth: &AdminAuth) -> Option<Rea
     }
 }
 
+async fn audit_client_id(state: &AdminApiState, auth: &AdminAuth) -> Option<ClientId> {
+    let public = auth.claims.azp.as_ref()?;
+    let identifier = issuerd_core::ClientIdentifier::new(public).ok()?;
+    let realm_name =
+        issuerd_core::typestate::extract_realm_name_from_issuer(auth.claims.iss.as_str())?;
+    let realm = state.storage.get_realm_by_name(realm_name.as_str()).await.ok().flatten()?;
+    let client = state
+        .storage
+        .get_client_by_client_id(&realm.id, &identifier)
+        .await
+        .ok()
+        .flatten();
+    match client {
+        Some(client) => ClientId::new(client.log_label()).ok(),
+        None if public.starts_with("spiffe://") => ClientId::new("<redacted-spiffe-id>").ok(),
+        None => ClientId::new(public.clone()).ok(),
+    }
+}
+
 pub async fn emit_admin_event(
     state: &Arc<AdminApiState>,
     auth: &AdminAuth,
@@ -79,7 +98,7 @@ pub async fn emit_admin_event(
         id: EventId::new(issuerd_core::utils::generate_id()).unwrap(),
         realm_id: realm_id.clone(),
         auth_realm_id: issuing_realm_id(state, auth).await,
-        auth_client_id: auth.claims.azp.as_ref().map(|c| ClientId::new(c.clone()).unwrap()),
+        auth_client_id: audit_client_id(state, auth).await,
         auth_user_id: Some(auth.claims.sub.clone()),
         operation_type,
         resource_type,
@@ -118,7 +137,7 @@ pub async fn emit_admin_event_error(
         id: EventId::new(issuerd_core::utils::generate_id()).unwrap(),
         realm_id: realm_id.clone(),
         auth_realm_id: issuing_realm_id(state, auth).await,
-        auth_client_id: auth.claims.azp.as_ref().map(|c| ClientId::new(c.clone()).unwrap()),
+        auth_client_id: audit_client_id(state, auth).await,
         auth_user_id: Some(auth.claims.sub.clone()),
         operation_type: OperationType::Action,
         resource_type,
@@ -228,6 +247,51 @@ mod tests {
 
     fn admin_auth() -> AdminAuth {
         admin_auth_with_issuer("https://iss")
+    }
+
+    #[tokio::test]
+    async fn direct_spiffe_actor_is_pseudonymized_in_admin_events() {
+        let state = test_state(vec![]);
+        let realm_id = RealmId::new("master").unwrap();
+        let direct = "spiffe://example.org/ns/audit";
+        let mut client =
+            crate::realms::build_admin_cli_client(&realm_id, "http://localhost:8080").unwrap();
+        client.client_id = issuerd_core::ClientIdentifier::new(direct).unwrap();
+        client.client_authenticator_type = issuerd_core::ClientAuthenticatorType::FederatedJwt;
+        let expected = client.log_label();
+        state.storage.create_client(&realm_id, &client).await.unwrap();
+        let mut auth = admin_auth_with_issuer("http://localhost:8080/realms/master");
+        auth.claims.azp = Some(direct.to_string());
+
+        emit_admin_event(
+            &state,
+            &auth,
+            &realm_id,
+            OperationType::Create,
+            ResourceType::Client,
+            "clients/test",
+            None,
+        )
+        .await;
+        emit_admin_event_error(
+            &state,
+            &auth,
+            &realm_id,
+            ResourceType::Client,
+            "clients/test",
+            &IssuerdError::InvalidRequest("test".into()),
+        )
+        .await;
+
+        let events = recorded_events(&state, &realm_id).await;
+        assert_eq!(events.len(), 2);
+        for event in &events {
+            assert_eq!(
+                event.auth_client_id.as_ref().map(ToString::to_string),
+                Some(expected.clone())
+            );
+        }
+        assert!(!serde_json::to_string(&events).unwrap().contains(direct));
     }
 
     #[tokio::test]

@@ -24,6 +24,35 @@ fn invalid_bundle(reason: &'static str) -> IssuerdError {
     IssuerdError::InvalidRequest(format!("invalid SPIFFE bundle: {reason}"))
 }
 
+pub const MAX_BUNDLE_JSON_LEN: usize = 1024 * 1024;
+
+#[derive(Debug, Deserialize, serde::Serialize)]
+struct RawBundleDocument {
+    keys: Vec<UniqueObject>,
+    #[serde(rename = "spiffe_sequence", skip_serializing_if = "Option::is_none")]
+    sequence: Option<Value>,
+    #[serde(
+        rename = "spiffe_refresh_hint",
+        skip_serializing_if = "Option::is_none"
+    )]
+    refresh_hint: Option<Value>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+/// Parse raw bundle JSON while rejecting duplicate object members that could
+/// create parser differentials in trust-critical fields.
+pub fn parse_spiffe_bundle_json(input: &[u8]) -> Result<SpiffeBundle, IssuerdError> {
+    if input.len() > MAX_BUNDLE_JSON_LEN {
+        return Err(invalid_bundle("document exceeds 1 MiB"));
+    }
+    let raw: RawBundleDocument = serde_json::from_slice(input)
+        .map_err(|_| invalid_bundle("document is malformed or contains duplicate members"))?;
+    let value =
+        serde_json::to_value(raw).map_err(|_| invalid_bundle("document normalization failed"))?;
+    parse_spiffe_bundle(&value)
+}
+
 /// A parsed SPIFFE bundle. Its document contains public key material only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpiffeBundle {
@@ -161,7 +190,7 @@ pub struct VerifiedSpiffeClaims {
     pub jti: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 struct UniqueObject(BTreeMap<String, Value>);
 
 impl<'de> Deserialize<'de> for UniqueObject {
@@ -977,6 +1006,35 @@ mod tests {
         let token = fixture.sign(valid_claims());
         assert!(!bundle_covers_assertion(&other.bundle(), &token));
         assert!(!bundle_covers_assertion(&fixture.bundle(), "not-a-jwt"));
+    }
+
+    #[test]
+    fn duplicate_bundle_json_members_are_rejected() {
+        let fixture = Fixture::new(CoreAlgorithm::Rs256);
+        let key = fixture.jwk.to_string();
+        let valid = format!(r#"{{"keys":[{key}],"spiffe_sequence":7,"spiffe_refresh_hint":30}}"#);
+        let parsed = parse_spiffe_bundle_json(valid.as_bytes()).unwrap();
+        assert_eq!(parsed.sequence, Some(7));
+        assert_eq!(parsed.refresh_hint_secs, Some(30));
+        assert_eq!(
+            parsed.raw(),
+            &json!({"keys": [fixture.jwk.clone()], "spiffe_sequence": 7, "spiffe_refresh_hint": 30})
+        );
+
+        let duplicate_use =
+            key.replacen(r#""use":"jwt-svid""#, r#""use":"sig","use":"jwt-svid""#, 1);
+        let duplicate_kid = key.replacen(r#""kid":"#, r#""kid":"first","kid":"#, 1);
+        let duplicate_kty = key.replacen(r#""kty":"RSA""#, r#""kty":"RSA","kty":"RSA""#, 1);
+        for document in [
+            r#"{"keys":[],"keys":[]}"#.to_string(),
+            format!(r#"{{"keys":[{key}],"spiffe_sequence":1,"spiffe_sequence":2}}"#),
+            format!(r#"{{"keys":[{duplicate_use}]}}"#),
+            format!(r#"{{"keys":[{duplicate_kid}]}}"#),
+            format!(r#"{{"keys":[{duplicate_kty}]}}"#),
+        ] {
+            assert!(parse_spiffe_bundle_json(document.as_bytes()).is_err(), "{document}");
+        }
+        assert!(parse_spiffe_bundle_json(&vec![b' '; MAX_BUNDLE_JSON_LEN + 1]).is_err());
     }
 
     #[test]

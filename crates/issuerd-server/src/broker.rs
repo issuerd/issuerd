@@ -414,7 +414,9 @@ async fn read_spiffe_bundle_json(
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| spiffe_bundle_failed("invalid_json"))
+    let bundle = issuerd_token::spiffe::parse_spiffe_bundle_json(&body)
+        .map_err(|_| spiffe_bundle_failed("invalid_json"))?;
+    Ok(bundle.raw().clone())
 }
 
 impl ReqwestBrokerClient {
@@ -1270,6 +1272,15 @@ mod tests {
                 axum::routing::get(|| async { axum::Json(serde_json::json!({"keys": []})) }),
             )
             .route(
+                "/duplicate-bundle",
+                axum::routing::get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"keys":[],"spiffe_sequence":1,"spiffe_sequence":2}"#,
+                    )
+                }),
+            )
+            .route(
                 "/invalid-json",
                 axum::routing::get(|| async {
                     ([(axum::http::header::CONTENT_TYPE, "application/json")], "not-json")
@@ -1635,6 +1646,7 @@ mod tests {
             format!("{base}/missing"),
             format!("{base}/doc"),
             format!("{base}/empty-bundle"),
+            format!("{base}/duplicate-bundle"),
             format!("{base}/invalid-json"),
             format!("{base}/big"),
             format!("{base}/over-cap"),

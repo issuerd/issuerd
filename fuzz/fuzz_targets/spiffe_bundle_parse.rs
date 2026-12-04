@@ -4,11 +4,12 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use issuerd_token::spiffe::parse_spiffe_bundle;
+use issuerd_token::spiffe::{parse_spiffe_bundle, parse_spiffe_bundle_json};
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
 
 fuzz_target!(|data: &[u8]| {
+    let _ = parse_spiffe_bundle_json(data);
     let Ok(document) = serde_json::from_slice::<Value>(data) else {
         return;
     };
