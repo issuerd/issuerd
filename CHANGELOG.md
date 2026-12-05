@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Dependency maintenance.** Consolidate the open Dependabot updates: Rust runtime and test dependencies (including `metrics` 0.25 with `metrics-exporter-prometheus` 0.19), aligned React/React DOM 19.3.1 packages and other web-client dependencies, plus `httpx` 0.29.0, `uvicorn` 0.55.0, and `cryptography` 51.0.0 in the example and conformance Python environments. The Python updates retain the existing Python 3.15 container baseline; HTTPX now requires Python 3.10+ and Uvicorn requires Python 3.11+.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

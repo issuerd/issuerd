@@ -170,8 +170,8 @@ redis = { version = "1.8", features = ["tokio-rustls-comp", "cluster-async"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 tracing-log = "0.2"
-metrics = "0.24"
-metrics-exporter-prometheus = "0.18"
+metrics = "0.25"
+metrics-exporter-prometheus = "0.19"
 
 # Config (YAML support comes from the workspace `serde-saphyr` dependency via a
 # custom figment `Format` in issuerd-server — figment's built-in `yaml` feature
@@ -180,7 +180,7 @@ figment = { version = "0.10", features = ["env", "toml", "json"] }
 
 # Testing
 mockall = "0.15"
-rstest = "0.28"
+rstest = "0.29"
 proptest = "1.5"
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "gzip"] }
 
