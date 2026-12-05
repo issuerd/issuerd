@@ -170,7 +170,7 @@ redis = { version = "1.8", features = ["tokio-rustls-comp", "cluster-async"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 tracing-log = "0.2"
-metrics = "0.24"
+metrics = "0.25"
 metrics-exporter-prometheus = "0.19"
 
 # Config (YAML support comes from the workspace `serde-saphyr` dependency via a
