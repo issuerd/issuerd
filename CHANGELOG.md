@@ -20,15 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- **Dependency maintenance.** Consolidate the open Dependabot updates: Rust runtime and test dependencies (including `metrics` 0.25 with `metrics-exporter-prometheus` 0.19), aligned React/React DOM 19.3.1 packages and other web-client dependencies, plus `httpx` 0.29.0, `uvicorn` 0.55.0, and `cryptography` 51.0.0 in the example and conformance Python environments. The Python updates retain the existing Python 3.15 container baseline; HTTPX now requires Python 3.10+ and Uvicorn requires Python 3.11+.
-
-### Security
-
-- **Cross-spawn command injection.** Update the web-client development-tooling override from 7.1.0 to patched 7.1.2 to resolve GHSA-w3gc-668g-rf8f, a Windows command-injection issue affecting commands that are not plain program names or paths. The MCP acceptance client already uses 7.1.2; production runtime behavior is unchanged.
-
-## [0.3.0] - 2026-12-04
+## [0.3.0] - 2026-12-05
 
 ### Added
 
@@ -41,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Timestamp library migration.** Replace `chrono` with `time` throughout the workspace and upgrade `rmcp` to 3.12 so no Issuerd target compiles `chrono`. Public Rust models now use `issuerd_core::Timestamp` instead of `chrono::DateTime<Utc>`; downstream Rust consumers must update those field and argument types. Existing RFC 3339 JSON (including fractional-second precision), Unix timestamp conversions, OpenAPI `date-time` schemas, and PostgreSQL/SQLite stored representations remain compatible, with no database migration required. The `RUSTSEC-2026-0543` tooling exception is narrowed to an inactive optional `serde_with` lockfile edge through dev-only `testcontainers`.
 - **Protocol-aware MCP cache hints.** With `rmcp` 3.12, `ttlMs` and `cacheScope` are emitted for MCP protocol `2026-07-28` responses and omitted for legacy protocol versions, as required by the corresponding protocol contracts.
+- **Dependency maintenance.** Consolidate the open Dependabot updates: Rust runtime and test dependencies (including `metrics` 0.25 with `metrics-exporter-prometheus` 0.19), aligned React/React DOM 19.3.1 packages and other web-client dependencies, plus `httpx` 0.29.0, `uvicorn` 0.55.0, and `cryptography` 51.0.0 in the example and conformance Python environments. The Python updates retain the existing Python 3.15 container baseline; HTTPX now requires Python 3.10+ and Uvicorn requires Python 3.11+.
 
 ### Fixed
 
@@ -61,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Cross-spawn dependency advisory.** Update `cross-spawn` from 7.0.6 to patched 7.1.x releases in the web-client and MCP acceptance-client dependency trees to resolve CVE-2026-137199 / GHSA-ghv9-86vm-4v8m, a Windows batch-file command-injection issue. The explicit web-client override also covers `@hey-api/shared`, which otherwise pins the vulnerable 7.0.6 release. ([#41](https://github.com/issuerd/issuerd/security/dependabot/41), [#42](https://github.com/issuerd/issuerd/security/dependabot/42))
 - **Build-tool dependency advisory.** Update the `minimatch` override to 11.0.10 to resolve CVE-2026-140008 / GHSA-cf2h-pxjq-68xw, which allowed quadratic compilation time for long wildcard patterns. This is development tooling only; production runtime behavior is unchanged. ([#40](https://github.com/issuerd/issuerd/security/dependabot/40))
+- **Cross-spawn command injection.** Update the web-client development-tooling override from 7.1.0 to patched 7.1.2 to resolve GHSA-w3gc-668g-rf8f, a Windows command-injection issue affecting commands that are not plain program names or paths. The MCP acceptance client already uses 7.1.2; production runtime behavior is unchanged.
 
 ## [0.2.10] - 2026-11-29
 
