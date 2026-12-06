@@ -419,6 +419,13 @@ async fn import_client(
             )?;
             client.realm_id = realm_id.clone();
             state.storage.create_client(realm_id, &client).await?;
+            issuerd_cluster::invalidate::invalidate_client_claims(
+                state.cache.as_ref(),
+                realm_id,
+                &client.id,
+                client.client_id.as_ref(),
+            )
+            .await;
             crate::spiffe::invalidate_subject(state, realm_id, &client).await?;
             record(summary, ResourceType::Client, name, ImportAction::Added);
         }

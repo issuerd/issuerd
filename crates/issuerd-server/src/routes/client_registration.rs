@@ -1232,6 +1232,13 @@ async fn register_client(
             "client creation failed",
         );
     }
+    issuerd_cluster::invalidate::invalidate_client_claims(
+        state.cache.as_ref(),
+        &realm.id,
+        &client.id,
+        client.client_id.as_ref(),
+    )
+    .await;
     audit_registration_event(state, realm, OperationType::Create, &client).await;
     let registration_access_token =
         match mint_registration_access_token(state, &realm.id, &client).await {
@@ -3000,6 +3007,41 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         let json = response_json(resp).await;
         assert_eq!(json["error"], "invalid_client_metadata");
+    }
+
+    #[tokio::test]
+    async fn registration_invalidates_previous_claims_entry() {
+        let (state, realm) = registration_state().await;
+        let mut stale = state
+            .storage
+            .get_client_by_client_id(
+                &realm.id,
+                &issuerd_core::ClientIdentifier::new("admin-cli").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        stale.client_id = issuerd_core::ClientIdentifier::new("recreated").unwrap();
+        let key = issuerd_cluster::cache_keys::client(realm.id.as_ref(), "recreated");
+        state
+            .cache
+            .set(
+                &key,
+                serde_json::to_vec(&serde_json::json!({"client": stale, "epoch": 0})).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let response = register_client(
+            &state,
+            &realm,
+            serde_json::json!({"client_id": "recreated"}),
+            RegistrationPolicy::Open,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(state.cache.get(&key).await.unwrap().is_none());
     }
 
     #[tokio::test]
