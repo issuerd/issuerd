@@ -4860,32 +4860,34 @@ async fn token_handler_inner_with_certificate(
                 return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
             }
 
-            // Atomically claim the old token before issuing its successor.
-            // The first increment creates the revocation marker with the
-            // token's remaining lifetime; every concurrent or later attempt
-            // observes an already-claimed token.
-            let now = issuerd_core::utils::now_secs() as i64;
-            let remaining = validated.claims.exp.saturating_sub(now).max(0) as u64;
-            match state
-                .cache
-                .increment(
-                    &format!("revoked_refresh:{refresh_token}"),
-                    Some(std::time::Duration::from_secs(remaining.max(1))),
-                )
-                .await
-            {
-                Ok(1) => {}
-                Ok(_) => {
-                    return refresh_replay_response(
-                        &state,
-                        &realm,
-                        &client,
-                        &ip,
-                        &validated.claims,
+            // FAPI 2.0 Security Profile Final §5.3.2.1-9 prohibits routine
+            // refresh-token rotation. Sender-constrained FAPI refresh tokens
+            // retain their validity; other realms use atomic rotation and
+            // replay-triggered family revocation.
+            if !crate::fapi::enabled(&realm) {
+                let now = issuerd_core::utils::now_secs() as i64;
+                let remaining = validated.claims.exp.saturating_sub(now).max(0) as u64;
+                match state
+                    .cache
+                    .increment(
+                        &format!("revoked_refresh:{refresh_token}"),
+                        Some(std::time::Duration::from_secs(remaining.max(1))),
                     )
-                    .await;
+                    .await
+                {
+                    Ok(1) => {}
+                    Ok(_) => {
+                        return refresh_replay_response(
+                            &state,
+                            &realm,
+                            &client,
+                            &ip,
+                            &validated.claims,
+                        )
+                        .await;
+                    }
+                    Err(e) => return cache_failure_response(&e),
                 }
-                Err(e) => return cache_failure_response(&e),
             }
 
             let mut overlay = crate::claims::build_claims_overlay(
@@ -4967,13 +4969,9 @@ async fn token_handler_inner_with_certificate(
                 }
             };
 
-            // Issue new refresh token (rotation); the offline class of the
-            // session is preserved on the rotated token. The
-            // grant's original scope and authorization details are carried
-            // over unchanged (RFC 6749 §6 / RFC 9396 §6.1: narrowing a
-            // refresh request restricts only the new access token — the
-            // rotated refresh token keeps the original grant, so narrowing
-            // does not accumulate across rotations).
+            // A FAPI refresh retains the original grant and sender constraint.
+            // Other realms rotate it; narrowing restricts only the new access
+            // token (RFC 6749 §6 / RFC 9396 §6.1).
             let refresh_confirmation =
                 if dpop_jkt.is_some() || rotated_certificate_thumbprint.is_some() {
                     Some(issuerd_core::ConfirmationClaim {
@@ -4983,25 +4981,29 @@ async fn token_handler_inner_with_certificate(
                 } else {
                     None
                 };
-            let new_refresh_token = match state
-                .token_manager
-                .issue_refresh_token_with_resource_and_confirmation(
-                    &user,
-                    &client,
-                    &realm,
-                    &session.id,
-                    validated.claims.scope.as_slice(),
-                    session.offline,
-                    refresh_confirmation,
-                    granted_details.as_deref(),
-                    resource.as_deref(),
-                )
-                .await
-            {
-                Ok(t) => Some(t.token),
-                Err(e) => {
-                    warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
-                    None
+            let new_refresh_token = if crate::fapi::enabled(&realm) {
+                Some(refresh_token.to_string())
+            } else {
+                match state
+                    .token_manager
+                    .issue_refresh_token_with_resource_and_confirmation(
+                        &user,
+                        &client,
+                        &realm,
+                        &session.id,
+                        validated.claims.scope.as_slice(),
+                        session.offline,
+                        refresh_confirmation,
+                        granted_details.as_deref(),
+                        resource.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(t) => Some(t.token),
+                    Err(e) => {
+                        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
+                        None
+                    }
                 }
             };
 
@@ -19251,6 +19253,131 @@ mod tests {
         )
         .await;
         assert_eq!(userinfo.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn fapi_refresh_retains_sender_constrained_token_without_family_revocation() {
+        use issuerd_core::CryptoProvider as _;
+
+        let state = setup_state().await;
+        let (mut realm, mut client, user) = sso_login_fixtures(&state).await;
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state
+            .cache
+            .delete(&issuerd_cluster::cache_keys::realm_by_name("master"))
+            .await
+            .unwrap();
+        client.public_client = false;
+        client.client_authenticator_type = ClientAuthenticatorType::ClientJwt;
+        let signer = issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig {
+            default_alg: issuerd_core::Algorithm::EdDsa,
+            rsa_key_size: 2048,
+        })
+        .unwrap();
+        let jwks = serde_json::to_value(signer.get_public_keys().await.unwrap()).unwrap();
+        let kid = jwks["keys"][0]["kid"].as_str().unwrap().to_string();
+        client.attributes.insert("use.jwks.string".to_string(), "true".to_string());
+        client
+            .attributes
+            .insert("jwks.string".to_string(), serde_json::to_string(&jwks).unwrap());
+        state.storage.update_client(&realm.id, &client).await.unwrap();
+
+        let dpop = dpop_key();
+        let confirmation = issuerd_core::ConfirmationClaim {
+            jkt: issuerd_token::jwk_thumbprint(&dpop.jwk).unwrap(),
+            x5t_s256: None,
+        };
+        let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
+        let now = issuerd_core::Timestamp::now();
+        state
+            .storage
+            .create_user_session(
+                &realm.id,
+                &issuerd_core::UserSession {
+                    id: session_id.clone(),
+                    realm_id: realm.id.clone(),
+                    user_id: user.id.clone(),
+                    login_username: user.username.clone(),
+                    auth_method: AuthMethod::Password,
+                    remember_me: false,
+                    offline: false,
+                    ip_address: "127.0.0.1".parse().unwrap(),
+                    started: now,
+                    last_session_refresh: now,
+                    auth_time: now,
+                    impersonator: None,
+                    clients: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        let original = state
+            .token_manager
+            .issue_refresh_token_with_resource_and_confirmation(
+                &user,
+                &client,
+                &realm,
+                &session_id,
+                &["openid".to_string()],
+                false,
+                Some(confirmation),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .token;
+
+        for _ in 0..2 {
+            let assertion = signer
+                .sign(
+                    &serde_json::json!({
+                        "iss": client.client_id.as_str(),
+                        "sub": client.client_id.as_str(),
+                        "aud": "http://localhost:8080/realms/master",
+                        "exp": issuerd_core::utils::now_secs() + 240,
+                        "iat": issuerd_core::utils::now_secs(),
+                        "jti": issuerd_core::utils::generate_id(),
+                    })
+                    .to_string(),
+                    issuerd_core::Algorithm::EdDsa,
+                    &issuerd_core::KeyId::new(kid.clone()).unwrap(),
+                )
+                .await
+                .unwrap();
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                "dpop",
+                dpop.proof("POST", &dpop_htu(&state, "token"), None).parse().unwrap(),
+            );
+            let response = token_request_with_headers(
+                &state,
+                headers,
+                &format!(
+                    "grant_type=refresh_token&refresh_token={original}&client_id=admin-cli&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion={assertion}"
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let json = extract_json(response).await;
+            assert_eq!(json["refresh_token"], original);
+            assert!(state
+                .cache
+                .get(&format!("revoked_refresh:{original}"))
+                .await
+                .unwrap()
+                .is_none());
+            assert!(state
+                .storage
+                .get_user_session(&realm.id, &session_id)
+                .await
+                .unwrap()
+                .is_some());
+        }
     }
 
     // -- Client authentication for RFC 7009/7662 endpoints -------------------

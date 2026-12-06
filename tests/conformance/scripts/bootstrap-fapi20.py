@@ -47,6 +47,7 @@ def main() -> None:
             "displayName": "Generic FAPI 2.0 Test Realm",
             "attributes": {
                 "dynamic_client_registration_enabled": "true",
+                "fapi_profile": os.environ.get("FAPI20_PROFILE", "security-profile"),
                 "require_pushed_authorization_requests": "true",
                 "auth_code_ttl_secs": "60",
             },
