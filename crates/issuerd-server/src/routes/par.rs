@@ -233,11 +233,13 @@ pub async fn par_handler_with_certificate(
     };
     let dpop_jkt = dpop.proof.map(|proof| proof.jkt);
     let dpop_response_nonce = dpop.response_nonce;
-    if let Err(e) = crate::dpop::verify_jkt_binding(
-        params.get("dpop_jkt").map(String::as_str),
-        dpop_jkt.as_deref(),
-    ) {
-        return par_endpoint_error(&e);
+    if let Some(proof_jkt) = dpop_jkt.as_deref() {
+        if let Err(e) = crate::dpop::verify_jkt_binding(
+            params.get("dpop_jkt").map(String::as_str),
+            Some(proof_jkt),
+        ) {
+            return par_endpoint_error(&e);
+        }
     }
     // RFC 9449 §10: a PAR proof alone also binds the authorization code.
     if let Some(jkt) = dpop_jkt {
@@ -681,8 +683,12 @@ mod tests {
         .unwrap();
         assert_eq!(json["error"], "invalid_request");
 
-        let missing = request(None, false, false).await;
-        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        let without_proof = request(None, false, false).await;
+        assert_eq!(
+            without_proof.status(),
+            StatusCode::CREATED,
+            "an explicit binding without a PAR proof is checked at token redemption"
+        );
 
         let duplicate = request(None, true, true).await;
         assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
