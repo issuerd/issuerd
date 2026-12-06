@@ -51,11 +51,28 @@ run_variant() {
 
     local target="$plan"
     local expected_failures=/conformance-suite-configs/fapi20-expected-failures.json
-    local expected_skips=/conformance-suite-configs/fapi20-expected-skips.json
-    if [[ "$FAPI20_CLIENT_AUTH" == "mtls" ]]; then
-        printf '[]\n' > /results/fapi20-empty-expected-skips.json
-        expected_skips=/results/fapi20-empty-expected-skips.json
-    fi
+    local expected_skips=/results/fapi20-variant-expected-skips.json
+    python3 - "$profile" "$FAPI20_CLIENT_AUTH" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+profile, client_auth = sys.argv[1:]
+client_assertion = "fapi2-security-profile-final-ensure-signed-client-assertion-with-RS256-fails"
+request_object = "fapi2-security-profile-final-ensure-signed-request-object-with-RS256-fails"
+allowed = {
+    ("security-profile", "private_key_jwt"): {client_assertion},
+    ("security-profile", "mtls"): set(),
+    ("message-signing", "private_key_jwt"): {client_assertion, request_object},
+    ("message-signing", "mtls"): {request_object},
+}[(profile, client_auth)]
+source = Path("/conformance-suite-configs/fapi20-expected-skips.json")
+entries = json.loads(source.read_text(encoding="utf-8"))
+selected = [entry for entry in entries if entry.get("test-name") in allowed]
+Path("/results/fapi20-variant-expected-skips.json").write_text(
+    json.dumps(selected, indent=2) + "\n", encoding="utf-8"
+)
+PY
     if [[ "${FAPI20_FULL:-0}" != "1" ]]; then
         local module="${FAPI20_MODULE:-fapi2-security-profile-final-happy-flow}"
         target="$plan:$module"

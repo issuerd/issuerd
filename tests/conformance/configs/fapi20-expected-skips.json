@@ -6,5 +6,13 @@
     "condition": "*",
     "current-block": "*",
     "comment": "The suite explicitly permits skipping this negative RSA case with an ES256 client when the OP does not support PS256 assertions; Issuerd's FAPI policy accepts ES256 and EdDSA, not PS256."
+  },
+  {
+    "test-name": "fapi2-security-profile-final-ensure-signed-request-object-with-RS256-fails",
+    "configuration-filename": "*",
+    "variant": "*",
+    "condition": "*",
+    "current-block": "*",
+    "comment": "The suite explicitly permits skipping this negative RSA Request Object case with an ES256 client when the OP does not support PS256; Issuerd's FAPI policy accepts ES256 and EdDSA, not PS256."
   }
 ]
