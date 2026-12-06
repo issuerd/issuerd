@@ -429,6 +429,38 @@ impl<C: CryptoProvider> TokenManager<C> {
         authorization_details: Option<&[serde_json::Value]>,
         resource: Option<&str>,
     ) -> Result<RefreshToken, IssuerdError> {
+        let confirmation = dpop_jkt.map(|jkt| issuerd_core::ConfirmationClaim {
+            jkt: jkt.to_string(),
+            x5t_s256: None,
+        });
+        self.issue_refresh_token_with_resource_and_confirmation(
+            user,
+            client,
+            realm,
+            session_id,
+            scope,
+            offline,
+            confirmation,
+            authorization_details,
+            resource,
+        )
+        .await
+    }
+
+    /// Issue a refresh token with the caller's DPoP and/or certificate confirmation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn issue_refresh_token_with_resource_and_confirmation(
+        &self,
+        user: &User,
+        client: &Client,
+        realm: &Realm,
+        session_id: &SessionId,
+        scope: &[String],
+        offline: bool,
+        confirmation: Option<issuerd_core::ConfirmationClaim>,
+        authorization_details: Option<&[serde_json::Value]>,
+        resource: Option<&str>,
+    ) -> Result<RefreshToken, IssuerdError> {
         let now = Timestamp::now().timestamp();
         let lifespan = if offline {
             realm.offline_session_idle_timeout.get()
@@ -453,10 +485,7 @@ impl<C: CryptoProvider> TokenManager<C> {
             },
             sid: session_id.clone(),
             scope: issuerd_core::Scope::from(scope.to_vec()),
-            cnf: dpop_jkt.map(|jkt| issuerd_core::ConfirmationClaim {
-                jkt: jkt.to_string(),
-                x5t_s256: None,
-            }),
+            cnf: confirmation,
             authorization_details: authorization_details.map(<[serde_json::Value]>::to_vec),
             resource: resource.map(str::to_string),
         };
@@ -1201,6 +1230,37 @@ pub trait TokenIssuer: Send + Sync {
 
     /// Issue a refresh token carrying an optional RFC 8707 resource grant.
     ///
+    /// Issue a refresh token with DPoP and/or certificate confirmation.
+    /// The default preserves DPoP behavior and fails closed on mTLS.
+    async fn issue_refresh_token_with_resource_and_confirmation(
+        &self,
+        user: &User,
+        client: &Client,
+        realm: &Realm,
+        session_id: &SessionId,
+        scope: &[String],
+        offline: bool,
+        confirmation: Option<issuerd_core::ConfirmationClaim>,
+        authorization_details: Option<&[serde_json::Value]>,
+        resource: Option<&str>,
+    ) -> Result<RefreshToken, IssuerdError> {
+        if confirmation.as_ref().is_some_and(|cnf| cnf.x5t_s256.is_some()) {
+            return Err(IssuerdError::UnsupportedOperation);
+        }
+        self.issue_refresh_token_with_resource(
+            user,
+            client,
+            realm,
+            session_id,
+            scope,
+            offline,
+            confirmation.as_ref().map(|cnf| cnf.jkt.as_str()),
+            authorization_details,
+            resource,
+        )
+        .await
+    }
+
     /// Existing issuers keep their original required method. Implementations
     /// that do not support resource indicators fail closed only when a caller
     /// actually supplies a resource.
@@ -1402,6 +1462,33 @@ impl<C: CryptoProvider + 'static> TokenIssuer for TokenManager<C> {
             scope,
             offline,
             dpop_jkt,
+            authorization_details,
+            resource,
+        )
+        .await
+    }
+
+    async fn issue_refresh_token_with_resource_and_confirmation(
+        &self,
+        user: &User,
+        client: &Client,
+        realm: &Realm,
+        session_id: &SessionId,
+        scope: &[String],
+        offline: bool,
+        confirmation: Option<issuerd_core::ConfirmationClaim>,
+        authorization_details: Option<&[serde_json::Value]>,
+        resource: Option<&str>,
+    ) -> Result<RefreshToken, IssuerdError> {
+        TokenManager::issue_refresh_token_with_resource_and_confirmation(
+            self,
+            user,
+            client,
+            realm,
+            session_id,
+            scope,
+            offline,
+            confirmation,
             authorization_details,
             resource,
         )
@@ -3643,6 +3730,43 @@ mod tests {
         let ts: &dyn issuerd_core::TokenService = &tm;
         assert!(ts.validate_sso_session_token(&at.token).is_err());
         assert!(ts.validate_sso_session_token(&sso.token).is_ok());
+    }
+
+    #[tokio::test]
+    async fn refresh_token_preserves_certificate_confirmation() {
+        let crypto = Arc::new(
+            RingCryptoProvider::new(CryptoConfig {
+                default_alg: Algorithm::Rs256,
+                rsa_key_size: 2048,
+            })
+            .unwrap(),
+        );
+        let jwks = crypto.get_public_keys().await.unwrap();
+        let tm =
+            TokenManager::new(crypto, "https://issuer".to_string(), Duration::from_secs(60), jwks);
+        let confirmation = issuerd_core::ConfirmationClaim {
+            jkt: "dpop-key".to_string(),
+            x5t_s256: Some("certificate-thumbprint".to_string()),
+        };
+        let token = tm
+            .issue_refresh_token_with_resource_and_confirmation(
+                &test_user(),
+                &test_client(),
+                &test_realm(),
+                &SessionId::new("s1").unwrap(),
+                &["openid".to_string()],
+                false,
+                Some(confirmation.clone()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(token.claims.cnf, Some(confirmation));
+        assert_eq!(
+            serde_json::to_value(token.claims.cnf).unwrap(),
+            serde_json::json!({"jkt": "dpop-key", "x5t#S256": "certificate-thumbprint"})
+        );
     }
 
     #[tokio::test]

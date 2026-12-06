@@ -2928,7 +2928,7 @@ pub struct IntrospectionResponse {
     pub username: Option<Username>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_type: Option<TokenType>,
-    /// DPoP confirmation claim passthrough (RFC 9449 §6.1).
+    /// Sender-constraining confirmation (DPoP or RFC 8705 certificate thumbprint).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cnf: Option<ConfirmationClaim>,
     /// RAR authorization details assigned to the token (RFC 9396 §9.2).

@@ -79,11 +79,29 @@ pub(crate) fn is_par_request_uri(request_uri: &str) -> bool {
 /// pushed payload as an authorization request (§2.1 rule 3), stores it in the
 /// distributed cache (90 s, single-use), and answers `201` with the
 /// `request_uri` reference.
-#[instrument(skip(state, headers, body), fields(realm = ?realm))]
+#[cfg(test)]
 pub async fn par_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    par_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+        body,
+    )
+    .await
+}
+
+#[instrument(skip(state, headers, body, tls_info), fields(realm = ?realm))]
+pub async fn par_handler_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
     body: String,
 ) -> Response {
     let realm_name = match realm {
@@ -135,7 +153,15 @@ pub async fn par_handler(
     }
 
     // RFC 9126 §2.1 rule 1: authenticate the client as at the token endpoint.
-    let client = match oidc::authenticate_form_client(&state, &realm, &params, basic_present).await
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let client = match oidc::authenticate_form_client_with_certificate(
+        &state,
+        &realm,
+        &params,
+        basic_present,
+        tls_info,
+    )
+    .await
     {
         Ok(c) => c,
         Err(resp) => return resp,
@@ -379,19 +405,25 @@ pub(crate) async fn resolve_par_params(
     if params.iter().any(|(key, value)| {
         key != "client_id" && key != "request_uri" && data.params.get(key) != Some(value)
     }) {
-        reject!(IssuerdError::InvalidRequest(
+        let error = IssuerdError::InvalidRequest(
             "parameters accompanying request_uri must match the pushed authorization request"
                 .into(),
-        ));
+        );
+        if let Some(response) =
+            oidc::try_auth_error_redirect(state, realm_name, &data.params, &error).await
+        {
+            return Err(response);
+        }
+        reject!(error);
     }
 
     debug!(realm = %realm.id, client_id = %crate::spiffe_client::pseudonymous_client_id(client_id), "pushed authorization request consumed");
     Ok((data.params, true))
 }
 
-/// Render a PAR resolution failure like the other pre-validation
-/// authorization-endpoint errors: an error-page redirect for browsers, a JSON
-/// OAuth2 error otherwise. Also records a login-error event.
+/// Render a PAR resolution failure for which no validated stored redirect
+/// exists: an error-page redirect for browsers, a JSON OAuth2 error otherwise.
+/// Also records a login-error event.
 async fn par_resolution_error(
     state: &Arc<ServerState>,
     realm: &Realm,

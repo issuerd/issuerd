@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **TLS client-verification foundations.** Add opt-in optional or required client-certificate verification for direct TLS listeners, with CA-chain validation and a separate self-signed certificate parsing mode. Existing TLS configurations do not request client certificates. Client metadata, certificate thumbprints, and exact `x5c`/public-JWK self-signed identity validation are included; OAuth endpoint integration is implemented separately.
+- **mTLS client authentication and certificate-bound tokens.** Add opt-in optional/required direct TLS client-certificate verification, CA-signed identity checks using exactly one subject DN or SAN, and self-signed exact `x5c`/public-JWK matching. `client-x509` authenticates token, PAR, revocation, and introspection requests without a shared-secret fallback. Certificate-bound access and refresh tokens carry `cnf.x5t#S256` with refresh continuity, and UserInfo enforces the matching TLS certificate. Existing TLS configurations and DPoP behavior remain compatible.
 
 ### Fixed
 

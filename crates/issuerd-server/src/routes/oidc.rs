@@ -706,7 +706,7 @@ pub(crate) fn build_redirect_url(
 /// the Form Post OP conformance module (`oidcc-response-type-missing`) requires
 /// exactly that. JARM works here too: the realm and the client's redirect_uri
 /// are both validated by this point.
-async fn try_auth_error_redirect(
+pub(crate) async fn try_auth_error_redirect(
     state: &Arc<ServerState>,
     realm_name: &str,
     params: &HashMap<String, String>,
@@ -3358,6 +3358,26 @@ pub(crate) fn fold_basic_auth(
     Ok(())
 }
 
+#[cfg(test)]
+#[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
+pub async fn token_handler(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    token_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        axum::extract::Extension(ClientIp(ip)),
+        headers,
+        None,
+        body,
+    )
+    .await
+}
+
 #[utoipa::path(
     post,
     path = "/realms/{realm}/protocol/openid-connect/token",
@@ -3373,18 +3393,21 @@ pub(crate) fn fold_basic_auth(
     ),
     security(()),
 )]
-#[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
-pub async fn token_handler(
+#[instrument(skip(state, headers, body, ip, tls_info), fields(realm = ?realm))]
+pub async fn token_handler_with_certificate(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
     headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
     body: String,
 ) -> Response {
     // RFC 6749 §5.1: the no-store/no-cache directive applies to error
     // responses too — decorate every response that does not already carry it
     // (the success path sets it in `token_response`).
-    let mut resp = token_handler_inner(state, realm, ip, headers, body).await;
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let mut resp =
+        token_handler_inner_with_certificate(state, realm, ip, headers, body, tls_info).await;
     let h = resp.headers_mut();
     h.entry(axum::http::header::CACHE_CONTROL)
         .or_insert(axum::http::HeaderValue::from_static("no-store"));
@@ -3402,13 +3425,13 @@ pub(crate) fn spiffe_auth_error_response(error: IssuerdError) -> Response {
     }
 }
 
-#[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
-async fn token_handler_inner(
+async fn token_handler_inner_with_certificate(
     state: Arc<ServerState>,
     realm: Option<String>,
     ip: std::net::IpAddr,
     headers: axum::http::HeaderMap,
     body: String,
+    tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
 ) -> Response {
     let realm_name = match realm {
         Some(r) => r,
@@ -3518,13 +3541,33 @@ async fn token_handler_inner(
     // `client_authenticator_type`: shared secret (default) or a JWT client
     // assertion (`private_key_jwt` / `client_secret_jwt`). SPIFFE was already
     // resolved and verified above and is never authenticated a second time.
+    let certificate_chain =
+        tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info);
+    let certificate_thumbprint = match crate::mtls::required_certificate_thumbprint(
+        &client,
+        certificate_chain.as_ref(),
+    ) {
+        Ok(thumbprint) => thumbprint,
+        Err(e) => {
+            warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "certificate-bound token issuance rejected");
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_client"})))
+                .into_response();
+        }
+    };
+    let bind_certificate_thumbprint =
+        if crate::mtls::certificate_bound_access_tokens(&client).unwrap_or(false) {
+            certificate_thumbprint.clone()
+        } else {
+            None
+        };
     if !client.public_client && !spiffe_authenticated {
-        if let Err(e) = crate::client_assertion::verify_client_auth(
+        if let Err(e) = crate::client_assertion::verify_client_auth_with_certificate(
             &state,
             &realm_id,
             realm.name.as_str(),
             &client,
             &body_params,
+            certificate_chain.as_ref(),
         )
         .await
         {
@@ -4005,6 +4048,10 @@ async fn token_handler_inner(
             .unwrap_or_default();
             // Bind the issued tokens to the DPoP proof key.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
             // Attach the granted (or narrowed) RAR authorization
             // details to the access token.
             let overlay = crate::claims::bind_authorization_details_overlay(
@@ -4405,6 +4452,10 @@ async fn token_handler_inner(
             .unwrap_or_default();
             // Bind the issued tokens to the DPoP proof key.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
 
             let access_token = match state
                 .token_manager
@@ -4784,8 +4835,29 @@ async fn token_handler_inner(
                 );
             }
 
+            let rotated_certificate_thumbprint = match validated
+                .claims
+                .cnf
+                .as_ref()
+                .and_then(|confirmation| confirmation.x5t_s256.as_deref())
+            {
+                Some(expected) if certificate_thumbprint.as_deref() == Some(expected) => {
+                    Some(expected)
+                }
+                Some(_) => {
+                    warn!(realm = %realm_id, client_id = %client.log_label(), "refresh token certificate binding mismatch");
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(error_response(&IssuerdError::InvalidGrant)),
+                    )
+                        .into_response();
+                }
+                None => bind_certificate_thumbprint.as_deref(),
+            };
             // Keep the DPoP binding on the rotated tokens.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay =
+                crate::mtls::bind_certificate_overlay(overlay, rotated_certificate_thumbprint);
             // The (possibly narrowed) RAR authorization details.
             let overlay = crate::claims::bind_authorization_details_overlay(
                 overlay,
@@ -4828,16 +4900,25 @@ async fn token_handler_inner(
             // refresh request restricts only the new access token — the
             // rotated refresh token keeps the original grant, so narrowing
             // does not accumulate across rotations).
+            let refresh_confirmation =
+                if dpop_jkt.is_some() || rotated_certificate_thumbprint.is_some() {
+                    Some(issuerd_core::ConfirmationClaim {
+                        jkt: dpop_jkt.clone().unwrap_or_default(),
+                        x5t_s256: rotated_certificate_thumbprint.map(str::to_string),
+                    })
+                } else {
+                    None
+                };
             let new_refresh_token = match state
                 .token_manager
-                .issue_refresh_token_with_resource(
+                .issue_refresh_token_with_resource_and_confirmation(
                     &user,
                     &client,
                     &realm,
                     &session.id,
                     validated.claims.scope.as_slice(),
                     session.offline,
-                    dpop_jkt.as_deref(),
+                    refresh_confirmation,
                     granted_details.as_deref(),
                     resource.as_deref(),
                 )
@@ -4996,6 +5077,10 @@ async fn token_handler_inner(
             // Bind the issued token to the DPoP proof key (the
             // synthetic-user arm has no mapper overlay; binding creates one).
             let overlay = crate::dpop::bind_cnf_overlay(overlay, dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
 
             let access_token = match state
                 .token_manager
@@ -5275,6 +5360,10 @@ async fn token_handler_inner(
             .unwrap_or_default();
             // Bind the issued tokens to the DPoP proof key.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
 
             let access_token = match state
                 .token_manager
@@ -5948,6 +6037,7 @@ async fn userinfo_handler_inner(
     headers: axum::http::HeaderMap,
     body: Option<String>,
     method: &'static str,
+    tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
 ) -> Response {
     // The access token arrives as `Authorization: Bearer|DPoP <token>` or
     // (form-body fallback) as `access_token`. Values without a recognized
@@ -6006,7 +6096,7 @@ async fn userinfo_handler_inner(
             // to this very token). The DPoP scheme on an unbound token is
             // equally rejected.
             let mut dpop_response_nonce: Option<String> = None;
-            if dpop_scheme || claims.cnf.is_some() {
+            if dpop_scheme || claims.cnf.as_ref().is_some_and(|cnf| !cnf.jkt.is_empty()) {
                 // Issuers are realm-NAME based: resolve the segment as a
                 // realm name, then use the realm id for the replay cache.
                 let Some(realm) = issuer_realm.as_ref() else {
@@ -6074,6 +6164,27 @@ async fn userinfo_handler_inner(
                         "the token is not bound to the proof key",
                         dpop_response_nonce.as_deref(),
                     );
+                }
+            }
+
+            if let Some(expected) =
+                claims.cnf.as_ref().and_then(|confirmation| confirmation.x5t_s256.as_deref())
+            {
+                let Some(chain) =
+                    tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info)
+                else {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({"error": "invalid_token"})),
+                    )
+                        .into_response();
+                };
+                if crate::mtls::certificate_thumbprint_sha256(chain.end_entity()) != expected {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({"error": "invalid_token"})),
+                    )
+                        .into_response();
                 }
             }
 
@@ -6284,22 +6395,58 @@ async fn userinfo_handler_inner(
 }
 
 #[instrument(skip(state, headers))]
+#[cfg(test)]
 pub async fn userinfo_handler_get(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    userinfo_handler_inner(state, realm, headers, None, "GET").await
+    userinfo_handler_get_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+    )
+    .await
+}
+
+pub async fn userinfo_handler_get_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+) -> Response {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    userinfo_handler_inner(state, realm, headers, None, "GET", tls_info).await
 }
 
 #[instrument(skip(state, headers, body))]
+#[cfg(test)]
 pub async fn userinfo_handler_post(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
     body: String,
 ) -> Response {
-    userinfo_handler_inner(state, realm, headers, Some(body), "POST").await
+    userinfo_handler_post_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+        body,
+    )
+    .await
+}
+
+pub async fn userinfo_handler_post_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    body: String,
+) -> Response {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    userinfo_handler_inner(state, realm, headers, Some(body), "POST", tls_info).await
 }
 
 // ---------------------------------------------------------------------------
@@ -6764,11 +6911,31 @@ pub async fn check_session_iframe_handler(
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
+#[cfg(test)]
 pub async fn revoke_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
     headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    revoke_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        axum::extract::Extension(ClientIp(ip)),
+        headers,
+        None,
+        body,
+    )
+    .await
+}
+
+pub async fn revoke_handler_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
     body: String,
 ) -> Response {
     let realm_name = match realm {
@@ -6812,7 +6979,16 @@ pub async fn revoke_handler(
     }
 
     // RFC 7009 §2.1: the revoking party must authenticate as a client.
-    let client = match authenticate_form_client(&state, &realm, &body_params, basic_present).await {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let client = match authenticate_form_client_with_certificate(
+        &state,
+        &realm,
+        &body_params,
+        basic_present,
+        tls_info,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -6905,10 +7081,28 @@ pub async fn revoke_handler(
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(state, headers, body))]
+#[cfg(test)]
 pub async fn introspect_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    introspect_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+        body,
+    )
+    .await
+}
+
+pub async fn introspect_handler_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
     body: String,
 ) -> Response {
     let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
@@ -6955,7 +7149,16 @@ pub async fn introspect_handler(
     };
 
     // RFC 7662 §2.1: the introspecting party must authenticate as a client.
-    let client = match authenticate_form_client(&state, &realm, &body_params, basic_present).await {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let client = match authenticate_form_client_with_certificate(
+        &state,
+        &realm,
+        &body_params,
+        basic_present,
+        tls_info,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -7111,11 +7314,12 @@ pub(crate) async fn persist_session(
 /// `WWW-Authenticate` challenge. The status stays 401 either way (Keycloak
 /// parity; the conformance suite pins it).
 #[allow(clippy::result_large_err)]
-pub(crate) async fn authenticate_form_client(
+pub(crate) async fn authenticate_form_client_with_certificate(
     state: &Arc<ServerState>,
     realm: &Realm,
     params: &HashMap<String, String>,
     basic_present: bool,
+    tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
 ) -> Result<issuerd_core::Client, Response> {
     let invalid_client = || {
         let mut resp =
@@ -7167,12 +7371,15 @@ pub(crate) async fn authenticate_form_client(
         },
     };
     if !client.public_client {
-        if let Err(e) = crate::client_assertion::verify_client_auth(
+        let certificate_chain =
+            tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info);
+        if let Err(e) = crate::client_assertion::verify_client_auth_with_certificate(
             state,
             &realm.id,
             realm.name.as_str(),
             &client,
             params,
+            certificate_chain.as_ref(),
         )
         .await
         {
@@ -17885,6 +18092,76 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert_eq!(extract_json(resp).await["error"], "invalid_grant");
+    }
+
+    #[tokio::test]
+    async fn userinfo_certificate_bound_token_requires_matching_tls_certificate() {
+        let state = setup_state().await;
+        let (_, refresh) = password_grant_pair(&state).await;
+        let refresh = state.token_service.validate_refresh_token(&refresh).unwrap();
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let client = state
+            .storage
+            .get_client_by_client_id(&realm.id, &ClientIdentifier::new("admin-cli").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let user = state.storage.get_user_by_username(&realm.id, "admin").await.unwrap().unwrap();
+        let certificate = b"certificate";
+        let thumbprint = crate::mtls::certificate_thumbprint_sha256(
+            &rustls_pki_types::CertificateDer::from(certificate.to_vec()),
+        );
+        let overlay = serde_json::Map::from_iter([(
+            "cnf".to_string(),
+            serde_json::json!({"x5t#S256": thumbprint}),
+        )]);
+        let token = state
+            .token_manager
+            .issue_access_token_with_roles(
+                &user,
+                &client,
+                &realm,
+                &["openid".to_string()],
+                &refresh.claims.sid,
+                None,
+                None,
+                Some(overlay),
+            )
+            .await
+            .unwrap()
+            .token;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let missing = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![b"different".to_vec()];
+        let wrong = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            Some(axum::extract::Extension(Arc::new(info))),
+        )
+        .await;
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.to_vec()];
+        let accepted = userinfo_handler_get_with_certificate(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers,
+            Some(axum::extract::Extension(Arc::new(info))),
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
     }
 
     /// The `DPoP` authorization scheme on an UNBOUND token makes the proof

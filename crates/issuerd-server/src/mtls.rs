@@ -46,7 +46,10 @@ impl ClientCertificateChain {
 pub fn peer_certificate_chain(
     extensions: &axum::http::Extensions,
 ) -> Option<ClientCertificateChain> {
-    let info = extensions.get::<Arc<TlsInfo>>()?;
+    peer_certificate_chain_from_tls_info(extensions.get::<Arc<TlsInfo>>()?)
+}
+
+pub fn peer_certificate_chain_from_tls_info(info: &TlsInfo) -> Option<ClientCertificateChain> {
     let (end_entity, intermediates) = info.peer_certificates.split_first()?;
     Some(ClientCertificateChain {
         end_entity: CertificateDer::from(end_entity.clone()),
@@ -156,6 +159,36 @@ fn decode_jwk_component(jwk: &serde_json::Value, name: &str) -> Option<Vec<u8>> 
         .decode(encoded)
         .ok()
         .filter(|bytes| !bytes.is_empty())
+}
+
+pub fn required_certificate_thumbprint(
+    client: &Client,
+    chain: Option<&ClientCertificateChain>,
+) -> Result<Option<String>, IssuerdError> {
+    if certificate_bound_access_tokens(client)? && chain.is_none() {
+        return Err(IssuerdError::UnauthorizedClient);
+    }
+    Ok(chain.map(|chain| certificate_thumbprint_sha256(chain.end_entity())))
+}
+
+pub fn bind_certificate_overlay(
+    overlay: Option<serde_json::Map<String, serde_json::Value>>,
+    thumbprint: Option<&str>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match (overlay, thumbprint) {
+        (overlay, None) => overlay,
+        (overlay, Some(thumbprint)) => {
+            let mut map = overlay.unwrap_or_default();
+            let cnf = map.entry("cnf".to_string()).or_insert_with(|| serde_json::json!({}));
+            if let Some(cnf) = cnf.as_object_mut() {
+                cnf.insert(
+                    "x5t#S256".to_string(),
+                    serde_json::Value::String(thumbprint.to_string()),
+                );
+            }
+            Some(map)
+        }
+    }
 }
 
 pub fn certificate_client_auth_method(
@@ -285,6 +318,18 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&bound).unwrap(),
             serde_json::json!({"x5t#S256": "certificate-thumbprint"})
+        );
+        let overlay = bind_certificate_overlay(
+            Some(serde_json::Map::from_iter([(
+                "cnf".to_string(),
+                serde_json::json!({"jkt": "dpop-key"}),
+            )])),
+            Some("certificate-thumbprint"),
+        )
+        .unwrap();
+        assert_eq!(
+            overlay["cnf"],
+            serde_json::json!({"jkt": "dpop-key", "x5t#S256": "certificate-thumbprint"})
         );
         let legacy: issuerd_core::ConfirmationClaim =
             serde_json::from_value(serde_json::json!({"jkt": "legacy"})).unwrap();

@@ -4,7 +4,7 @@
 // JWT client authentication (private_key_jwt / client_secret_jwt) per RFC 7523 and OIDC Core.
 
 //! JWT client authentication (`private_key_jwt` / `client_secret_jwt`) per
-//! RFC 7523 §2.2 and OIDC Core §9.
+//! RFC 7523 §2.2 and OIDC Core §9, and X.509 client authentication per RFC 8705.
 //!
 //! [`verify_client_auth`] is the single client-credential check for every
 //! client-authenticated form endpoint (token, PAR, revoke, introspect). It
@@ -189,6 +189,17 @@ pub(crate) async fn verify_client_auth(
     client: &Client,
     params: &HashMap<String, String>,
 ) -> Result<(), IssuerdError> {
+    verify_client_auth_with_certificate(state, realm_id, realm_name, client, params, None).await
+}
+
+pub(crate) async fn verify_client_auth_with_certificate(
+    state: &ServerState,
+    realm_id: &RealmId,
+    realm_name: &str,
+    client: &Client,
+    params: &HashMap<String, String>,
+    certificate_chain: Option<&crate::mtls::ClientCertificateChain>,
+) -> Result<(), IssuerdError> {
     // RFC 6749 §2.3: the client MUST NOT use more than one authentication
     // method in each request.
     let has_secret = params.get("client_secret").is_some_and(|s| !s.is_empty());
@@ -213,11 +224,28 @@ pub(crate) async fn verify_client_auth(
                 .await
                 .map(|_| ())
         }
-        // `client-x509` is not implemented; it keeps the pre-24.2 behavior of
-        // falling back to the shared-secret check.
-        ClientAuthenticatorType::ClientSecret | ClientAuthenticatorType::ClientX509 => {
-            verify_client_secret(client, params)
+        ClientAuthenticatorType::ClientX509 => {
+            let chain = certificate_chain
+                .ok_or_else(|| unauthorized("client certificate is required for client-x509"))?;
+            match crate::mtls::certificate_client_auth_method(client)? {
+                Some(crate::mtls::CertificateClientAuthMethod::Pki) => {
+                    crate::mtls_pki::verify_pki_certificate(
+                        client,
+                        chain.end_entity(),
+                        issuerd_core::Timestamp::now().timestamp(),
+                    )
+                }
+                Some(crate::mtls::CertificateClientAuthMethod::SelfSigned) => {
+                    crate::mtls::verify_self_signed_certificate(
+                        client,
+                        chain.end_entity(),
+                        issuerd_core::Timestamp::now().timestamp(),
+                    )
+                }
+                None => Err(unauthorized("invalid X.509 client metadata")),
+            }
         }
+        ClientAuthenticatorType::ClientSecret => verify_client_secret(client, params),
     }
 }
 
@@ -702,6 +730,16 @@ mod tests {
         claims.as_object_mut().unwrap().remove("jti");
         let assertion = sign_hs256(claims, SECRET);
         let params = assertion_params(&assertion);
+        assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn x509_client_never_falls_back_to_shared_secret() {
+        let state = test_state().await;
+        let realm_id = RealmId::new("master").unwrap();
+        let mut client = make_client(ClientAuthenticatorType::ClientX509);
+        client.secret = Some(SECRET.to_string());
+        let params = HashMap::from([("client_secret".to_string(), SECRET.to_string())]);
         assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
     }
 
