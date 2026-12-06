@@ -105,7 +105,11 @@ def main() -> None:
         {"type": "password", "value": "conformance-password", "temporary": False},
         admin,
     )
-    print("Provisioned realm fapi20, clients fapi-client-1/2, and conformance-user")
+    discovery = request("GET", "/realms/fapi20/.well-known/openid-configuration")
+    expected_issuer = f"{BASE_URL}/realms/fapi20"
+    if discovery.get("issuer") != expected_issuer:
+        raise RuntimeError("FAPI realm discovery returned an unexpected issuer")
+    print("Provisioned realm fapi20, clients fapi-client-1/2, and conformance-user; discovery verified")
 
 
 if __name__ == "__main__":

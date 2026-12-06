@@ -8,7 +8,7 @@ From `tests/conformance/`:
 
 ```bash
 docker compose up -d --wait --build bind9 mongodb pki-init conformance-server issuerd-op cdn-shim test-runner
-docker compose exec test-runner bash /harness-scripts/run-fapi20.sh
+MSYS_NO_PATHCONV=1 docker compose exec test-runner bash /harness-scripts/run-fapi20.sh
 docker compose down --volumes
 ```
 

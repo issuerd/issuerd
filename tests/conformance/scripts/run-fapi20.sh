@@ -6,6 +6,7 @@ CACERT=/pki/ca.crt
 export ISSUERD_URL="${ISSUERD_URL:-https://op.conformance.test:8443}"
 export ISSUERD_CACERT="$CACERT"
 export CONFORMANCE_MAX_CONSECUTIVE_FAILURES=4
+export FAPI20_PKI_DIR="${FAPI20_PKI_DIR:-/results/fapi20-pki}"
 
 python3 /harness-scripts/fapi20_keys.py
 python3 /harness-scripts/bootstrap-fapi20.py

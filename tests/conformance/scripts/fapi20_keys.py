@@ -90,6 +90,7 @@ def main() -> None:
     }
     config.pop("client_secret_post", None)
     out = RESULTS / "fapi20-sp-dpop.json"
+    out.unlink(missing_ok=True)
     out.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     os.chmod(out, 0o600)
     print(f"Generated FAPI client keys in {PKI} and suite config {out}")
