@@ -12,6 +12,7 @@ run_variant() {
     local variant="$1"
     local plan
     local profile=security-profile
+    local scope='openid offline_access profile email'
     case "$variant" in
         SP-DPOP)
             plan='fapi2-security-profile-final-test-plan[fapi_profile=plain_fapi][client_auth_type=private_key_jwt][sender_constrain=dpop][openid=openid_connect][grant_management=disabled]'
@@ -28,10 +29,12 @@ run_variant() {
             profile=message-signing
             ;;
         CCG-DPOP)
-            plan='fapi2-security-profile-final-test-plan[fapi_profile=fapi_client_credentials_grant][client_auth_type=private_key_jwt][sender_constrain=dpop][openid=openid_connect][grant_management=disabled]'
+            plan='fapi2-security-profile-final-test-plan[fapi_profile=fapi_client_credentials_grant][client_auth_type=private_key_jwt][sender_constrain=dpop][openid=plain_oauth][grant_management=disabled]'
+            scope='profile email'
             ;;
         CCG-MTLS)
-            plan='fapi2-security-profile-final-test-plan[fapi_profile=fapi_client_credentials_grant][client_auth_type=mtls][sender_constrain=mtls][openid=openid_connect][grant_management=disabled]'
+            plan='fapi2-security-profile-final-test-plan[fapi_profile=fapi_client_credentials_grant][client_auth_type=mtls][sender_constrain=mtls][openid=plain_oauth][grant_management=disabled]'
+            scope='profile email'
             ;;
         *)
             printf 'Unknown FAPI20_VARIANT: %s\n' "$variant" >&2
@@ -41,6 +44,7 @@ run_variant() {
     local name="${variant,,}"
     export FAPI20_CONFIG_NAME="fapi20-${name}.json"
     export FAPI20_PROFILE="$profile"
+    export FAPI20_SCOPE="$scope"
     if [[ "$variant" == *MTLS ]]; then
         export FAPI20_CLIENT_AUTH=mtls
     else

@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Optional token-response members.** Omit `refresh_token`, `id_token`, and `scope` when they have no value instead of emitting JSON `null`. Client-credentials responses contain neither a refresh token nor an ID token, as required by the generic OAuth profile.
 - **Signed request objects over PAR.** When a PAR form omits a separate `client_id`, use the identity established by client authentication before validating the signed request object. The signed `iss`/`client_id` must still match that identity, and browser authorization requests retain their existing outer-`client_id` requirement. PAR validation failures now return the RFC 9101 `invalid_request_object` error code for malformed Request Objects.
 - **Realm and client recreation cache lifecycle.** Creating a client now invalidates any previous claims entry with the same public identifier, and realm deletion/creation advances the claims epoch so a recreated realm cannot reuse an earlier authentication method or user/client claims. This covers repeated DPoP ↔ mTLS provisioning against the same realm identifier.
 - **Authorization cancellation.** The login form's Cancel button consumes the pending browser flow and returns `access_denied` through the validated authorization response without creating an SSO session, allowing rejection even after a previous consent grant. The existing correlation-cookie-protected login endpoint handles the form action; no unvalidated redirect is accepted.

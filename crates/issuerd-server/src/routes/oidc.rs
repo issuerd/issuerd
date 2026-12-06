@@ -3406,8 +3406,11 @@ pub(crate) struct TokenResponse {
     pub(crate) access_token: String,
     pub(crate) token_type: String,
     pub(crate) expires_in: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) refresh_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) id_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) scope: Option<String>,
     /// RFC 8693 §2.2 `issued_token_type` — only set by the token-exchange
     /// grant; skipped everywhere else so the other grants'
@@ -7713,8 +7716,8 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let json = extract_json(resp).await;
         assert!(json["access_token"].as_str().unwrap().len() > 10);
-        assert!(json["refresh_token"].is_null());
-        assert!(json["id_token"].is_null());
+        assert!(json.get("refresh_token").is_none());
+        assert!(json.get("id_token").is_none());
     }
 
     #[tokio::test]

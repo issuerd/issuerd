@@ -12,7 +12,7 @@ MSYS_NO_PATHCONV=1 docker compose exec -e FAPI20_VARIANT=SP-DPOP test-runner bas
 docker compose down --volumes
 ```
 
-The default runs only `fapi2-security-profile-final-happy-flow`. Select another module with `FAPI20_MODULE`, or the complete selected plan with `FAPI20_FULL=1`. Variants are `SP-DPOP`, `SP-MTLS`, `MS-DPOP`, `MS-MTLS`, `CCG-DPOP`, and `CCG-MTLS`. Message Signing uses the same happy-flow module name in the pristine suite. `FAPI20_MATRIX=1 FAPI20_FULL=1` runs all six generic plans sequentially; only a clean, fully reviewed result of that command is a matrix pass.
+The default runs only `fapi2-security-profile-final-happy-flow`. Select another module with `FAPI20_MODULE`, or the complete selected plan with `FAPI20_FULL=1`. Variants are `SP-DPOP`, `SP-MTLS`, `MS-DPOP`, `MS-MTLS`, `CCG-DPOP`, and `CCG-MTLS`. Message Signing uses the same happy-flow module name in the pristine suite. Client-credentials variants use `openid=plain_oauth` and `profile email` scope because this OAuth grant has no browser user authentication or ID token; they do not request `openid` or `offline_access`. `FAPI20_MATRIX=1 FAPI20_FULL=1` runs all six generic plans sequentially; only a clean, fully reviewed result of that command is a matrix pass.
 
 Example targeted mTLS run:
 
