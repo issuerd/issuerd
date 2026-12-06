@@ -55,6 +55,10 @@ run_variant() {
 
     local target="$plan"
     local expected_failures=/conformance-suite-configs/fapi20-expected-failures.json
+    if [[ "$name" == ccg-* ]]; then
+        printf '[]\n' > /results/fapi20-empty-expected-failures.json
+        expected_failures=/results/fapi20-empty-expected-failures.json
+    fi
     local expected_skips=/results/fapi20-variant-expected-skips.json
     python3 - "$profile" "$FAPI20_CLIENT_AUTH" <<'PY'
 import json
