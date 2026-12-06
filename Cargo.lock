@@ -2487,6 +2487,7 @@ dependencies = [
  "metrics-exporter-prometheus",
  "mime_guess",
  "mockall",
+ "p256",
  "qrcodegen",
  "rand 0.10.4",
  "rand_core 0.6.4",
@@ -2517,6 +2518,7 @@ dependencies = [
  "utoipa-swagger-ui",
  "uuid",
  "webauthn-rs",
+ "x509-parser 0.18.1",
 ]
 
 [[package]]

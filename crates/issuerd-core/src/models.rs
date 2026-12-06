@@ -2972,13 +2972,15 @@ pub struct LogoutTokenClaims {
 }
 
 /// RFC 7800 `cnf` (confirmation) claim — the sender-constraining material of
-/// a token. Currently only the DPoP JWK thumbprint method (`jkt`, RFC 9449
-/// §6.1) is produced; the struct leaves room for further members (e.g.
-/// `x5t#S256` for mTLS, RFC 8705).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// a token. Supports DPoP JWK thumbprints and RFC 8705 certificate thumbprints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfirmationClaim {
     /// RFC 7638 SHA-256 thumbprint of the DPoP public key the token is bound to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub jkt: String,
+    /// SHA-256 thumbprint of the X.509 certificate the token is bound to.
+    #[serde(rename = "x5t#S256", default, skip_serializing_if = "Option::is_none")]
+    pub x5t_s256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4219,6 +4221,7 @@ mod tests {
             token_type: Some(TokenType::Bearer),
             cnf: Some(ConfirmationClaim {
                 jkt: "dpop-thumbprint".to_string(),
+                x5t_s256: None,
             }),
             exp: Some(1234567890),
             iat: Some(1234567800),
@@ -4318,6 +4321,7 @@ mod tests {
             claims: None,
             cnf: Some(ConfirmationClaim {
                 jkt: "dpop-thumbprint".to_string(),
+                x5t_s256: None,
             }),
             authorization_details: Some(vec![serde_json::json!({
                 "type": "account_information",
@@ -5828,6 +5832,7 @@ mod tests {
             scope: Scope::parse("openid"),
             cnf: Some(ConfirmationClaim {
                 jkt: "dpop-thumbprint".to_string(),
+                x5t_s256: None,
             }),
             authorization_details: Some(vec![serde_json::json!({"type": "payment_initiation"})]),
             resource: Some("https://issuer.example.com/realms/master/mcp".to_string()),

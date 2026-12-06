@@ -26,6 +26,7 @@ pub mod mcp_service;
 pub mod mcp_strict;
 pub mod mcp_write;
 pub mod middleware;
+pub mod mtls;
 pub mod openapi;
 pub mod outbound_http;
 pub mod provisioner;

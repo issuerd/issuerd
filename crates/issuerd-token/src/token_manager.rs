@@ -455,6 +455,7 @@ impl<C: CryptoProvider> TokenManager<C> {
             scope: issuerd_core::Scope::from(scope.to_vec()),
             cnf: dpop_jkt.map(|jkt| issuerd_core::ConfirmationClaim {
                 jkt: jkt.to_string(),
+                x5t_s256: None,
             }),
             authorization_details: authorization_details.map(<[serde_json::Value]>::to_vec),
             resource: resource.map(str::to_string),

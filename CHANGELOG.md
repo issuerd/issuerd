@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **TLS client-verification foundations.** Add opt-in optional or required client-certificate verification for direct TLS listeners, with CA-chain validation and a separate self-signed certificate parsing mode. Existing TLS configurations do not request client certificates. Client identity binding and OAuth endpoint integration are implemented separately.
+- **TLS client-verification foundations.** Add opt-in optional or required client-certificate verification for direct TLS listeners, with CA-chain validation and a separate self-signed certificate parsing mode. Existing TLS configurations do not request client certificates. Client metadata, certificate thumbprints, and exact `x5c`/public-JWK self-signed identity validation are included; OAuth endpoint integration is implemented separately.
 
 ### Fixed
 
