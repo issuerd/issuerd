@@ -592,8 +592,11 @@ key that must be proved at redemption.
 ### mTLS client authentication and certificate-bound tokens
 
 `[tls.mtls]` optionally or mandatorily verifies certificates on the direct
-rustls listener. `[tls.mtls_alias]` provides a separate required-certificate
-port and advertises only the applicable protocol endpoints through
+rustls listener. `[tls.mtls_alias]` provides a separate port, requiring a
+certificate at handshake by default and permitting an explicit `optional`
+handshake mode for anonymous TLS-version/cipher probes. Optional negotiation
+does not bypass OAuth authentication or certificate-bound-token checks.
+Discovery advertises only the applicable protocol endpoints through
 `mtls_endpoint_aliases`. Client certificates come from the actual TLS session;
 proxy-supplied certificate headers are not an identity source.
 

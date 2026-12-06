@@ -286,9 +286,13 @@ configures the main listener:
 | `mode` | `optional` or `required` | `required` | Whether a client certificate is mandatory at the TLS handshake. `optional` still verifies a certificate when one is presented. |
 | `allow_self_signed` | bool | `false` | Parse a self-signed certificate at the TLS layer. OAuth authentication still requires the exact registered `x5c` and matching public-JWK fields. |
 
-An optional `[tls.mtls_alias]` listener has `port`, `client_ca_path`, and
-`allow_self_signed` keys and always requires a client certificate. It serves
-the same router and shares graceful shutdown with the main listener. Discovery
+An optional `[tls.mtls_alias]` listener has `port`, `client_ca_path`, `mode`,
+and `allow_self_signed` keys. Its `mode` defaults to `required`; an explicit
+`optional` mode permits TLS negotiation without a client certificate so that
+anonymous TLS-version and cipher checks can complete. OAuth requests on an
+optional alias still require the matching certificate for `client-x509`
+authentication and certificate-bound token use. The alias serves the same
+router and shares graceful shutdown with the main listener. Discovery
 advertises its token, PAR, UserInfo, revocation, and introspection URLs as
 `mtls_endpoint_aliases`, not browser authorization or login aliases.
 
@@ -301,6 +305,7 @@ allow_self_signed = true
 [tls.mtls_alias]
 port = 8444
 client_ca_path = "certs/clients-ca.crt"
+mode = "required"
 allow_self_signed = true
 ```
 

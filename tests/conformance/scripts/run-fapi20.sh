@@ -52,6 +52,10 @@ run_variant() {
     local target="$plan"
     local expected_failures=/conformance-suite-configs/fapi20-expected-failures.json
     local expected_skips=/conformance-suite-configs/fapi20-expected-skips.json
+    if [[ "$FAPI20_CLIENT_AUTH" == "mtls" ]]; then
+        printf '[]\n' > /results/fapi20-empty-expected-skips.json
+        expected_skips=/results/fapi20-empty-expected-skips.json
+    fi
     if [[ "${FAPI20_FULL:-0}" != "1" ]]; then
         local module="${FAPI20_MODULE:-fapi2-security-profile-final-happy-flow}"
         target="$plan:$module"

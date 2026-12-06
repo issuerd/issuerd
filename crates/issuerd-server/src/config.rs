@@ -260,7 +260,7 @@ pub struct TlsConfig {
     pub key_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtls: Option<MtlsConfig>,
-    /// Optional separate listener that requires a client certificate.
+    /// Optional separate listener with independent client-certificate negotiation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtls_alias: Option<MtlsAliasConfig>,
 }
@@ -269,6 +269,8 @@ pub struct TlsConfig {
 pub struct MtlsAliasConfig {
     pub port: u16,
     pub client_ca_path: String,
+    #[serde(default)]
+    pub mode: MtlsMode,
     #[serde(default)]
     pub allow_self_signed: bool,
 }
@@ -1038,7 +1040,21 @@ mod tests {
         .unwrap();
         let alias = with_alias.mtls_alias.unwrap();
         assert_eq!(alias.port, 8444);
+        assert_eq!(alias.mode, MtlsMode::Required);
         assert!(!alias.allow_self_signed);
+
+        let optional_alias: TlsConfig = toml::from_str(
+            r#"
+            cert_path = "server.crt"
+            key_path = "server.key"
+            [mtls_alias]
+            port = 8444
+            client_ca_path = "clients-ca.crt"
+            mode = "optional"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(optional_alias.mtls_alias.unwrap().mode, MtlsMode::Optional);
 
         let enabled: TlsConfig = toml::from_str(
             r#"

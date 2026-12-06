@@ -50,7 +50,7 @@ pub async fn run(
                 key_path: tls.key_path.clone(),
                 mtls: Some(crate::config::MtlsConfig {
                     client_ca_path: alias.client_ca_path,
-                    mode: crate::config::MtlsMode::Required,
+                    mode: alias.mode,
                     allow_self_signed: alias.allow_self_signed,
                 }),
                 mtls_alias: None,
@@ -224,6 +224,7 @@ mod tests {
             Some(crate::config::MtlsAliasConfig {
                 port: 8444,
                 client_ca_path: "/nonexistent/clients.pem".to_string(),
+                mode: crate::config::MtlsMode::Required,
                 allow_self_signed: false,
             }),
         ] {
@@ -258,6 +259,7 @@ mod tests {
                     mtls_alias: Some(crate::config::MtlsAliasConfig {
                         port: alias_port,
                         client_ca_path: "clients.pem".to_string(),
+                        mode: crate::config::MtlsMode::Required,
                         allow_self_signed: false,
                     }),
                     ..Default::default()
@@ -311,8 +313,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
-    #[tokio::test]
-    async fn mtls_alias_requires_certificate_without_changing_normal_tls() {
+    async fn verify_mtls_alias_handshake(mode: crate::config::MtlsMode) {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let (ca, issuer) = crate::tls::tests::certificate_authority();
         let (client_certificate, client_key) =
@@ -347,6 +348,7 @@ mod tests {
                 mtls_alias: Some(crate::config::MtlsAliasConfig {
                     port: alias_port,
                     client_ca_path: ca_path.to_string_lossy().into_owned(),
+                    mode,
                     allow_self_signed: false,
                 }),
                 ..Default::default()
@@ -397,7 +399,13 @@ mod tests {
         .await
         .unwrap_or_else(|_| panic!("normal TLS listener failed: {last_error:?}"));
         let alias_url = format!("https://localhost:{alias_port}/health");
-        assert!(client.get(&alias_url).send().await.is_err());
+        let anonymous = client.get(&alias_url).send().await;
+        match mode {
+            crate::config::MtlsMode::Required => assert!(anonymous.is_err()),
+            crate::config::MtlsMode::Optional => {
+                assert_eq!(anonymous.unwrap().status(), StatusCode::OK);
+            }
+        }
 
         let identity = reqwest::Identity::from_pem(
             format!("{}{}", client_certificate.pem(), client_key.serialize_pem()).as_bytes(),
@@ -421,6 +429,16 @@ mod tests {
             .unwrap();
         assert!(result.is_ok());
         let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn mtls_alias_requires_certificate_without_changing_normal_tls() {
+        verify_mtls_alias_handshake(crate::config::MtlsMode::Required).await;
+    }
+
+    #[tokio::test]
+    async fn mtls_alias_optional_mode_allows_anonymous_tls_and_authenticated_clients() {
+        verify_mtls_alias_handshake(crate::config::MtlsMode::Optional).await;
     }
 
     #[tokio::test]

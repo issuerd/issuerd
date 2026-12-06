@@ -192,6 +192,7 @@ mod tests {
             mtls_alias: Some(crate::config::MtlsAliasConfig {
                 port: 8444,
                 client_ca_path: "clients.pem".to_string(),
+                mode: crate::config::MtlsMode::Required,
                 allow_self_signed: true,
             }),
         });
