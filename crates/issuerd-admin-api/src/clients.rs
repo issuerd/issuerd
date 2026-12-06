@@ -240,6 +240,13 @@ pub async fn create_client(
     issuerd_core::pairwise::validate_pairwise_subject_config(&client, state.broker_client.as_ref())
         .await?;
     state.storage.create_client(&client.realm_id, &client).await?;
+    issuerd_cluster::invalidate::invalidate_client_claims(
+        state.cache.as_ref(),
+        &realm_id,
+        &client.id,
+        client.client_id.as_ref(),
+    )
+    .await;
     crate::spiffe::invalidate_subject(&state, &realm_id, &client).await?;
     crate::audit::emit_admin_event(
         &state,
@@ -736,6 +743,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn create_client_invalidates_stale_claims_entry() {
+        let state = crate::test_utils::tests::test_state(vec![issuerd_core::RoleName::new(
+            "manage-clients",
+        )
+        .unwrap()]);
+        let app = client_routes(state.clone());
+        let (realm_name, _) = create_test_realm_and_client(&state).await;
+        let realm_id = issuerd_core::RealmId::new("realm-1").unwrap();
+        let stale = state
+            .storage
+            .get_client_by_client_id(
+                &realm_id,
+                &issuerd_core::ClientIdentifier::new("my-app").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let key = issuerd_cluster::cache_keys::client("realm-1", "my-app");
+        state
+            .cache
+            .set(
+                &key,
+                serde_json::to_vec(&serde_json::json!({"client": stale, "epoch": 0})).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        state.storage.delete_client(&realm_id, &stale.id).await.unwrap();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/admin/realms/{realm_name}/clients"))
+                    .header("Authorization", "Bearer valid-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        r#"{"client_id":"my-app","client_authenticator_type":"client-jwt"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(state.cache.get(&key).await.unwrap().is_none());
     }
 
     #[tokio::test]
