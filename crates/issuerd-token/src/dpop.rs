@@ -206,8 +206,6 @@ fn normalize_htu(raw: &str) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
     {
         return None;
     }
@@ -723,6 +721,7 @@ mod tests {
             "https://idp.example:443/realms/demo/mcp",
             "https://idp.example/realms/demo/%6Dcp",
             "https://idp.example/realms/demo/../demo/mcp",
+            "https://idp.example/realms/demo/mcp?code=secret#fragment",
         ] {
             let mut claims = valid_claims();
             claims["htu"] = serde_json::json!(htu);
@@ -731,8 +730,6 @@ mod tests {
         }
 
         for htu in [
-            "https://idp.example/realms/demo/mcp?code=secret",
-            "https://idp.example/realms/demo/mcp#fragment",
             "https://user@idp.example/realms/demo/mcp",
             "https://other.example/realms/demo/mcp",
             "https://idp.example/realms/other/mcp",

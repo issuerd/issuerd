@@ -207,6 +207,10 @@ pub struct DiscoveryResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authorization_details_types_supported: Vec<String>,
     pub claims_supported: Vec<issuerd_core::ClaimName>,
+    /// The `claims` authorization request parameter is implemented for ID
+    /// token and UserInfo claims (OIDC Core §5.5).
+    #[serde(default)]
+    pub claims_parameter_supported: bool,
     pub code_challenge_methods_supported: Vec<issuerd_core::PkceCodeChallengeMethod>,
     /// OIDC Back-Channel Logout 1.0.
     pub backchannel_logout_supported: bool,
@@ -473,6 +477,7 @@ impl DiscoveryResponse {
                 issuerd_core::ClaimName::new("name").unwrap(),
                 issuerd_core::ClaimName::new("preferred_username").unwrap(),
             ],
+            claims_parameter_supported: true,
             code_challenge_methods_supported: vec![issuerd_core::PkceCodeChallengeMethod::S256],
             // Back-channel and front-channel logout are implemented.
             backchannel_logout_supported: true,
@@ -555,6 +560,10 @@ mod tests {
     #[test]
     fn discovery_url_construction() {
         let d = DiscoveryResponse::for_realm("https://auth.example.com", "test-realm");
+        assert!(d.claims_parameter_supported);
+        assert!(serde_json::to_value(&d).unwrap()["claims_parameter_supported"]
+            .as_bool()
+            .unwrap());
         assert_eq!(d.issuer.as_str(), "https://auth.example.com/realms/test-realm");
         assert_eq!(
             d.authorization_endpoint.as_str(),

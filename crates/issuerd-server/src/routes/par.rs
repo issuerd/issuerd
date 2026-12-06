@@ -136,6 +136,11 @@ pub async fn par_handler_with_certificate(
     if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
         return oidc::spiffe_auth_error_response(e);
     }
+    if form_pairs.iter().filter(|(name, _)| name == "dpop_jkt").count() > 1 {
+        return par_endpoint_error(&IssuerdError::InvalidRequest(
+            "dpop_jkt must not be repeated".to_string(),
+        ));
+    }
     let mut params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     if let Err(e) = issuerd_protocol::resource::validate_resource_parameter_count(
@@ -202,6 +207,38 @@ pub async fn par_handler_with_certificate(
     } else {
         params
     };
+
+    let dpop = match crate::dpop::verify_proof_header(
+        &state,
+        &realm_id,
+        Some(realm.name.as_ref()),
+        &headers,
+        "POST",
+        &["protocol/openid-connect/ext/par"],
+        None,
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(crate::dpop::DpopRejection::UseDpopNonce(nonce)) => {
+            return crate::dpop::use_dpop_nonce_response(&nonce);
+        }
+        Err(crate::dpop::DpopRejection::TemporarilyUnavailable) => {
+            return oidc::cache_failure_response(&IssuerdError::TemporarilyUnavailable);
+        }
+        Err(crate::dpop::DpopRejection::InvalidProof(nonce)) => {
+            let response = par_endpoint_error(&IssuerdError::InvalidDpopProof);
+            return crate::dpop::with_nonce_header(response, nonce.as_deref());
+        }
+    };
+    let dpop_jkt = dpop.proof.map(|proof| proof.jkt);
+    let dpop_response_nonce = dpop.response_nonce;
+    if let Err(e) = crate::dpop::verify_jkt_binding(
+        params.get("dpop_jkt").map(String::as_str),
+        dpop_jkt.as_deref(),
+    ) {
+        return par_endpoint_error(&e);
+    }
 
     // RFC 9126 §2.1 rule 3: validate the pushed request as an authorization
     // request. It is validated again when consumed (§7.4), so a policy change
@@ -291,7 +328,7 @@ pub async fn par_handler_with_certificate(
     let headers = response.headers_mut();
     headers.insert(axum::http::header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(axum::http::header::PRAGMA, "no-cache".parse().unwrap());
-    response
+    crate::dpop::with_nonce_header(response, dpop_response_nonce.as_deref())
 }
 
 /// Token-endpoint-style error body (RFC 9126 §2.3 → RFC 6749 §5.2).
@@ -554,6 +591,103 @@ mod tests {
         let back: ParData = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(back.client_id, "client1");
         assert_eq!(back.params["response_type"], "code");
+    }
+
+    fn dpop_proof(state: &ServerState) -> (String, String) {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+
+        let rng = ring::rand::SystemRandom::new();
+        let document = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let jwk = serde_json::json!({
+            "kty": "OKP", "crv": "Ed25519", "x": b64(pair.public_key().as_ref()),
+        });
+        let thumbprint = issuerd_token::jwk_thumbprint(&jwk).unwrap();
+        let header = serde_json::json!({"alg": "EdDSA", "typ": "dpop+jwt", "jwk": jwk});
+        let claims = serde_json::json!({
+            "jti": issuerd_core::utils::generate_id(),
+            "htm": "POST",
+            "htu": format!("{}/realms/master/protocol/openid-connect/ext/par", state.config.issuer_url),
+            "iat": issuerd_core::Timestamp::now().timestamp(),
+        });
+        let input = format!(
+            "{}.{}",
+            b64(&serde_json::to_vec(&header).unwrap()),
+            b64(&serde_json::to_vec(&claims).unwrap()),
+        );
+        let proof = format!("{input}.{}", b64(pair.sign(input.as_bytes()).as_ref()));
+        (proof, thumbprint)
+    }
+
+    #[tokio::test]
+    async fn par_dpop_proof_and_jkt_binding_are_verified() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = state
+            .storage
+            .get_client_by_client_id(
+                &realm.id,
+                &issuerd_core::ClientIdentifier::new("admin-cli").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("http://localhost:8080/cb").unwrap()];
+        state.storage.update_client(&realm.id, &client).await.unwrap();
+        let base = format!(
+            "client_id=admin-cli&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fcb&response_type=code&scope=openid&code_challenge={}&code_challenge_method=S256",
+            "a".repeat(43),
+        );
+        let params = serde_urlencoded::from_str(&format!("{base}&dpop_jkt=thumbprint")).unwrap();
+        let auth_request = AuthorizationRequest::parse(&params).unwrap();
+        auth_request.validate_with_mcp(&realm, &client, false).unwrap();
+        let request = |requested_jkt: Option<&str>, include_proof: bool, duplicate: bool| {
+            let state = state.clone();
+            let base = base.clone();
+            let requested_jkt = requested_jkt.map(str::to_string);
+            async move {
+                let (proof, thumbprint) = dpop_proof(&state);
+                let requested_jkt = requested_jkt.unwrap_or(thumbprint);
+                let mut body = format!("{base}&dpop_jkt={requested_jkt}");
+                if duplicate {
+                    body.push_str(&format!("&dpop_jkt={requested_jkt}"));
+                }
+                let mut headers = axum::http::HeaderMap::new();
+                if include_proof {
+                    headers.insert("dpop", proof.parse().unwrap());
+                }
+                par_handler(
+                    State(state),
+                    axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+                    headers,
+                    body,
+                )
+                .await
+            }
+        };
+
+        let mismatch = request(Some("other-key"), true, false).await;
+        assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+        let json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(mismatch.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["error"], "invalid_request");
+
+        let missing = request(None, false, false).await;
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+
+        let duplicate = request(None, true, true).await;
+        assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+
+        let accepted = request(None, true, false).await;
+        if accepted.status() != StatusCode::CREATED {
+            let body = axum::body::to_bytes(accepted.into_body(), usize::MAX).await.unwrap();
+            panic!("matching DPoP PAR rejected: {}", String::from_utf8_lossy(&body));
+        }
     }
 
     #[tokio::test]

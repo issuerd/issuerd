@@ -422,6 +422,19 @@ fn ath_mismatch(proof: &str, access_token: Option<&str>) -> bool {
     claims.get("ath").and_then(serde_json::Value::as_str) != Some(expected.as_str())
 }
 
+pub(crate) fn verify_jkt_binding(
+    requested_jkt: Option<&str>,
+    proof_jkt: Option<&str>,
+) -> Result<(), issuerd_core::IssuerdError> {
+    match requested_jkt {
+        Some(requested) if Some(requested) == proof_jkt => Ok(()),
+        Some(_) => Err(issuerd_core::IssuerdError::InvalidRequest(
+            "dpop_jkt must match the key in the DPoP proof".to_string(),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Merge a `cnf.jkt` binding into a claims overlay. Access tokens are bound
 /// through the overlay path (see `TokenManager::issue_access_token_with_roles`
 /// and the `cnf` note on `RESERVED_OVERLAY_CLAIMS`); refresh tokens take the
@@ -757,6 +770,16 @@ mod tests {
         )
         .await
         .is_ok());
+    }
+
+    #[test]
+    fn dpop_jkt_binding_requires_matching_verified_proof() {
+        assert!(verify_jkt_binding(None, None).is_ok());
+        assert!(verify_jkt_binding(None, Some("proof-key")).is_ok());
+        assert!(verify_jkt_binding(Some("bound-key"), Some("bound-key")).is_ok());
+        assert!(verify_jkt_binding(Some("bound-key"), Some("other-key")).is_err());
+        assert!(verify_jkt_binding(Some("bound-key"), None).is_err());
+        assert!(verify_jkt_binding(Some(""), Some("proof-key")).is_err());
     }
 
     #[test]

@@ -528,6 +528,9 @@ pub struct PendingAuthData {
     /// authorization code.
     #[serde(default)]
     pub resource: Option<String>,
+    /// DPoP authorization-code binding from the authorization request (RFC 9449 §10).
+    #[serde(default)]
+    pub dpop_jkt: Option<String>,
     /// PAR reference to consume when this flow successfully issues a code.
     #[serde(default)]
     pub par_request_id: Option<String>,
@@ -558,6 +561,8 @@ pub struct AuthCodeData {
     /// for the same rolling-upgrade window as `authorization_details`.
     #[serde(default)]
     pub resource: Option<String>,
+    #[serde(default)]
+    pub dpop_jkt: Option<String>,
 }
 
 impl AuthCodeData {
@@ -584,6 +589,7 @@ impl AuthCodeData {
             claims: pending.claims.clone(),
             authorization_details: pending.authorization_details.clone(),
             resource: pending.resource.clone(),
+            dpop_jkt: pending.dpop_jkt.clone(),
         }
     }
 }
@@ -1639,6 +1645,7 @@ async fn handle_auth_request(
             // into the required-action continuation before issuing anything.
             if !result.required_actions.is_empty() {
                 let pending = PendingAuthData {
+                    dpop_jkt: params.get("dpop_jkt").cloned(),
                     par_request_id: par_request_id.clone(),
                     realm_id: realm_id.0.clone(),
                     client_id: auth_req.client_id.to_string(),
@@ -1707,6 +1714,7 @@ async fn handle_auth_request(
             // any session/code issuance — until the user grants the scopes.
             let prompt_consent = auth_req.prompt.contains(&Prompt::Consent);
             let pending = PendingAuthData {
+                dpop_jkt: params.get("dpop_jkt").cloned(),
                 par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
@@ -1816,6 +1824,7 @@ async fn handle_auth_request(
             // stays inside the stored entry as the resume position only.
             let flow_id = issuerd_core::utils::generate_id();
             let pending = PendingAuthData {
+                dpop_jkt: params.get("dpop_jkt").cloned(),
                 par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
@@ -1914,6 +1923,7 @@ async fn handle_auth_request(
                 .unwrap_or_else(|| FlowStageId::new("username-password").unwrap());
             let flow_id = issuerd_core::utils::generate_id();
             let pending = PendingAuthData {
+                dpop_jkt: params.get("dpop_jkt").cloned(),
                 par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
@@ -3571,6 +3581,15 @@ async fn token_handler_inner_with_certificate(
     if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
         return spiffe_auth_error_response(e);
     }
+    if form_pairs.iter().filter(|(name, _)| name == "dpop_jkt").count() > 1 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(error_response(&IssuerdError::InvalidRequest(
+                "dpop_jkt must not be repeated".to_string(),
+            ))),
+        )
+            .into_response();
+    }
     let mut body_params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     // Token exchange accepted and ignored `resource` before RFC 8707 support.
@@ -3727,6 +3746,11 @@ async fn token_handler_inner_with_certificate(
     };
     let dpop_jkt: Option<String> = dpop.proof.map(|p| p.jkt);
     let dpop_response_nonce = dpop.response_nonce;
+    if let Err(e) =
+        crate::dpop::verify_jkt_binding(token_req.dpop_jkt.as_deref(), dpop_jkt.as_deref())
+    {
+        return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
+    }
 
     if let Err(e) = token_req.validate_with_mcp(&realm, &client, state.config.mcp.enabled) {
         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token request validation failed");
@@ -3883,6 +3907,12 @@ async fn token_handler_inner_with_certificate(
                     Json(serde_json::json!({"error": "invalid_grant"})),
                 )
                     .into_response();
+            }
+
+            if let Err(e) =
+                crate::dpop::verify_jkt_binding(code_data.dpop_jkt.as_deref(), dpop_jkt.as_deref())
+            {
+                return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
             }
 
             // Verify redirect_uri matches
@@ -9064,6 +9094,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -9256,6 +9287,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -9336,6 +9368,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -9412,6 +9445,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -9459,6 +9493,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -10382,6 +10417,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -11803,6 +11839,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         }
     }
@@ -13196,6 +13233,7 @@ mod tests {
             acr_values: vec![],
             claims: Some(claims_json),
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -13351,6 +13389,7 @@ mod tests {
                 acr_values: vec![],
                 claims: Some(claims_json),
                 authorization_details: None,
+                dpop_jkt: None,
                 resource: None,
             };
             state
@@ -13603,6 +13642,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -13655,6 +13695,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -13702,6 +13743,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -14292,6 +14334,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -17215,6 +17258,7 @@ mod tests {
             locale: None,
             response_mode: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
             par_request_id: None,
         }
@@ -17849,6 +17893,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -18295,6 +18340,64 @@ mod tests {
         let json = extract_json(resp).await;
         assert_eq!(json["token_type"], "DPoP", "the grant must bind the tokens to the proof key");
         json
+    }
+
+    async fn redeem_dpop_bound_code(
+        state: &Arc<ServerState>,
+        key: &TestDpopKey,
+        request_jkt: Option<&str>,
+    ) -> Response {
+        let code = issuerd_core::utils::generate_id();
+        let mut code_data = sample_auth_code_data();
+        code_data.user_id = "admin".to_string();
+        code_data.client_id = "admin-cli".to_string();
+        code_data.dpop_jkt = Some(issuerd_token::jwk_thumbprint(&key.jwk).unwrap());
+        state
+            .cache
+            .set(
+                &auth_code_cache_key("master", &code),
+                serde_json::to_vec(&code_data).unwrap(),
+                Some(std::time::Duration::from_secs(600)),
+            )
+            .await
+            .unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("dpop", key.proof("POST", &dpop_htu(state, "token"), None).parse().unwrap());
+        let request_jkt = request_jkt.map(|jkt| format!("&dpop_jkt={jkt}")).unwrap_or_default();
+        token_request_with_headers(
+            state,
+            headers,
+            &format!("grant_type=authorization_code&code={code}&redirect_uri=http://localhost:8080/cb&client_id=admin-cli&code_verifier=xyz{request_jkt}"),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn token_authorization_code_dpop_binding_requires_matching_proof() {
+        let state = setup_state().await;
+        let key = dpop_key();
+        let thumbprint = issuerd_token::jwk_thumbprint(&key.jwk).unwrap();
+
+        let mismatch = redeem_dpop_bound_code(&state, &key, Some("other-key")).await;
+        assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(extract_json(mismatch).await["error"], "invalid_request");
+
+        let valid = redeem_dpop_bound_code(&state, &key, Some(&thumbprint)).await;
+        assert_eq!(valid.status(), StatusCode::OK);
+        assert_eq!(extract_json(valid).await["token_type"], "DPoP");
+
+        let omitted = redeem_dpop_bound_code(&state, &key, None).await;
+        assert_eq!(omitted.status(), StatusCode::OK);
+
+        let duplicate = token_request_with_headers(
+            &state,
+            axum::http::HeaderMap::new(),
+            "grant_type=authorization_code&code=not-consumed&client_id=admin-cli&dpop_jkt=one&dpop_jkt=two",
+        )
+        .await;
+        assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(extract_json(duplicate).await["error"], "invalid_request");
+        assert!(state.cache.get("auth_code:master:not-consumed").await.unwrap().is_none());
     }
 
     async fn userinfo_get(state: &Arc<ServerState>, headers: axum::http::HeaderMap) -> Response {

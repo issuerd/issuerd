@@ -726,6 +726,7 @@ mod tests {
 
     fn test_pending_auth(client_id: &str, redirect_uri: &str, scope: &[&str]) -> PendingAuthData {
         PendingAuthData {
+            dpop_jkt: None,
             par_request_id: None,
             realm_id: "master".to_string(),
             client_id: client_id.to_string(),

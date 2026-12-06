@@ -5,6 +5,7 @@ Private material is written only to gitignored pki/ and results/ paths.
 """
 
 import base64
+import copy
 import json
 import os
 import re
@@ -111,6 +112,52 @@ def main() -> None:
             "cert": (PKI / f"{name}.crt").read_text(encoding="utf-8"),
             "key": (PKI / f"{name}.key").read_text(encoding="utf-8"),
         }
+    deny_browser = [
+        {
+            "match": "https://op.conformance.test:8443/*",
+            "tasks": [
+                {
+                    "task": "Login",
+                    "optional": True,
+                    "match": "https://op.conformance.test:8443/*execution_id*",
+                    "commands": [
+                        ["text", "id", "username", "conformance-user"],
+                        ["text", "id", "password", "conformance-password"],
+                        ["click", "css", "button[type=submit]"],
+                    ],
+                },
+                {
+                    "task": "Consent",
+                    "optional": True,
+                    "match": "https://op.conformance.test:8443/realms/*/login/consent/*",
+                    "commands": [["click", "css", "button[value=deny]"]],
+                },
+                {
+                    "task": "Verify Complete",
+                    "optional": True,
+                    "match": "https://suite.conformance.test:8443/test/*/callback*",
+                    "commands": [["wait", "id", "submission_complete", 10]],
+                },
+                {"task": "Terminal Page Reached", "match": "*"},
+            ],
+        }
+    ]
+    initial_browser = copy.deepcopy(config["browser"][0])
+    initial_browser["match-limit"] = 1
+    initial_browser["tasks"] = [
+        {
+            "task": "Initial login page observation",
+            "match": "https://op.conformance.test:8443/*execution_id*",
+            "commands": [["wait", "xpath", "//body", 10, "Sign In"]],
+        },
+        {"task": "Terminal Page Reached", "match": "*"},
+    ]
+    config["override"] = {
+        "fapi2-security-profile-final-user-rejects-authentication": {"browser": deny_browser},
+        "fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds": {
+            "browser": [initial_browser, config["browser"][0]],
+        },
+    }
     config["resource"] = {
         "resourceUrl": "https://op.conformance.test:8443/realms/fapi20/protocol/openid-connect/userinfo",
     }
