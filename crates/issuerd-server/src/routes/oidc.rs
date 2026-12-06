@@ -897,6 +897,17 @@ pub(crate) async fn resolve_session_from_cookie(
     Some(session)
 }
 
+fn no_store_auth_response(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+        .headers_mut()
+        .insert(axum::http::header::PRAGMA, axum::http::HeaderValue::from_static("no-cache"));
+    response
+}
+
 pub async fn auth_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
@@ -904,7 +915,7 @@ pub async fn auth_handler(
     headers: axum::http::HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    handle_auth_request(state, realm, ip, headers, params, 1).await
+    no_store_auth_response(handle_auth_request(state, realm, ip, headers, params, 1).await)
 }
 
 /// Production GET wrapper that retains raw-query multiplicity before `Query`
@@ -929,7 +940,9 @@ pub async fn auth_handler_with_resource_count(
         )
         .await;
     }
-    handle_auth_request(state, realm, ip, headers, params, resource_count).await
+    no_store_auth_response(
+        handle_auth_request(state, realm, ip, headers, params, resource_count).await,
+    )
 }
 
 pub async fn auth_handler_post(
@@ -954,7 +967,7 @@ pub async fn auth_handler_post(
     for (k, v) in query_params {
         params.entry(k).or_insert(v);
     }
-    handle_auth_request(state, realm, ip, headers, params, 1).await
+    no_store_auth_response(handle_auth_request(state, realm, ip, headers, params, 1).await)
 }
 
 /// Production POST wrapper covering duplicates across both query and body.
@@ -994,7 +1007,9 @@ pub async fn auth_handler_post_with_resource_count(
     for (k, v) in query_params {
         params.entry(k).or_insert(v);
     }
-    handle_auth_request(state, realm, ip, headers, params, resource_count).await
+    no_store_auth_response(
+        handle_auth_request(state, realm, ip, headers, params, resource_count).await,
+    )
 }
 
 #[instrument(skip(state, headers, params, ip), fields(realm = ?realm))]
@@ -2035,7 +2050,7 @@ pub(crate) async fn mint_authorization_artifacts(
             {
                 Ok(Some(_)) => {}
                 Ok(None) => {
-                    return Err(MintFailure::CodeStore(IssuerdError::InvalidRequest(
+                    return Err(MintFailure::CodeStore(IssuerdError::InvalidRequestUri(
                         "pushed authorization request is expired or already consumed".to_string(),
                     )));
                 }
@@ -7879,6 +7894,21 @@ mod tests {
             "https://op.example.test:8444/iam/realms/master/protocol/openid-connect/token"
         );
         assert!(json["mtls_endpoint_aliases"].get("authorization_endpoint").is_none());
+    }
+
+    #[tokio::test]
+    async fn authorization_responses_disallow_redirect_caching() {
+        let state = setup_state().await;
+        let response = auth_handler(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(None)),
+            axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
+            axum::http::HeaderMap::new(),
+            Query(HashMap::new()),
+        )
+        .await;
+        assert_eq!(response.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers()[axum::http::header::PRAGMA], "no-cache");
     }
 
     #[tokio::test]

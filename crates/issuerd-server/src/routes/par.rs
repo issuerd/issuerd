@@ -392,7 +392,7 @@ pub(crate) async fn resolve_par_params(
     let entry = match state.cache.get(&par_cache_key(&realm.id, request_id)).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
-            reject!(IssuerdError::InvalidRequest(
+            reject!(IssuerdError::InvalidRequestUri(
                 "request_uri is unknown, expired, or already used".into(),
             ));
         }
@@ -467,6 +467,9 @@ async fn par_resolution_error(
         details,
     )
     .await;
+    if let Some(response) = oidc::try_auth_error_redirect(state, realm_name, params, &error).await {
+        return response;
+    }
     if oidc::wants_html(headers) {
         let mut redirect = url::form_urlencoded::Serializer::new(String::new());
         redirect.append_pair("error", error.oauth_error_code().as_ref());
@@ -617,7 +620,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "invalid_request");
+        assert_eq!(json["error"], "invalid_request_uri");
     }
 
     #[tokio::test]
@@ -777,6 +780,39 @@ mod tests {
             .await;
             assert!(result.is_err(), "{key} mismatch must be rejected");
         }
+    }
+
+    #[tokio::test]
+    async fn unknown_request_uri_returns_protocol_error_to_registered_redirect() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("https://client.example/callback").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let params = HashMap::from([
+            ("client_id".to_string(), client.client_id.to_string()),
+            ("request_uri".to_string(), format!("{PAR_REQUEST_URI_PREFIX}missing")),
+            ("redirect_uri".to_string(), "https://client.example/callback".to_string()),
+            ("state".to_string(), "expected-state".to_string()),
+        ]);
+        let response = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &axum::http::HeaderMap::new(),
+            params,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response.headers().get(axum::http::header::LOCATION).unwrap();
+        let location = url::Url::parse(location.to_str().unwrap()).unwrap();
+        let query: HashMap<_, _> = location.query_pairs().into_owned().collect();
+        assert_eq!(query.get("error").map(String::as_str), Some("invalid_request_uri"));
+        assert_eq!(query.get("state").map(String::as_str), Some("expected-state"));
     }
 
     #[tokio::test]
