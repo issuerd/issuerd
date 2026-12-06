@@ -120,11 +120,7 @@ def main() -> None:
                     "task": "Login",
                     "optional": True,
                     "match": "https://op.conformance.test:8443/*execution_id*",
-                    "commands": [
-                        ["text", "id", "username", "conformance-user"],
-                        ["text", "id", "password", "conformance-password"],
-                        ["click", "css", "button[type=submit]"],
-                    ],
+                    "commands": [["click", "css", "button[name=cancel]"]],
                 },
                 {
                     "task": "Consent",
