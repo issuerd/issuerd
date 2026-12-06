@@ -85,6 +85,7 @@ def main() -> None:
                 "default_scopes": ["openid", "offline_access", "profile"],
                 "optional_scopes": [],
                 "standard_flow_enabled": True,
+                "consent_required": True,
                 "implicit_flow_enabled": False,
                 "direct_access_grants_enabled": False,
                 "service_accounts_enabled": True,

@@ -239,6 +239,10 @@ pub async fn par_handler_with_certificate(
     ) {
         return par_endpoint_error(&e);
     }
+    // RFC 9449 §10: a PAR proof alone also binds the authorization code.
+    if let Some(jkt) = dpop_jkt {
+        params.entry("dpop_jkt".to_string()).or_insert(jkt);
+    }
 
     // RFC 9126 §2.1 rule 3: validate the pushed request as an authorization
     // request. It is validated again when consumed (§7.4), so a policy change
@@ -688,6 +692,42 @@ mod tests {
             let body = axum::body::to_bytes(accepted.into_body(), usize::MAX).await.unwrap();
             panic!("matching DPoP PAR rejected: {}", String::from_utf8_lossy(&body));
         }
+    }
+
+    #[tokio::test]
+    async fn par_proof_without_explicit_jkt_binds_the_stored_request() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.public_client = true;
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("http://localhost:8080/cb").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let (proof, thumbprint) = dpop_proof(&state);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("dpop", proof.parse().unwrap());
+        let body = format!(
+            "client_id=client1&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fcb&response_type=code&scope=openid&code_challenge={}&code_challenge_method=S256",
+            "a".repeat(43),
+        );
+        let response = par_handler(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers,
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let request_uri = body["request_uri"].as_str().unwrap();
+        let request_id = request_uri.strip_prefix(PAR_REQUEST_URI_PREFIX).unwrap();
+        let stored = state.cache.get(&par_cache_key(&realm.id, request_id)).await.unwrap().unwrap();
+        let stored: ParData = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(stored.params.get("dpop_jkt"), Some(&thumbprint));
     }
 
     #[tokio::test]

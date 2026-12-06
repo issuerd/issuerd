@@ -3,9 +3,8 @@
 //
 // DPoP (RFC 9449) endpoint wiring: header extraction, jti replay cache, cnf.jkt binding.
 
-//! DPoP (RFC 9449) endpoint wiring (DPoP chosen over mTLS: it is pure
-//! HTTP-header machinery, testable in-process, and needs no TLS termination
-//! contract).
+//! DPoP (RFC 9449) endpoint wiring. Proof validation is independent of the
+//! direct-TLS certificate authentication and certificate-binding in `mtls`.
 //!
 //! Proof validation itself is pure and lives in [`issuerd_token::dpop`]; this
 //! module adds the stateful parts:

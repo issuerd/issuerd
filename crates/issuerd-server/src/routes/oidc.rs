@@ -17264,6 +17264,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn auth_code_from_pending_preserves_dpop_binding() {
+        let mut pending = pending_code_flow();
+        pending.dpop_jkt = Some("proof-thumbprint".to_string());
+        let code = AuthCodeData::from_pending(
+            &pending,
+            &UserId::new("admin").unwrap(),
+            &SessionId::new("session-1").unwrap(),
+            issuerd_core::Timestamp::now(),
+        );
+        assert_eq!(code.dpop_jkt.as_deref(), Some("proof-thumbprint"));
+    }
+
     #[tokio::test]
     async fn par_reference_is_consumed_when_the_authorization_code_is_stored() {
         let state = setup_state().await;
