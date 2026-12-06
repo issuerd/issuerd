@@ -1929,6 +1929,7 @@ mod tests {
 
     fn pending_auth_data(realm_id: &RealmId, flow_id: &str) -> PendingAuthData {
         PendingAuthData {
+            par_request_id: None,
             realm_id: realm_id.0.clone(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),

@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **PAR request references.** Accept OIDC-required authorization parameters repeated alongside `request_uri` only when every value exactly matches the pushed request. Unknown or differing values remain rejected instead of overriding the stored request.
+- **PAR request references.** Accept OIDC-required authorization parameters repeated alongside `request_uri` only when every value exactly matches the pushed request. Unknown or differing values remain rejected instead of overriding the stored request. Keep the pushed reference available for browser preloads until the flow issues its authorization code, then consume it, matching FAPI 2.0 Security Profile Final §5.3.2.2 Note 3. Self-signed mTLS mode no longer sends CA-only issuer hints that can suppress the client certificate; exact registered certificate/JWK identity is still required.
 
 ### Changed
 

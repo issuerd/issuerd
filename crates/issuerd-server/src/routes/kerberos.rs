@@ -479,6 +479,7 @@ async fn handle_spnego_with_count(
                 };
                 let prompt_none = prompt.contains(&issuerd_protocol::authorization::Prompt::None);
                 let pending = super::oidc::PendingAuthData {
+                    par_request_id: None,
                     realm_id: realm_id.0.clone(),
                     client_id: client.client_id.to_string(),
                     redirect_uri: redirect_uri_str.clone(),

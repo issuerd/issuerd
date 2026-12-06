@@ -385,12 +385,11 @@ pub(crate) async fn resolve_par_params(
         reject!(IssuerdError::InvalidRequest("malformed request_uri".into()));
     }
 
-    // Atomic consume: a request_uri is single-use (RFC 9126 §7.3; stricter
-    // than the RFC's browser-reload allowance — FAPI requires reuse
-    // rejection). Unknown, expired, and already-used references are
-    // indistinguishable: all are invalid (an expired request_uri MUST be
-    // rejected, §4).
-    let entry = match state.cache.get_and_delete(&par_cache_key(&realm.id, request_id)).await {
+    // Browser preloads may revisit the authorization endpoint before login.
+    // Consume the reference only when the flow issues an authorization code,
+    // as recommended by FAPI 2.0 Security Profile Final §5.3.2.2 Note 3.
+    // Unknown, expired, and already-consumed references are indistinguishable.
+    let entry = match state.cache.get(&par_cache_key(&realm.id, request_id)).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
             reject!(IssuerdError::InvalidRequest(
@@ -781,7 +780,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn consume_is_single_use() {
+    async fn reuse_before_code_issuance_preserves_reference() {
         let cfg = ServerConfig::default();
         let state = Arc::new(ServerState::from_config(&cfg).await.unwrap());
         let realm = state.resolve_realm("master").await.unwrap().unwrap();
@@ -832,7 +831,23 @@ mod tests {
             make_params(),
         )
         .await;
-        assert!(second.is_err());
+        assert!(second.is_ok(), "the same PAR must survive a browser preload");
+        state
+            .cache
+            .get_and_delete(&par_cache_key(&realm.id, request_id))
+            .await
+            .unwrap()
+            .expect("completion consumes the PAR reference");
+        let after_completion = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &ip,
+            &axum::http::HeaderMap::new(),
+            make_params(),
+        )
+        .await;
+        assert!(after_completion.is_err());
     }
 
     #[tokio::test]

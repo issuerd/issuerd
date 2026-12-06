@@ -1773,6 +1773,7 @@ pub(crate) mod tests {
         let user_id = issuerd_core::UserId::new("admin").unwrap();
         let session_id = issuerd_core::SessionId::new(issuerd_core::utils::generate_id()).unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: realm_id.0.clone(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/admin/console/callback".to_string(),
@@ -2026,6 +2027,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2117,6 +2119,7 @@ pub(crate) mod tests {
 
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2192,6 +2195,7 @@ pub(crate) mod tests {
 
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2270,6 +2274,7 @@ pub(crate) mod tests {
         let state = Arc::new(ServerState::from_config(&config).await.unwrap());
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2344,6 +2349,7 @@ pub(crate) mod tests {
         // Browser-facing flow id is random and distinct from the resume stage id.
         let flow_id = issuerd_core::utils::generate_id();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2432,6 +2438,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2502,6 +2509,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2625,6 +2633,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -2688,6 +2697,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3034,6 +3044,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3101,6 +3112,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3168,6 +3180,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3256,6 +3269,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3516,6 +3530,7 @@ pub(crate) mod tests {
 
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3761,6 +3776,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("unknown-stage").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3826,6 +3842,7 @@ pub(crate) mod tests {
         let realm_id = issuerd_core::RealmId::new("master").unwrap();
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -3955,6 +3972,7 @@ pub(crate) mod tests {
         let state = setup_state().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/callback".to_string(),
@@ -4281,6 +4299,7 @@ pub(crate) mod tests {
 
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -4413,6 +4432,7 @@ pub(crate) mod tests {
 
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -4494,6 +4514,7 @@ pub(crate) mod tests {
 
         let execution_id = FlowStageId::new("cookie-auth").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -4561,6 +4582,7 @@ pub(crate) mod tests {
         let state = state_with_empty_jwks().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -4628,6 +4650,7 @@ pub(crate) mod tests {
         let state = state_with_empty_jwks().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -4695,6 +4718,7 @@ pub(crate) mod tests {
         let state = state_with_empty_jwks().await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -4887,6 +4911,7 @@ pub(crate) mod tests {
         let state = state_for_mock_token(true, false).await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),
@@ -4954,6 +4979,7 @@ pub(crate) mod tests {
         let state = state_for_mock_token(true, false).await;
         let execution_id = FlowStageId::new("username-password").unwrap();
         let pending = crate::routes::oidc::PendingAuthData {
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),

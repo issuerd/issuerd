@@ -528,6 +528,9 @@ pub struct PendingAuthData {
     /// authorization code.
     #[serde(default)]
     pub resource: Option<String>,
+    /// PAR reference to consume when this flow successfully issues a code.
+    #[serde(default)]
+    pub par_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1034,6 +1037,10 @@ async fn handle_auth_request(
     // PAR (RFC 9126): a `request_uri` reference resolves into the
     // stored pushed authorization request before normal parsing; the realm's
     // require-PAR policy is enforced when no `request_uri` is present.
+    let par_request_id = params
+        .get("request_uri")
+        .and_then(|uri| uri.strip_prefix(crate::routes::par::PAR_REQUEST_URI_PREFIX))
+        .map(str::to_string);
     let (params, used_par) = match crate::routes::par::resolve_par_params(
         &state,
         &realm,
@@ -1047,6 +1054,7 @@ async fn handle_auth_request(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let par_request_id = used_par.then_some(par_request_id).flatten();
 
     // JAR (RFC 9101): a signed Request Object carries the
     // authorization request — inline via `request`, or by reference via a
@@ -1616,6 +1624,7 @@ async fn handle_auth_request(
             // into the required-action continuation before issuing anything.
             if !result.required_actions.is_empty() {
                 let pending = PendingAuthData {
+                    par_request_id: par_request_id.clone(),
                     realm_id: realm_id.0.clone(),
                     client_id: auth_req.client_id.to_string(),
                     redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1683,6 +1692,7 @@ async fn handle_auth_request(
             // any session/code issuance — until the user grants the scopes.
             let prompt_consent = auth_req.prompt.contains(&Prompt::Consent);
             let pending = PendingAuthData {
+                par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
                 redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1791,6 +1801,7 @@ async fn handle_auth_request(
             // stays inside the stored entry as the resume position only.
             let flow_id = issuerd_core::utils::generate_id();
             let pending = PendingAuthData {
+                par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
                 redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1888,6 +1899,7 @@ async fn handle_auth_request(
                 .unwrap_or_else(|| FlowStageId::new("username-password").unwrap());
             let flow_id = issuerd_core::utils::generate_id();
             let pending = PendingAuthData {
+                par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
                 redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1974,6 +1986,7 @@ pub(crate) struct AuthorizationArtifacts {
 /// Minting failure with the stage attached, so callers keep their distinct
 /// error surfaces (a failed code persist is `temporarily_unavailable` via
 /// `auth_code_store_failure`; token-issuance failures are a plain 500).
+#[derive(Debug)]
 pub(crate) enum MintFailure {
     CodeStore(IssuerdError),
     Issuance(IssuerdError),
@@ -2014,6 +2027,21 @@ pub(crate) async fn mint_authorization_artifacts(
 
     // The code leg (code-bearing types): persist the authorization code.
     let code = if response_type.has_code() {
+        if let Some(request_id) = pending.par_request_id.as_deref() {
+            match state
+                .cache
+                .get_and_delete(&crate::routes::par::par_cache_key(&realm.id, request_id))
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(MintFailure::CodeStore(IssuerdError::InvalidRequest(
+                        "pushed authorization request is expired or already consumed".to_string(),
+                    )));
+                }
+                Err(e) => return Err(MintFailure::CodeStore(e)),
+            }
+        }
         let code = issuerd_core::utils::generate_id();
         let code_data = AuthCodeData::from_pending(pending, &user.id, session_id, auth_time);
         store_auth_code(&state.cache, &code, &code_data, state.config.oauth.auth_code_ttl(realm))
@@ -4165,20 +4193,21 @@ async fn token_handler_inner_with_certificate(
             // Confidential FAPI clients may rotate their DPoP proof key at
             // refresh. Keep that key on the new access token, not the refresh
             // token, so an obsolete proof cannot block recovery of the grant.
+            let refresh_confirmation = confirmation_for_refresh(
+                &realm,
+                dpop_jkt.as_deref(),
+                bind_certificate_thumbprint.as_deref(),
+            );
             let refresh_token = match state
                 .token_manager
-                .issue_refresh_token_with_resource(
+                .issue_refresh_token_with_resource_and_confirmation(
                     &user,
                     &client,
                     &realm,
                     &token_session_id,
                     scope.as_slice(),
                     offline,
-                    if crate::fapi::enabled(&realm) {
-                        None
-                    } else {
-                        dpop_jkt.as_deref()
-                    },
+                    refresh_confirmation,
                     // The refresh token carries the granted (not narrowed)
                     // details: narrowing at redemption only restricts the
                     // access token (RFC 9396 §6.1).
@@ -5592,6 +5621,26 @@ async fn refresh_replay_response(
     )
     .await;
     (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_grant"}))).into_response()
+}
+
+fn confirmation_for_refresh(
+    realm: &Realm,
+    dpop_jkt: Option<&str>,
+    certificate_thumbprint: Option<&str>,
+) -> Option<issuerd_core::ConfirmationClaim> {
+    if certificate_thumbprint.is_some() {
+        Some(issuerd_core::ConfirmationClaim {
+            jkt: dpop_jkt.unwrap_or_default().to_string(),
+            x5t_s256: certificate_thumbprint.map(str::to_string),
+        })
+    } else if crate::fapi::enabled(realm) {
+        None
+    } else {
+        dpop_jkt.map(|jkt| issuerd_core::ConfirmationClaim {
+            jkt: jkt.to_string(),
+            x5t_s256: None,
+        })
+    }
 }
 
 fn verify_pkce(verifier: &str, challenge: &str, method: Option<PkceCodeChallengeMethod>) -> bool {
@@ -17137,7 +17186,49 @@ mod tests {
             response_mode: None,
             authorization_details: None,
             resource: None,
+            par_request_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn par_reference_is_consumed_when_the_authorization_code_is_stored() {
+        let state = setup_state().await;
+        let (realm, client, user) = sso_login_fixtures(&state).await;
+        let request_id = "par-pending-code";
+        let data = crate::routes::par::ParData {
+            client_id: client.client_id.to_string(),
+            params: HashMap::new(),
+        };
+        state
+            .cache
+            .set(
+                &crate::routes::par::par_cache_key(&realm.id, request_id),
+                serde_json::to_vec(&data).unwrap(),
+                Some(std::time::Duration::from_secs(90)),
+            )
+            .await
+            .unwrap();
+        let mut pending = pending_code_flow();
+        pending.par_request_id = Some(request_id.to_string());
+        let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
+        let artifacts = mint_authorization_artifacts(
+            &state,
+            &realm,
+            &client,
+            &user,
+            &pending,
+            &session_id,
+            issuerd_core::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+        assert!(artifacts.code.is_some());
+        assert!(state
+            .cache
+            .get(&crate::routes::par::par_cache_key(&realm.id, request_id))
+            .await
+            .unwrap()
+            .is_none());
     }
 
     fn make_session(
@@ -19260,6 +19351,28 @@ mod tests {
         )
         .await;
         assert_eq!(userinfo.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn refresh_confirmation_keeps_legacy_dpop_and_certificate_bindings_distinct() {
+        let legacy = confirmation_for_refresh(&Realm::default(), Some("dpop-key"), None).unwrap();
+        assert_eq!(legacy.jkt, "dpop-key");
+        assert_eq!(legacy.x5t_s256, None);
+        let mtls = confirmation_for_refresh(&Realm::default(), None, Some("certificate")).unwrap();
+        assert!(mtls.jkt.is_empty());
+        assert_eq!(mtls.x5t_s256.as_deref(), Some("certificate"));
+        let both =
+            confirmation_for_refresh(&Realm::default(), Some("dpop-key"), Some("certificate"))
+                .unwrap();
+        assert_eq!(both.jkt, "dpop-key");
+        assert_eq!(both.x5t_s256.as_deref(), Some("certificate"));
+        let mut fapi_realm = Realm::default();
+        fapi_realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        assert!(confirmation_for_refresh(&fapi_realm, Some("old-dpop-key"), None).is_none());
+        assert!(confirmation_for_refresh(&fapi_realm, None, Some("certificate")).is_some());
     }
 
     #[tokio::test]

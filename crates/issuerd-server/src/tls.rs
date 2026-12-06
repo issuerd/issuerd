@@ -109,7 +109,10 @@ impl ClientCertVerifier for SelfSignedClientCertificateVerifier {
     }
 
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
-        self.signature_verifier.root_hint_subjects()
+        // Self-signed clients cannot satisfy a CA-only issuer hint. Returning
+        // no hints lets them present a certificate; client authentication
+        // subsequently requires the exact registered certificate and key.
+        &[]
     }
 
     fn verify_client_cert(
@@ -547,6 +550,33 @@ dFcIqMAzpOkimvpP+woP1vaU
             mtls_alias: None,
         });
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn self_signed_verifier_does_not_restrict_client_issuers_to_the_ca_hint() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let fixture = TlsFixture::new();
+        let ca_path = fixture.directory.join("ca.pem").to_string_lossy().into_owned();
+        let self_signed = client_verifier(
+            &MtlsConfig {
+                client_ca_path: ca_path.clone(),
+                mode: MtlsMode::Required,
+                allow_self_signed: true,
+            },
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .unwrap();
+        assert!(self_signed.root_hint_subjects().is_empty());
+        let pki = client_verifier(
+            &MtlsConfig {
+                client_ca_path: ca_path,
+                mode: MtlsMode::Required,
+                allow_self_signed: false,
+            },
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .unwrap();
+        assert!(!pki.root_hint_subjects().is_empty());
     }
 
     #[test]
