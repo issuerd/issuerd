@@ -4770,11 +4770,13 @@ async fn token_handler_inner_with_certificate(
             // be redeemed together with a proof from the same key, and the
             // rotated tokens keep the binding ("slide"). An unbound token
             // presented with a valid proof becomes bound going forward.
-            let dpop_jkt: Option<String> = match (
-                validated.claims.cnf.as_ref().map(|c| &c.jkt),
-                dpop_jkt,
-            ) {
-                (Some(bound), Some(proof)) if bound == &proof => Some(proof),
+            // An empty `jkt` is the legacy representation of a
+            // certificate-only confirmation, not a DPoP binding.
+            let bound_jkt = validated.claims.cnf.as_ref().and_then(|confirmation| {
+                (!confirmation.jkt.is_empty()).then_some(confirmation.jkt.as_str())
+            });
+            let dpop_jkt: Option<String> = match (bound_jkt, dpop_jkt) {
+                (Some(bound), Some(proof)) if bound == proof => Some(proof),
                 (Some(_), Some(_)) => {
                     warn!(realm = %realm_id, client_id = %client.log_label(), "DPoP proof key does not match the refresh token binding");
                     return (
@@ -18606,22 +18608,15 @@ mod tests {
         assert_eq!(json["sub"], "admin");
     }
 
-    #[tokio::test]
-    async fn mtls_client_auth_and_dpop_can_bind_the_same_token() {
+    fn certificate_client(
+        id: &str,
+        identifier: &str,
+    ) -> (issuerd_core::Client, rcgen::Certificate) {
         use base64::Engine as _;
-
-        let state = setup_state().await;
-        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
-        realm.attributes.insert(
-            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
-            "security-profile".to_string(),
-        );
-        state.storage.update_realm(&realm).await.unwrap();
-        state.cache.delete("realm-by-name:master").await.unwrap();
 
         let (_ca, issuer) = crate::tls::tests::certificate_authority();
         let (certificate, _certificate_key) = crate::tls::tests::client_certificate(&issuer, false);
-        let mut client = confidential_client("mixed-client-uuid", "mixed-client", "unused");
+        let mut client = confidential_client(id, identifier, "unused");
         client.client_authenticator_type = ClientAuthenticatorType::ClientX509;
         client.secret = None;
         client.service_accounts_enabled = true;
@@ -18646,6 +18641,38 @@ mod tests {
             ("use.jwks.string".to_string(), "true".to_string()),
             ("jwks.string".to_string(), serde_json::json!({"keys": [jwk]}).to_string()),
         ]);
+        (client, certificate)
+    }
+
+    async fn token_request_with_certificate(
+        state: &Arc<ServerState>,
+        headers: axum::http::HeaderMap,
+        info: Arc<axum_server::tls::TlsInfo>,
+        body: &str,
+    ) -> Response {
+        token_handler_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
+            headers,
+            Some(axum::extract::Extension(info)),
+            body.to_string(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn mtls_client_auth_and_dpop_can_bind_the_same_token() {
+        let state = setup_state().await;
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state.cache.delete("realm-by-name:master").await.unwrap();
+
+        let (client, certificate) = certificate_client("mixed-client-uuid", "mixed-client");
         state.storage.create_client(&realm.id, &client).await.unwrap();
 
         let key = dpop_key();
@@ -18714,6 +18741,71 @@ mod tests {
         )
         .await;
         assert_eq!(accepted.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn mtls_only_refresh_does_not_require_a_dpop_proof() {
+        let state = setup_state().await;
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state.cache.delete("realm-by-name:master").await.unwrap();
+        let (client, certificate) = certificate_client("mtls-refresh-uuid", "mtls-refresh-client");
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let user = issuerd_core::service_account::ensure_service_account_user(
+            state.storage.as_ref(),
+            &realm.id,
+            &client,
+        )
+        .await
+        .unwrap();
+        let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
+        let session = make_session(&realm.id, &session_id, &user, false, Vec::new());
+        state.storage.create_user_session(&realm.id, &session).await.unwrap();
+        let thumbprint = crate::mtls::certificate_thumbprint_sha256(certificate.der());
+        let confirmation = confirmation_for_refresh(&realm, None, Some(&thumbprint));
+        let refresh = state
+            .token_manager
+            .issue_refresh_token_with_resource_and_confirmation(
+                &user,
+                &client,
+                &realm,
+                &session_id,
+                &["openid".to_string()],
+                false,
+                confirmation,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(refresh.claims.cnf.as_ref().unwrap().jkt.is_empty());
+
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let response = token_request_with_certificate(
+            &state,
+            axum::http::HeaderMap::new(),
+            Arc::new(info),
+            &format!(
+                "grant_type=refresh_token&refresh_token={}&client_id=mtls-refresh-client",
+                refresh.token
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let tokens = extract_json(response).await;
+        assert_eq!(tokens["token_type"], "Bearer");
+        let validated = state
+            .token_service
+            .validate_access_token(tokens["access_token"].as_str().unwrap())
+            .unwrap();
+        let confirmation = validated.claims.cnf.unwrap();
+        assert!(confirmation.jkt.is_empty());
+        assert_eq!(confirmation.x5t_s256.as_deref(), Some(thumbprint.as_str()));
     }
 
     // -- Consumed-entry revalidation (read/consume race) --------------------
