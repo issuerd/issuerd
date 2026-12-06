@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **TLS client-verification foundations.** Add opt-in optional or required client-certificate verification for direct TLS listeners, with CA-chain validation and a separate self-signed certificate parsing mode. Existing TLS configurations do not request client certificates. Client identity binding and OAuth endpoint integration are implemented separately.
+
 ### Changed
 
 - **Rust build toolchain.** Pin local development, CI, release, cross-compilation, and Docker builds to Rust 1.100.1, remove unused workspace and crate dependency declarations reported by the new Cargo, and scope the SPNEGO `base64` dependency to Unix builds. The workspace MSRV remains Rust 1.95.

@@ -3,31 +3,146 @@
 //
 // TLS configuration loading from PEM files (rustls ServerConfig, TLS 1.2+).
 
-use rustls::ServerConfig as RustlsServerConfig;
+use rustls::crypto::CryptoProvider;
+use std::fmt;
+use std::sync::Arc;
+
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::server::{ParsedCertificate, WebPkiClientVerifier};
+use rustls::{
+    CertificateError, DigitallySignedStruct, DistinguishedName, Error, RootCertStore,
+    ServerConfig as RustlsServerConfig, SignatureScheme,
+};
 use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
+
+use crate::config::{MtlsConfig, MtlsMode, TlsConfig};
 
 /// Load TLS configuration from PEM files.
 pub fn load_tls_config(
     cert_path: &str,
     key_path: &str,
 ) -> Result<RustlsServerConfig, rustls::Error> {
-    let cert_chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
-        .map_err(|e| {
-            rustls::Error::General(format!("failed to read certificate file '{cert_path}': {e}"))
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| rustls::Error::General(format!("failed to parse certificate: {e}")))?;
+    load_tls_config_for_server(&TlsConfig {
+        cert_path: cert_path.to_string(),
+        key_path: key_path.to_string(),
+        mtls: None,
+    })
+}
 
-    let key = PrivateKeyDer::from_pem_file(key_path).map_err(|e| {
-        rustls::Error::General(format!("failed to read private key file '{key_path}': {e}"))
+/// Load server TLS and optional client-certificate verification from configuration.
+pub fn load_tls_config_for_server(config: &TlsConfig) -> Result<RustlsServerConfig, rustls::Error> {
+    let cert_chain = load_certificates(&config.cert_path)?;
+    let key = PrivateKeyDer::from_pem_file(&config.key_path).map_err(|e| {
+        Error::General(format!("failed to read private key file '{}': {e}", config.key_path))
     })?;
 
-    // Explicitly restrict to TLS 1.2+ (rustls defaults already do this,
-    // but we make it explicit for security audit compliance).
-    RustlsServerConfig::builder_with_protocol_versions(rustls::DEFAULT_VERSIONS)
-        .with_no_client_auth()
-        .with_single_cert(cert_chain, key)
+    let builder = RustlsServerConfig::builder_with_protocol_versions(rustls::DEFAULT_VERSIONS);
+    let provider = builder.crypto_provider().clone();
+    let builder = match config.mtls.as_ref() {
+        Some(mtls) => builder.with_client_cert_verifier(client_verifier(mtls, provider)?),
+        None => builder.with_no_client_auth(),
+    };
+    builder.with_single_cert(cert_chain, key)
+}
+
+fn load_certificates(path: &str) -> Result<Vec<CertificateDer<'static>>, Error> {
+    CertificateDer::pem_file_iter(path)
+        .map_err(|e| Error::General(format!("failed to read certificate file '{path}': {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Error::General(format!("failed to parse certificate: {e}")))
+}
+
+fn client_verifier(
+    config: &MtlsConfig,
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<dyn ClientCertVerifier>, Error> {
+    if config.client_ca_path.is_empty() {
+        return Err(Error::General("mTLS requires a non-empty client_ca_path".to_string()));
+    }
+    let mut roots = RootCertStore::empty();
+    for certificate in load_certificates(&config.client_ca_path)? {
+        roots
+            .add(certificate)
+            .map_err(|e| Error::General(format!("failed to add client CA certificate: {e}")))?;
+    }
+    if roots.is_empty() {
+        return Err(Error::General("mTLS client CA file contains no certificates".to_string()));
+    }
+
+    let builder = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+    let builder = match config.mode {
+        MtlsMode::Optional => builder.allow_unauthenticated(),
+        MtlsMode::Required => builder,
+    };
+    let verifier = builder.build().map_err(|e| {
+        Error::General(format!("failed to configure client certificate verifier: {e}"))
+    })?;
+    if config.allow_self_signed {
+        Ok(Arc::new(SelfSignedClientCertificateVerifier {
+            signature_verifier: verifier,
+            required: config.mode == MtlsMode::Required,
+        }))
+    } else {
+        Ok(verifier)
+    }
+}
+
+struct SelfSignedClientCertificateVerifier {
+    signature_verifier: Arc<dyn ClientCertVerifier>,
+    required: bool,
+}
+
+impl fmt::Debug for SelfSignedClientCertificateVerifier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SelfSignedClientCertificateVerifier")
+            .field("required", &self.required)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClientCertVerifier for SelfSignedClientCertificateVerifier {
+    fn client_auth_mandatory(&self) -> bool {
+        self.required
+    }
+
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.signature_verifier.root_hint_subjects()
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        ParsedCertificate::try_from(end_entity)
+            .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        self.signature_verifier.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, Error> {
+        self.signature_verifier.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.signature_verifier.supported_verify_schemes()
+    }
 }
 
 #[cfg(test)]
@@ -196,5 +311,248 @@ dFcIqMAzpOkimvpP+woP1vaU
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        KeyUsagePurpose,
+    };
+    use rustls::ClientConfig;
+    use rustls_pki_types::{PrivatePkcs8KeyDer, ServerName};
+    use time::{Duration, OffsetDateTime};
+    use tokio::net::TcpListener;
+    use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+    fn certificate_authority() -> (rcgen::Certificate, Issuer<'static, KeyPair>) {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate().unwrap();
+        let certificate = params.self_signed(&key).unwrap();
+        (certificate, Issuer::new(params, key))
+    }
+
+    fn client_certificate(
+        issuer: &Issuer<'_, KeyPair>,
+        expired: bool,
+    ) -> (rcgen::Certificate, KeyPair) {
+        let mut params = CertificateParams::default();
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        if expired {
+            params.not_before = OffsetDateTime::now_utc() - Duration::days(2);
+            params.not_after = OffsetDateTime::now_utc() - Duration::days(1);
+        }
+        let key = KeyPair::generate().unwrap();
+        let certificate = params.signed_by(&key, issuer).unwrap();
+        (certificate, key)
+    }
+
+    async fn handshake(
+        config: RustlsServerConfig,
+        ca: &rcgen::Certificate,
+        client: Option<(rcgen::Certificate, KeyPair)>,
+    ) -> Result<(), String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let stream = acceptor.accept(stream).await?;
+            drop(stream);
+            Ok::<(), std::io::Error>(())
+        });
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let builder =
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+                .unwrap()
+                .with_root_certificates(roots);
+        let client_config = match client {
+            Some((certificate, key)) => builder
+                .with_client_auth_cert(
+                    vec![certificate.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+                )
+                .unwrap(),
+            None => builder.with_no_client_auth(),
+        };
+        let connector = TlsConnector::from(Arc::new(client_config));
+        let client = async {
+            let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let name = ServerName::try_from("localhost").unwrap();
+            let stream = connector.connect(name, stream).await?;
+            drop(stream);
+            Ok::<(), std::io::Error>(())
+        };
+        let (server, client) = tokio::join!(server, client);
+        let server = server.unwrap().map_err(|error| format!("server: {error}"));
+        let client = client.map_err(|error| format!("client: {error}"));
+        match (server, client) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(server), Ok(())) => Err(server),
+            (Ok(()), Err(client)) => Err(client),
+            (Err(server), Err(client)) => Err(format!("{server}; {client}")),
+        }
+    }
+
+    struct TlsFixture {
+        directory: std::path::PathBuf,
+        ca: rcgen::Certificate,
+        issuer: Issuer<'static, KeyPair>,
+    }
+
+    impl TlsFixture {
+        fn new() -> Self {
+            let (ca, issuer) = certificate_authority();
+            let server_key = KeyPair::generate().unwrap();
+            let server_params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+            let server = server_params.signed_by(&server_key, &issuer).unwrap();
+            let directory = std::env::temp_dir()
+                .join(format!("issuerd_server_mtls_test_{}", issuerd_core::utils::generate_id()));
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join("server.pem"), server.pem()).unwrap();
+            fs::write(directory.join("server.key"), server_key.serialize_pem()).unwrap();
+            fs::write(directory.join("ca.pem"), ca.pem()).unwrap();
+            Self {
+                directory,
+                ca,
+                issuer,
+            }
+        }
+
+        fn config(&self, mode: MtlsMode, allow_self_signed: bool) -> RustlsServerConfig {
+            load_tls_config_for_server(&TlsConfig {
+                cert_path: self.directory.join("server.pem").to_string_lossy().into_owned(),
+                key_path: self.directory.join("server.key").to_string_lossy().into_owned(),
+                mtls: Some(MtlsConfig {
+                    client_ca_path: self.directory.join("ca.pem").to_string_lossy().into_owned(),
+                    mode,
+                    allow_self_signed,
+                }),
+            })
+            .unwrap()
+        }
+    }
+
+    impl Drop for TlsFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    #[test]
+    fn certificate_chain_fixture_is_valid() {
+        let (ca, issuer) = certificate_authority();
+        let key = KeyPair::generate().unwrap();
+        let params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let certificate = params.signed_by(&key, &issuer).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let certificate = ParsedCertificate::try_from(certificate.der()).unwrap();
+        rustls::client::verify_server_cert_signed_by_trust_anchor(
+            &certificate,
+            &roots,
+            &[],
+            UnixTime::now(),
+            rustls::crypto::ring::default_provider().signature_verification_algorithms.all,
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn required_pki_mtls_accepts_valid_client_and_rejects_missing_or_wrong_ca() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let fixture = TlsFixture::new();
+        let (certificate, key) = client_certificate(&fixture.issuer, false);
+        let mut roots = RootCertStore::empty();
+        roots.add(fixture.ca.der().clone()).unwrap();
+        let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build().unwrap();
+        verifier.verify_client_cert(certificate.der(), &[], UnixTime::now()).unwrap();
+        handshake(fixture.config(MtlsMode::Required, false), &fixture.ca, None)
+            .await
+            .unwrap_err();
+        handshake(fixture.config(MtlsMode::Required, false), &fixture.ca, Some((certificate, key)))
+            .await
+            .unwrap();
+        let (_, wrong_issuer) = certificate_authority();
+        handshake(
+            fixture.config(MtlsMode::Required, false),
+            &fixture.ca,
+            Some(client_certificate(&wrong_issuer, false)),
+        )
+        .await
+        .unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn optional_and_self_signed_modes_have_distinct_verification() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let fixture = TlsFixture::new();
+        handshake(fixture.config(MtlsMode::Optional, false), &fixture.ca, None)
+            .await
+            .unwrap();
+        let self_signed = rcgen::generate_simple_self_signed(Vec::<String>::new()).unwrap();
+        let client_key = KeyPair::try_from(self_signed.signing_key.serialize_der()).unwrap();
+        handshake(
+            fixture.config(MtlsMode::Required, false),
+            &fixture.ca,
+            Some((self_signed.cert, client_key)),
+        )
+        .await
+        .unwrap_err();
+        let self_signed = rcgen::generate_simple_self_signed(Vec::<String>::new()).unwrap();
+        let client_key = KeyPair::try_from(self_signed.signing_key.serialize_der()).unwrap();
+        handshake(
+            fixture.config(MtlsMode::Required, true),
+            &fixture.ca,
+            Some((self_signed.cert, client_key)),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pki_mtls_rejects_expired_client_certificate() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let fixture = TlsFixture::new();
+        handshake(
+            fixture.config(MtlsMode::Required, false),
+            &fixture.ca,
+            Some(client_certificate(&fixture.issuer, true)),
+        )
+        .await
+        .unwrap_err();
+    }
+
+    #[test]
+    fn mtls_requires_a_client_ca_file() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let fixture = TlsFixture::new();
+        let result = load_tls_config_for_server(&TlsConfig {
+            cert_path: fixture.directory.join("server.pem").to_string_lossy().into_owned(),
+            key_path: fixture.directory.join("server.key").to_string_lossy().into_owned(),
+            mtls: Some(MtlsConfig {
+                client_ca_path: String::new(),
+                mode: MtlsMode::Required,
+                allow_self_signed: false,
+            }),
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn self_signed_verifier_rejects_malformed_certificate() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let verifier = SelfSignedClientCertificateVerifier {
+            signature_verifier: WebPkiClientVerifier::no_client_auth(),
+            required: true,
+        };
+        let result = verifier.verify_client_cert(
+            &CertificateDer::from(vec![0x30, 0x00]),
+            &[],
+            UnixTime::now(),
+        );
+        assert!(matches!(result, Err(Error::InvalidCertificate(CertificateError::BadEncoding))));
     }
 }

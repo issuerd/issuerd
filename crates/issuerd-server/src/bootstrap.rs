@@ -32,11 +32,10 @@ pub async fn run(
 
     if let Some(ref tls) = config.tls {
         info!(addr = %addr, "starting TLS server");
-        let rustls_config =
-            crate::tls::load_tls_config(&tls.cert_path, &tls.key_path).map_err(|e| {
-                error!(cert_path = %tls.cert_path, error = %e, "failed to load TLS configuration");
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
-            })?;
+        let rustls_config = crate::tls::load_tls_config_for_server(tls).map_err(|e| {
+            error!(cert_path = %tls.cert_path, error = %e, "failed to load TLS configuration");
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
+        })?;
         let axum_rustls =
             axum_server::tls_rustls::RustlsConfig::from_config(std::sync::Arc::new(rustls_config));
 
@@ -176,6 +175,7 @@ mod tests {
             tls: Some(crate::config::TlsConfig {
                 cert_path: cert_path.to_str().unwrap().to_string(),
                 key_path: key_path.to_str().unwrap().to_string(),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -198,6 +198,7 @@ mod tests {
             tls: Some(crate::config::TlsConfig {
                 cert_path: "/nonexistent/cert.pem".to_string(),
                 key_path: "/nonexistent/key.pem".to_string(),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -237,6 +238,7 @@ mod tests {
             tls: Some(crate::config::TlsConfig {
                 cert_path: cert_path.to_str().unwrap().to_string(),
                 key_path: key_path.to_str().unwrap().to_string(),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -295,6 +297,7 @@ mod tests {
             tls: Some(crate::config::TlsConfig {
                 cert_path: cert_path.to_str().unwrap().to_string(),
                 key_path: key_path.to_str().unwrap().to_string(),
+                ..Default::default()
             }),
             ..Default::default()
         };

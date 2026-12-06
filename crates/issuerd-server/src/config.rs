@@ -168,6 +168,7 @@ impl ServerConfig {
             tls: Some(TlsConfig {
                 cert_path: "certs/issuerd.test.internal.crt".to_string(),
                 key_path: "certs/issuerd.test.internal.key".to_string(),
+                ..Default::default()
             }),
             storage: StorageConfig::Postgres {
                 url: "postgres://issuerd:issuerd_secret@localhost:5433/issuerd".to_string(),
@@ -253,10 +254,33 @@ pub enum StorageConfig {
     Sqlite { path: PathBuf },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TlsConfig {
     pub cert_path: String,
     pub key_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtls: Option<MtlsConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MtlsConfig {
+    /// PEM trust anchors for CA-signed client certificates.
+    pub client_ca_path: String,
+    #[serde(default)]
+    pub mode: MtlsMode,
+    /// Parse self-signed certificates at the TLS layer without CA validation.
+    /// Client authentication must subsequently pin the exact certificate.
+    #[serde(default)]
+    pub allow_self_signed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MtlsMode {
+    /// Accept connections without a client certificate, but verify any presented certificate.
+    Optional,
+    #[default]
+    Required,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -976,6 +1000,35 @@ mod tests {
         assert!(!cfg.smtp.ssl);
         assert_eq!(cfg.cache.read_cache_ttl_secs, 60);
         assert_eq!(cfg.oauth.auth_code_ttl_secs, 600);
+    }
+
+    #[test]
+    fn tls_mtls_is_opt_in_and_backward_compatible() {
+        let legacy: TlsConfig = toml::from_str(
+            r#"
+            cert_path = "server.crt"
+            key_path = "server.key"
+            "#,
+        )
+        .unwrap();
+        assert!(legacy.mtls.is_none());
+        assert!(!toml::to_string(&legacy).unwrap().contains("mtls"));
+
+        let enabled: TlsConfig = toml::from_str(
+            r#"
+            cert_path = "server.crt"
+            key_path = "server.key"
+            [mtls]
+            client_ca_path = "clients-ca.crt"
+            mode = "optional"
+            allow_self_signed = true
+            "#,
+        )
+        .unwrap();
+        let mtls = enabled.mtls.unwrap();
+        assert_eq!(mtls.mode, MtlsMode::Optional);
+        assert!(mtls.allow_self_signed);
+        assert_eq!(MtlsMode::default(), MtlsMode::Required);
     }
 
     #[test]
