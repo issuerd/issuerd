@@ -15,8 +15,9 @@ Everyone participating is expected to follow the
   **security@issuerd.org** (see the
   [vulnerability reporting policy](docs/security.md#vulnerability-reporting)).
 - **Features** — check the [project scope](README.md#project-scope) first:
-  SAML 2.0, UMA/Authorization Services, FGAP, Organizations, FAPI 2.0 message
-  signing, and CIBA ping/push modes are deliberately out of scope for now.
+  SAML 2.0, UMA/Authorization Services, FGAP, Organizations, and CIBA
+  ping/push modes are deliberately out of scope for now. FAPI 2.0 work must
+  use the harness and evidence rules in `tests/conformance/FAPI20.md`.
 - **Documentation** — the operations set under `docs/` and the guides are as
   much part of the product as the code.
 

@@ -197,7 +197,7 @@ The same operational guides are published at **[issuerd.org](https://issuerd.org
 
 ## Project scope
 
-Deliberately not implemented for now: SAML 2.0, UMA/Authorization Services, FGAP, Organizations, FAPI 2.0 message signing, and CIBA ping/push modes. Do not infer support from a generic OIDC/OAuth2 label; the discovery document and documentation describe the actual surface.
+Deliberately not implemented for now: SAML 2.0, UMA/Authorization Services, FGAP, Organizations, and CIBA ping/push modes. Opt-in FAPI 2.0 Security Profile and Message Signing behavior is implemented and undergoing the generic six-plan conformance matrix; targeted self-hosted results are not OIDF certification. Do not infer support from a generic OIDC/OAuth2 label; the discovery document and documentation describe the actual surface.
 
 ## Contributing, security, and license
 

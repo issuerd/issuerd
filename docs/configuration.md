@@ -274,6 +274,47 @@ remember that `issuer_url` still uses the public `https` scheme, and configure
 [[proxy]](#proxy) so the daemon sees real client IPs. See
 [deployment.md](deployment.md) and [security.md](security.md).
 
+### [tls.mtls] and [tls.mtls_alias]
+
+Client-certificate verification requires Issuerd's own TLS listener; certificates
+in forwarded HTTP headers are never trusted. The optional `[tls.mtls]` section
+configures the main listener:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `client_ca_path` | path (PEM) | required | Trust anchors for CA-signed client certificates. |
+| `mode` | `optional` or `required` | `required` | Whether a client certificate is mandatory at the TLS handshake. `optional` still verifies a certificate when one is presented. |
+| `allow_self_signed` | bool | `false` | Parse a self-signed certificate at the TLS layer. OAuth authentication still requires the exact registered `x5c` and matching public-JWK fields. |
+
+An optional `[tls.mtls_alias]` listener has `port`, `client_ca_path`, and
+`allow_self_signed` keys and always requires a client certificate. It serves
+the same router and shares graceful shutdown with the main listener. Discovery
+advertises its token, PAR, UserInfo, revocation, and introspection URLs as
+`mtls_endpoint_aliases`, not browser authorization or login aliases.
+
+```toml
+[tls.mtls]
+client_ca_path = "certs/clients-ca.crt"
+mode = "optional"
+allow_self_signed = true
+
+[tls.mtls_alias]
+port = 8444
+client_ca_path = "certs/clients-ca.crt"
+allow_self_signed = true
+```
+
+Certificate clients use `client_authenticator_type = "client-x509"` and
+`token_endpoint_auth_method = "tls_client_auth"` or
+`"self_signed_tls_client_auth"`; there is no shared-secret fallback. PKI
+registration pins exactly one `tls_client_auth_subject_dn` or supported
+`tls_client_auth_san_*` selector. Self-signed registration uses an inline
+public JWKS with matching `x5c`. Set
+`tls_client_certificate_bound_access_tokens = "true"` to bind access and
+refresh tokens with `cnf.x5t#S256`, and `use_mtls_endpoint_aliases = "true"`
+for clients using the alias. Self-signed identity registration is unavailable
+through anonymous DCR.
+
 ## [logging]
 
 | Key | Type | Default |
@@ -469,12 +510,16 @@ for one realm. It must parse as an integer within the same 10–600 bounds; an
 absent, malformed, or out-of-range attribute is ignored and the server-wide
 value applies.
 
-**FAPI 2.0 note.** A FAPI 2.0 high-assurance profile requires authorization
-codes to expire within **60 seconds** — set `auth_code_ttl_secs = 60` (globally
-or per realm) when assembling such a profile. This exposes only the TTL knob a
-profile needs; full FAPI 2.0 conformance (message signing beyond the
-already-implemented JARM, mTLS sender-constrained tokens) remains out of
-scope.
+**FAPI 2.0 opt-in.** Set the realm attribute `fapi_profile` to
+`security-profile` or `message-signing`; `disabled` is the backward-compatible
+default and unknown values fail closed. Enabled realms require confidential
+private-key/certificate clients, PAR, code-only PKCE S256 browser flows, and
+sender-constrained tokens. Authorization codes are capped at **60 seconds** in
+these realms even when the configured default is longer. Message Signing also
+requires signed request objects and JARM, with bounded request-object
+lifetimes. The generic six-plan conformance matrix is validated through
+[the FAPI harness](../tests/conformance/FAPI20.md); targeted self-hosted runs
+are not an OIDF certification claim.
 
 ## [dpop]
 

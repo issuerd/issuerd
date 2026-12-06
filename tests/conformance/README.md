@@ -94,6 +94,10 @@ downloads). The test environment itself never touches the internet —
 
 Latest full self-hosted run on **2026-11-14** used suite `release-v5.3.4`: **all plans OK, 0 unexpected failures and 0 unexpected warnings** across all 43 invocations. The 24 failures and 12 warnings are the declared expected sets described above; standalone key rotation passed. Current evidence is at `results/html-reports-20261114-183237/index.html`; per-module analysis is in `COVERAGE.md`. The two request-object modules are expected skips (a signed-only OP must not advertise `none` in `request_object_signing_alg_values_supported`).
 
+## FAPI 2.0
+
+The generic FAPI 2.0 Security Profile, Message Signing, mTLS, and DPoP harness is in [FAPI20.md](FAPI20.md). It uses the same pristine suite and disposable client keys, and currently reports targeted engineering evidence rather than an OIDF certification or a completed six-plan matrix. The existing OIDC `run.sh` does not silently include these plans.
+
 ## Files
 
 ```

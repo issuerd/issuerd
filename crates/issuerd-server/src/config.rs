@@ -441,11 +441,8 @@ pub struct OAuthConfig {
     /// to redeem it at the token endpoint
     /// (`[oauth] auth_code_ttl_secs`, env
     /// `ISSUERD_OAUTH__AUTH_CODE_TTL_SECS`). Default 600, accepted range
-    /// 10–600; out-of-range values abort the boot. A FAPI 2.0 high-assurance
-    /// profile wants ≤ 60 s — set 60 here or per realm (see
-    /// [`OAuthConfig::REALM_AUTH_CODE_TTL_ATTRIBUTE`]) when building such a
-    /// profile. (Full FAPI 2.0 message signing is out of scope; this is only
-    /// the TTL knob a profile needs.)
+    /// 10–600; out-of-range values abort the boot. The effective lifetime is
+    /// capped at 60 seconds in realms with an enabled FAPI 2.0 profile.
     pub auth_code_ttl_secs: u64,
 }
 
