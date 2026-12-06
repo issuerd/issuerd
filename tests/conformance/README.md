@@ -96,7 +96,7 @@ Latest full self-hosted run on **2026-11-14** used suite `release-v5.3.4`: **all
 
 ## FAPI 2.0
 
-The generic FAPI 2.0 Security Profile, Message Signing, mTLS, and DPoP harness is in [FAPI20.md](FAPI20.md). It uses the same pristine suite and disposable client keys, and currently reports targeted engineering evidence rather than an OIDF certification or a completed six-plan matrix. The existing OIDC `run.sh` does not silently include these plans.
+The generic FAPI 2.0 Security Profile, Message Signing, mTLS, and DPoP harness is in [FAPI20.md](FAPI20.md). It uses the same pristine suite and disposable client keys. Its generic six-plan self-hosted matrix passes on `release-v5.3.4` with zero unexpected failures or warnings; this is engineering evidence, not OIDF certification. The existing OIDC `run.sh` does not silently include these plans.
 
 ## Files
 
