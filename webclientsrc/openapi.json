@@ -22027,6 +22027,7 @@
           "authenticators",
           "provider_ids",
           "client_authenticator_types",
+          "token_endpoint_auth_methods",
           "operation_types",
           "prompts",
           "resource_types",
@@ -22295,6 +22296,13 @@
               "$ref": "#/components/schemas/EnumValueRepresentation"
             },
             "description": "Available login themes (built-in plus themes directory scan)."
+          },
+          "token_endpoint_auth_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnumValueRepresentation"
+            },
+            "description": "OAuth/OIDC token-endpoint client authentication methods."
           },
           "version": {
             "type": "string",

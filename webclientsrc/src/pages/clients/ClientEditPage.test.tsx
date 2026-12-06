@@ -136,6 +136,10 @@ vi.mock('../../api/hooks/useServerInfo', () => ({
         { id: 'client-secret-jwt', name: 'Client Secret JWT', description: 'Authenticate with HMAC-signed JWT using client secret' },
         { id: 'client-x509', name: 'Client X.509', description: 'Authenticate with X.509 client certificate' },
       ],
+      token_endpoint_auth_methods: [
+        { id: 'tls_client_auth', name: 'PKI TLS Client Auth', description: 'CA-validated certificate with one registered subject or SAN' },
+        { id: 'self_signed_tls_client_auth', name: 'Self-Signed TLS Client Auth', description: 'Exact registered x5c certificate and matching JWK public key' },
+      ],
       mapper_types: [
         { id: 'oidc-usermodel-attribute-mapper', name: 'User Attribute', description: 'Map a user attribute' },
       ],
@@ -304,6 +308,35 @@ describe('ClientEditPage', () => {
     expect(body.attributes['jwks.string']).toBe(jwksJson)
     expect(body.attributes['use.jwks.url']).toBeUndefined()
     expect(body.attributes['jwks.url']).toBeUndefined()
+  })
+
+  it('edits self-signed mTLS metadata without offering a shared-secret fallback', async () => {
+    const user = userEvent.setup()
+    mockUpdateClient.mockResolvedValue(undefined)
+    renderPage()
+
+    await user.click(screen.getByLabelText('Client Authenticator'))
+    await user.click(optionByTitle('Authenticate with X.509 client certificate'))
+    expect(screen.queryByRole('button', { name: 'View Secret' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rotate' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByLabelText('mTLS Client Authentication'))
+    await user.click(optionByTitle('Exact registered x5c certificate and matching JWK public key'))
+    const jwksJson = '{"keys":[{"kty":"EC","crv":"P-256","x":"x","y":"y","x5c":["cert"]}]}'
+    fireEvent.change(screen.getByLabelText('JWKS (JSON)'), { target: { value: jwksJson } })
+    await user.click(screen.getByLabelText('Certificate-Bound Access Tokens'))
+    await user.click(screen.getByLabelText('Use mTLS Endpoint Aliases'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalled())
+    const body = mockUpdateClient.mock.calls[0][0].body
+    expect(body.client_authenticator_type).toBe('client-x509')
+    expect(body.attributes['token_endpoint_auth_method']).toBe('self_signed_tls_client_auth')
+    expect(body.attributes['tls_client_certificate_bound_access_tokens']).toBe('true')
+    expect(body.attributes['use_mtls_endpoint_aliases']).toBe('true')
+    expect(body.attributes['use.jwks.string']).toBe('true')
+    expect(body.attributes['jwks.string']).toBe(jwksJson)
+    expect(body.attributes['tls_client_auth_subject_dn']).toBeUndefined()
   })
 
   it('switches the JWKS source to URL and replaces the stored attribute keys', async () => {

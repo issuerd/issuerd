@@ -48,7 +48,30 @@ interface ClientFormValues {
   jwks_url: string
   spiffe_provider_alias: string
   spiffe_subject: string
+  mtls_auth_method: string
+  tls_client_certificate_bound_access_tokens: boolean
+  use_mtls_endpoint_aliases: boolean
+  tls_client_auth_subject_dn: string
+  tls_client_auth_san_dns: string
+  tls_client_auth_san_ip: string
+  tls_client_auth_san_email: string
+  tls_client_auth_san_uri: string
 }
+
+const MTLS_ATTRIBUTE_KEYS = [
+  'token_endpoint_auth_method',
+  'tls_client_certificate_bound_access_tokens',
+  'use_mtls_endpoint_aliases',
+  'tls_client_auth_subject_dn',
+  'tls_client_auth_san_dns',
+  'tls_client_auth_san_ip',
+  'tls_client_auth_san_email',
+  'tls_client_auth_san_uri',
+] as const
+
+const MTLS_IDENTITY_KEYS = MTLS_ATTRIBUTE_KEYS.slice(3) as ReadonlyArray<
+  'tls_client_auth_subject_dn' | 'tls_client_auth_san_dns' | 'tls_client_auth_san_ip' | 'tls_client_auth_san_email' | 'tls_client_auth_san_uri'
+>
 
 function providerIdToString(providerId: ProviderId | null | undefined): string {
   if (!providerId) return ''
@@ -93,6 +116,15 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
       jwks_url: defaultValues?.attributes?.['jwks.url'] ?? '',
       spiffe_provider_alias: defaultValues?.attributes?.['jwt.credential.issuer'] ?? '',
       spiffe_subject: defaultValues?.attributes?.['jwt.credential.sub'] ?? '',
+      mtls_auth_method: defaultValues?.attributes?.['token_endpoint_auth_method'] ?? 'tls_client_auth',
+      tls_client_certificate_bound_access_tokens:
+        defaultValues?.attributes?.['tls_client_certificate_bound_access_tokens'] === 'true',
+      use_mtls_endpoint_aliases: defaultValues?.attributes?.['use_mtls_endpoint_aliases'] === 'true',
+      tls_client_auth_subject_dn: defaultValues?.attributes?.['tls_client_auth_subject_dn'] ?? '',
+      tls_client_auth_san_dns: defaultValues?.attributes?.['tls_client_auth_san_dns'] ?? '',
+      tls_client_auth_san_ip: defaultValues?.attributes?.['tls_client_auth_san_ip'] ?? '',
+      tls_client_auth_san_email: defaultValues?.attributes?.['tls_client_auth_san_email'] ?? '',
+      tls_client_auth_san_uri: defaultValues?.attributes?.['tls_client_auth_san_uri'] ?? '',
     },
   })
 
@@ -117,6 +149,15 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
 
   const watched = watch()
   const isSpiffe = watched.client_authenticator_type === 'federated-jwt'
+  const isMtls = watched.client_authenticator_type === 'client-x509'
+  const isSelfSignedMtls = isMtls && watched.mtls_auth_method === 'self_signed_tls_client_auth'
+  const mtlsMethodOptions = (serverInfo?.token_endpoint_auth_methods ?? [])
+    .filter((method) => method.id === 'tls_client_auth' || method.id === 'self_signed_tls_client_auth')
+    .map((method) => ({
+      value: method.id,
+      label: method.name ?? method.id,
+      description: method.description,
+    }))
   const realm = useAuthStore((state) => state.currentRealm)!
   const { data: identityProviders, isLoading: providersLoading } = useIdps(isSpiffe ? realm : '')
   const protocolDesc = useEnumDescription(serverInfo?.protocols, watched.protocol)
@@ -139,8 +180,8 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
 
   const basicConfigured = [watched.client_id, watched.name].filter(Boolean).length
   const basicTotal = 2
-  const authConfigured = [watched.public_client, watched.bearer_only, watched.consent_required, watched.full_scope_allowed, watched.service_accounts_enabled, watched.token_exchange_enabled, watched.subject_type === 'pairwise', watched.sector_identifier_uri !== '', isSpiffe && watched.spiffe_provider_alias !== '', isSpiffe && watched.spiffe_subject !== ''].filter(Boolean).length
-  const authTotal = 8 + (isSpiffe ? 2 : 0)
+  const authConfigured = [watched.public_client, watched.bearer_only, watched.consent_required, watched.full_scope_allowed, watched.service_accounts_enabled, watched.token_exchange_enabled, watched.subject_type === 'pairwise', watched.sector_identifier_uri !== '', isSpiffe && watched.spiffe_provider_alias !== '', isSpiffe && watched.spiffe_subject !== '', isMtls && watched.mtls_auth_method !== '', isMtls && watched.tls_client_certificate_bound_access_tokens, isMtls && watched.use_mtls_endpoint_aliases, isMtls && !isSelfSignedMtls && MTLS_IDENTITY_KEYS.some((key) => watched[key].trim() !== ''), isSelfSignedMtls && watched.jwks_string.trim() !== ''].filter(Boolean).length
+  const authTotal = 8 + (isSpiffe ? 2 : 0) + (isMtls ? 4 : 0) + (isSelfSignedMtls ? 1 : 0)
   const advConfigured = [watched.redirect_uris.length > 0, watched.web_origins.length > 0].filter(Boolean).length
   const advTotal = 2
 
@@ -157,6 +198,36 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
       setError('spiffe_subject', { type: 'validate', message: 'Exact SPIFFE ID is required' })
       return
     }
+    if (isMtls && data.public_client) {
+      setError('public_client', { type: 'validate', message: 'mTLS requires a confidential client' })
+      return
+    }
+    if (isSelfSignedMtls && data.jwks_source === 'url') {
+      setError('jwks_source', { type: 'validate', message: 'Self-signed mTLS requires an inline JWKS with x5c' })
+      return
+    }
+    if (isMtls && !isSelfSignedMtls) {
+      const identities = MTLS_IDENTITY_KEYS.filter((key) => data[key].trim() !== '')
+      if (identities.length !== 1) {
+        setError('tls_client_auth_subject_dn', {
+          type: 'validate',
+          message: 'PKI mTLS requires exactly one subject DN or SAN value',
+        })
+        return
+      }
+    }
+    if (isSelfSignedMtls) {
+      try {
+        const jwks = JSON.parse(data.jwks_string) as { keys?: Array<{ x5c?: string[] }> }
+        if (!jwks.keys?.some((key) => (key.x5c?.length ?? 0) > 0)) {
+          setError('jwks_string', { type: 'validate', message: 'At least one JWK must contain an x5c certificate' })
+          return
+        }
+      } catch {
+        setError('jwks_string', { type: 'validate', message: 'Enter a valid JWKS JSON document' })
+        return
+      }
+    }
     // Round-trip attributes the form does not manage, then apply the
     // JWKS keys: exactly one source is kept for `client-jwt`;
     // the keys are stripped for every other authenticator (and for public
@@ -166,8 +237,8 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
     delete attributes['jwks.string']
     delete attributes['use.jwks.url']
     delete attributes['jwks.url']
-    if (!data.public_client && data.client_authenticator_type === 'client-jwt') {
-      if (data.jwks_source === 'url') {
+    if (!data.public_client && (data.client_authenticator_type === 'client-jwt' || isSelfSignedMtls)) {
+      if (data.jwks_source === 'url' && !isSelfSignedMtls) {
         attributes['use.jwks.url'] = 'true'
         attributes['jwks.url'] = data.jwks_url
       } else {
@@ -196,6 +267,24 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
     if (isSpiffe && !data.public_client) {
       attributes['jwt.credential.issuer'] = data.spiffe_provider_alias
       attributes['jwt.credential.sub'] = data.spiffe_subject
+    }
+    for (const key of MTLS_ATTRIBUTE_KEYS) {
+      delete attributes[key]
+    }
+    if (isMtls) {
+      attributes['token_endpoint_auth_method'] = data.mtls_auth_method
+      if (data.tls_client_certificate_bound_access_tokens) {
+        attributes['tls_client_certificate_bound_access_tokens'] = 'true'
+      }
+      if (data.use_mtls_endpoint_aliases) {
+        attributes['use_mtls_endpoint_aliases'] = 'true'
+      }
+      if (!isSelfSignedMtls) {
+        for (const key of MTLS_IDENTITY_KEYS) {
+          const value = data[key].trim()
+          if (value !== '') attributes[key] = value
+        }
+      }
     }
     onSubmit({
       client_id: data.client_id,
@@ -304,7 +393,10 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
                     onChange={(value) => {
                       field.onChange(value)
                       onAuthenticatorChange?.(value)
-                      if (value === 'federated-jwt') setValue('public_client', false)
+                      if (value === 'federated-jwt' || value === 'client-x509') setValue('public_client', false)
+                      if (value === 'client-x509' && watched.mtls_auth_method === 'self_signed_tls_client_auth') {
+                        setValue('jwks_source', 'inline')
+                      }
                     }}
                     placeholder={infoLoading ? 'Loading...' : 'Select authenticator'}
                   />
@@ -335,6 +427,79 @@ export default function ClientForm({ defaultValues, onSubmit, onCancel, onAuthen
                   {...register('spiffe_subject', { required: 'Exact SPIFFE ID is required' })}
                   error={errors.spiffe_subject?.message}
                   helperText="Registered workload identity; it must exactly match the JWT-SVID sub claim"
+                />
+              </div>
+            )}
+            {isMtls && (
+              <div className="flex flex-col gap-3 rounded-lg border border-border-custom p-4">
+                <Controller
+                  name="mtls_auth_method"
+                  control={control}
+                  render={({ field }) => (
+                    <FormSelect
+                      label="mTLS Client Authentication"
+                      options={mtlsMethodOptions}
+                      value={field.value}
+                      onChange={(value) => {
+                        field.onChange(value)
+                        if (value === 'self_signed_tls_client_auth') setValue('jwks_source', 'inline')
+                      }}
+                      placeholder="Select certificate authentication"
+                    />
+                  )}
+                />
+                {!isSelfSignedMtls && (
+                  <>
+                    <Input
+                      label="PKI Subject DN"
+                      placeholder="CN=client.example.com"
+                      {...register('tls_client_auth_subject_dn')}
+                      error={errors.tls_client_auth_subject_dn?.message}
+                      helperText="CA-signed mTLS requires exactly one subject DN or one SAN value below"
+                    />
+                    <Input label="SAN DNS Name" placeholder="client.example.com" {...register('tls_client_auth_san_dns')} />
+                    <Input label="SAN IP Address" placeholder="192.0.2.10" {...register('tls_client_auth_san_ip')} />
+                    <Input label="SAN Email" placeholder="client@example.com" {...register('tls_client_auth_san_email')} />
+                    <Input label="SAN URI" placeholder="https://client.example.com/identity" {...register('tls_client_auth_san_uri')} />
+                  </>
+                )}
+                {isSelfSignedMtls && (
+                  <>
+                    <FormTextarea
+                      label="JWKS (JSON)"
+                      rows={5}
+                      monospace
+                      placeholder='{"keys":[{"kty":"EC","crv":"P-256","x":"...","y":"...","x5c":["..."]}]}'
+                      {...register('jwks_string')}
+                      helperText="Inline public JWKS with an x5c certificate. The certificate public key must match the JWK; no CA trust is used"
+                    />
+                    {errors.jwks_source && <FormContextLine text={errors.jwks_source.message} />}
+                    {errors.jwks_string && <FormContextLine text={errors.jwks_string.message} />}
+                  </>
+                )}
+                <Controller
+                  name="tls_client_certificate_bound_access_tokens"
+                  control={control}
+                  render={({ field }) => (
+                    <FormSwitch
+                      label="Certificate-Bound Access Tokens"
+                      helperText="Bind access and refresh tokens to the TLS certificate using cnf.x5t#S256"
+                      checked={field.value}
+                      onChange={field.onChange}
+                    />
+                  )}
+                />
+                <Controller
+                  name="use_mtls_endpoint_aliases"
+                  control={control}
+                  render={({ field }) => (
+                    <FormSwitch
+                      label="Use mTLS Endpoint Aliases"
+                      helperText="Use the certificate-required endpoints advertised in mtls_endpoint_aliases"
+                      checked={field.value}
+                      onChange={field.onChange}
+                    />
+                  )}
                 />
               </div>
             )}

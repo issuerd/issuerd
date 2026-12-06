@@ -504,6 +504,7 @@ impl Provisioner {
                 attributes: p.attributes.clone(),
             };
 
+            client.validate_mtls_metadata()?;
             storage.create_client(&client.realm_id, &client).await?;
             info!(realm = %p.realm, client = %client.log_label(), "provisioned client");
 
