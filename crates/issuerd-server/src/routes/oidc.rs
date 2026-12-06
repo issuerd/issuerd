@@ -18606,6 +18606,116 @@ mod tests {
         assert_eq!(json["sub"], "admin");
     }
 
+    #[tokio::test]
+    async fn mtls_client_auth_and_dpop_can_bind_the_same_token() {
+        use base64::Engine as _;
+
+        let state = setup_state().await;
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state.cache.delete("realm-by-name:master").await.unwrap();
+
+        let (_ca, issuer) = crate::tls::tests::certificate_authority();
+        let (certificate, _certificate_key) = crate::tls::tests::client_certificate(&issuer, false);
+        let mut client = confidential_client("mixed-client-uuid", "mixed-client", "unused");
+        client.client_authenticator_type = ClientAuthenticatorType::ClientX509;
+        client.secret = None;
+        client.service_accounts_enabled = true;
+        let (_, parsed_certificate) =
+            x509_parser::parse_x509_certificate(certificate.der().as_ref()).unwrap();
+        let public_key = parsed_certificate.public_key().subject_public_key.data.as_ref();
+        let jwk = serde_json::json!({
+            "kty": "EC", "crv": "P-256",
+            "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&public_key[1..33]),
+            "y": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&public_key[33..65]),
+            "x5c": [base64::engine::general_purpose::STANDARD.encode(certificate.der().as_ref())],
+        });
+        client.attributes = HashMap::from([
+            (
+                crate::client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD.to_string(),
+                "self_signed_tls_client_auth".to_string(),
+            ),
+            (
+                crate::mtls::ATTR_TLS_CLIENT_CERTIFICATE_BOUND_ACCESS_TOKENS.to_string(),
+                "true".to_string(),
+            ),
+            ("use.jwks.string".to_string(), "true".to_string()),
+            ("jwks.string".to_string(), serde_json::json!({"keys": [jwk]}).to_string()),
+        ]);
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let key = dpop_key();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let info = Arc::new(info);
+        let mut headers = axum::http::HeaderMap::new();
+        headers
+            .insert("dpop", key.proof("POST", &dpop_htu(&state, "token"), None).parse().unwrap());
+        let response = token_handler_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
+            headers,
+            Some(axum::extract::Extension(info.clone())),
+            "grant_type=client_credentials&client_id=mixed-client&scope=openid".to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let tokens = extract_json(response).await;
+        assert_eq!(tokens["token_type"], "DPoP");
+        let access_token = tokens["access_token"].as_str().unwrap();
+        let validated = state.token_service.validate_access_token(access_token).unwrap();
+        let confirmation = validated.claims.cnf.as_ref().unwrap();
+        assert_eq!(confirmation.jkt, issuerd_token::jwk_thumbprint(&key.jwk).unwrap());
+        assert_eq!(
+            confirmation.x5t_s256.as_deref(),
+            Some(crate::mtls::certificate_thumbprint_sha256(certificate.der()).as_str())
+        );
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", format!("DPoP {access_token}").parse().unwrap());
+        let missing_proof = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            Some(axum::extract::Extension(info.clone())),
+        )
+        .await;
+        assert_eq!(missing_proof.status(), StatusCode::UNAUTHORIZED);
+        headers.insert(
+            "dpop",
+            key.proof("GET", &dpop_htu(&state, "userinfo"), Some(access_token))
+                .parse()
+                .unwrap(),
+        );
+        let missing_certificate = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(missing_certificate.status(), StatusCode::UNAUTHORIZED);
+        headers.insert(
+            "dpop",
+            key.proof("GET", &dpop_htu(&state, "userinfo"), Some(access_token))
+                .parse()
+                .unwrap(),
+        );
+        let accepted = userinfo_handler_get_with_certificate(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers,
+            Some(axum::extract::Extension(info)),
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+    }
+
     // -- Consumed-entry revalidation (read/consume race) --------------------
 
     /// Cache wrapper whose `get_and_delete` on `swap_key` returns
