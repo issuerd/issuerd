@@ -66,6 +66,7 @@ lettre = { workspace = true }
 qrcodegen = { workspace = true }
 webauthn-rs = { workspace = true }
 reqwest = { workspace = true }
+jsonwebtoken = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 sd-notify = { workspace = true }
@@ -74,5 +75,4 @@ sd-notify = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 mockall = { workspace = true }
 rcgen = { workspace = true }
-jsonwebtoken = { workspace = true }
 p256 = { workspace = true }

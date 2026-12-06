@@ -481,12 +481,15 @@ impl OAuthConfig {
     /// Effective authorization-code TTL for a realm: the realm attribute when
     /// present and in bounds, else the server-wide value.
     pub fn auth_code_ttl(&self, realm: &issuerd_core::Realm) -> std::time::Duration {
-        let secs = realm
+        let mut secs = realm
             .attributes
             .get(Self::REALM_AUTH_CODE_TTL_ATTRIBUTE)
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| (AUTH_CODE_TTL_MIN_SECS..=AUTH_CODE_TTL_MAX_SECS).contains(v))
             .unwrap_or(self.auth_code_ttl_secs);
+        if crate::fapi::enabled(realm) {
+            secs = secs.min(60);
+        }
         std::time::Duration::from_secs(secs)
     }
 }
@@ -1693,6 +1696,12 @@ key_base64 = "{}"
             auth_code_ttl_secs: 30,
         };
         realm.attributes.clear();
+        assert_eq!(strict.auth_code_ttl(&realm), std::time::Duration::from_secs(30));
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        assert_eq!(oauth.auth_code_ttl(&realm), std::time::Duration::from_secs(60));
         assert_eq!(strict.auth_code_ttl(&realm), std::time::Duration::from_secs(30));
     }
 

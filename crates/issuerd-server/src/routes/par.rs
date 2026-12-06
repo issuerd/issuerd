@@ -54,7 +54,8 @@ pub(crate) fn par_cache_key(realm_id: &RealmId, request_id: &str) -> String {
 
 /// Whether the realm refuses non-PAR authorization requests (default false).
 pub(crate) fn realm_requires_par(realm: &Realm) -> bool {
-    realm.attributes.get(REALM_REQUIRE_PAR_ATTRIBUTE).is_some_and(|v| v == "true")
+    crate::fapi::enabled(realm)
+        || realm.attributes.get(REALM_REQUIRE_PAR_ATTRIBUTE).is_some_and(|v| v == "true")
 }
 
 /// Whether the client is pinned to PAR (default false).
@@ -167,6 +168,14 @@ pub async fn par_handler_with_certificate(
         Err(resp) => return resp,
     };
 
+    if crate::fapi::profile(&realm) == crate::fapi::FapiProfile::MessageSigning
+        && !params.contains_key("request")
+    {
+        return par_endpoint_error(&IssuerdError::InvalidRequest(
+            "FAPI Message Signing requires a signed request object".into(),
+        ));
+    }
+
     // RFC 9126 §2.1 rule 2: a pushed request MUST NOT contain request_uri.
     if params.contains_key("request_uri") {
         return par_endpoint_error(&IssuerdError::InvalidRequest(
@@ -201,19 +210,19 @@ pub async fn par_handler_with_certificate(
         Ok(r) => r,
         Err(e) => return par_endpoint_error(&e),
     };
-    if let Err(e) =
-        auth_req
-            .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
-            .and_then(|()| {
-                // RFC 8707 §2.1: a pushed `resource` faces the same fail-closed
-                // allowlist as at the authorization endpoint (gated on
-                // `[mcp] enabled`); it is re-checked when the request is consumed.
-                crate::routes::protected_resource::validate_resource_param(
-                    &state.config,
-                    realm.name.as_str(),
-                    auth_req.resource.as_deref(),
-                )
-            })
+    if let Err(e) = auth_req
+        .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
+        .and_then(|()| crate::fapi::validate_authorization_request(&realm, &client, &auth_req))
+        .and_then(|()| {
+            // RFC 8707 §2.1: a pushed `resource` faces the same fail-closed
+            // allowlist as at the authorization endpoint (gated on
+            // `[mcp] enabled`); it is re-checked when the request is consumed.
+            crate::routes::protected_resource::validate_resource_param(
+                &state.config,
+                realm.name.as_str(),
+                auth_req.resource.as_deref(),
+            )
+        })
     {
         return par_endpoint_error(&e);
     }
@@ -327,6 +336,11 @@ pub(crate) async fn resolve_par_params(
             let e = IssuerdError::InvalidRequest(
                 "pushed authorization request required (request_uri missing)".into(),
             );
+            if let Some(response) =
+                oidc::try_auth_error_redirect(state, realm_name, &params, &e).await
+            {
+                return Err(response);
+            }
             return Err(
                 par_resolution_error(state, realm, realm_name, ip, headers, &params, e).await
             );
@@ -649,6 +663,47 @@ mod tests {
         .unwrap();
         assert!(!used_par);
         assert_eq!(out["response_type"], "code");
+    }
+
+    #[tokio::test]
+    async fn fapi_plain_request_returns_invalid_request_to_registered_redirect() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("https://client.example/callback").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let params = HashMap::from([
+            ("client_id".to_string(), client.client_id.to_string()),
+            ("redirect_uri".to_string(), "https://client.example/callback".to_string()),
+            ("response_type".to_string(), "code".to_string()),
+            ("state".to_string(), "expected-state".to_string()),
+        ]);
+        let response = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &axum::http::HeaderMap::new(),
+            params,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response.headers().get(axum::http::header::LOCATION).unwrap();
+        let location = url::Url::parse(location.to_str().unwrap()).unwrap();
+        let query: HashMap<_, _> = location.query_pairs().into_owned().collect();
+        assert_eq!(query.get("error").map(String::as_str), Some("invalid_request"));
+        assert_eq!(query.get("state").map(String::as_str), Some("expected-state"));
+        assert_eq!(
+            query.get("iss").map(String::as_str),
+            Some("http://localhost:8080/realms/master")
+        );
     }
 
     #[tokio::test]

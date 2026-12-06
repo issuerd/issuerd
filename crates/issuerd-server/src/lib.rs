@@ -19,6 +19,7 @@ pub mod discovery_cache;
 pub mod dpop;
 pub mod email;
 pub mod event_listeners;
+pub mod fapi;
 pub mod groups;
 pub mod i18n;
 pub mod mcp_account;

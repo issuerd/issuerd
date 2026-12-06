@@ -150,6 +150,44 @@ pub async fn discovery_handler(
             // RFC 9126 §5: advertise the realm's PAR policy (default false).
             discovery.require_pushed_authorization_requests =
                 crate::routes::par::realm_requires_par(&realm);
+            let fapi_profile = crate::fapi::profile(&realm);
+            if fapi_profile != crate::fapi::FapiProfile::Disabled {
+                discovery.response_types_supported =
+                    vec![issuerd_protocol::authorization::ResponseType::Code];
+                discovery.grant_types_supported = vec![
+                    GrantType::AuthorizationCode,
+                    GrantType::RefreshToken,
+                    GrantType::ClientCredentials,
+                ];
+                discovery.request_object_signing_alg_values_supported = vec![
+                    issuerd_core::Algorithm::Es256,
+                    issuerd_core::Algorithm::EdDsa,
+                ];
+                discovery.token_endpoint_auth_signing_alg_values_supported = vec![
+                    issuerd_core::Algorithm::Es256,
+                    issuerd_core::Algorithm::EdDsa,
+                ];
+                for methods in [
+                    &mut discovery.token_endpoint_auth_methods_supported,
+                    &mut discovery.revocation_endpoint_auth_methods_supported,
+                    &mut discovery.introspection_endpoint_auth_methods_supported,
+                ] {
+                    methods.retain(|method| {
+                        matches!(
+                            method,
+                            issuerd_protocol::discovery::TokenEndpointAuthMethod::PrivateKeyJwt
+                                | issuerd_protocol::discovery::TokenEndpointAuthMethod::TlsClientAuth
+                                | issuerd_protocol::discovery::TokenEndpointAuthMethod::SelfSignedTlsClientAuth
+                        )
+                    });
+                }
+                if fapi_profile == crate::fapi::FapiProfile::MessageSigning {
+                    discovery.require_signed_request_object = Some(true);
+                    discovery
+                        .response_modes_supported
+                        .retain(issuerd_protocol::authorization::ResponseMode::is_jwt_secured);
+                }
+            }
             // RFC 9396 §10: advertise the realm's supported
             // authorization-details types when the deployment pins them via
             // the `authorization_details_types` attribute. Unset = generic
@@ -175,6 +213,18 @@ pub async fn discovery_handler(
             // tokens depending on its `default_signature_algorithm` attribute.
             match state.crypto.active_signing_algorithms().await {
                 Ok(algs) if !algs.is_empty() => {
+                    let algs = if crate::fapi::enabled(&realm) {
+                        algs.into_iter()
+                            .filter(|alg| {
+                                matches!(
+                                    alg,
+                                    issuerd_core::Algorithm::Es256 | issuerd_core::Algorithm::EdDsa
+                                )
+                            })
+                            .collect()
+                    } else {
+                        algs
+                    };
                     discovery.id_token_signing_alg_values_supported = algs.clone();
                     // JARM responses sign with the same key set.
                     discovery.authorization_signing_alg_values_supported = algs.clone();
@@ -1148,18 +1198,18 @@ async fn handle_auth_request(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response(),
     };
 
-    if let Err(e) =
-        auth_req
-            .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
-            .and_then(|()| {
-                // RFC 8707 §2.1: a present `resource` must be on the server's
-                // allowlist (fail-closed; gated on `[mcp] enabled`).
-                crate::routes::protected_resource::validate_resource_param(
-                    &state.config,
-                    realm.name.as_str(),
-                    auth_req.resource.as_deref(),
-                )
-            })
+    if let Err(e) = auth_req
+        .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
+        .and_then(|()| crate::fapi::validate_authorization_request(&realm, &client, &auth_req))
+        .and_then(|()| {
+            // RFC 8707 §2.1: a present `resource` must be on the server's
+            // allowlist (fail-closed; gated on `[mcp] enabled`).
+            crate::routes::protected_resource::validate_resource_param(
+                &state.config,
+                realm.name.as_str(),
+                auth_req.resource.as_deref(),
+            )
+        })
     {
         warn!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&auth_req.client_id), error = %e, "authorization request validation failed");
         let mut details = std::collections::HashMap::new();
@@ -3637,6 +3687,16 @@ async fn token_handler_inner_with_certificate(
 
     if let Err(e) = token_req.validate_with_mcp(&realm, &client, state.config.mcp.enabled) {
         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token request validation failed");
+        return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
+    }
+    if let Err(e) = crate::fapi::validate_token_request(
+        &realm,
+        &client,
+        token_req.grant_type,
+        certificate_thumbprint.as_deref(),
+        dpop_jkt.as_deref(),
+    ) {
+        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI token request rejected");
         return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
     }
 

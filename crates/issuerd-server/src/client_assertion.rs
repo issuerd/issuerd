@@ -200,6 +200,11 @@ pub(crate) async fn verify_client_auth_with_certificate(
     params: &HashMap<String, String>,
     certificate_chain: Option<&crate::mtls::ClientCertificateChain>,
 ) -> Result<(), IssuerdError> {
+    let realm = state
+        .resolve_realm(realm_name)
+        .await?
+        .ok_or_else(|| IssuerdError::InvalidRequest("unknown realm".to_string()))?;
+    crate::fapi::validate_client(&realm, client)?;
     // RFC 6749 §2.3: the client MUST NOT use more than one authentication
     // method in each request.
     let has_secret = params.get("client_secret").is_some_and(|s| !s.is_empty());
@@ -210,7 +215,7 @@ pub(crate) async fn verify_client_auth_with_certificate(
 
     match client.client_authenticator_type {
         ClientAuthenticatorType::ClientJwt | ClientAuthenticatorType::ClientSecretJwt => {
-            let claims = validate_assertion(state, realm_id, realm_name, client, params).await?;
+            let claims = validate_assertion(state, realm_id, &realm, client, params).await?;
             enforce_jti_single_use(state, realm_id, &client.id, &claims).await
         }
         ClientAuthenticatorType::FederatedJwt => {
@@ -270,7 +275,7 @@ fn verify_client_secret(
 async fn validate_assertion(
     state: &ServerState,
     realm_id: &RealmId,
-    realm_name: &str,
+    realm: &issuerd_core::Realm,
     client: &Client,
     params: &HashMap<String, String>,
 ) -> Result<issuerd_token::ClientAssertionClaims, IssuerdError> {
@@ -286,13 +291,20 @@ async fn validate_assertion(
     // RFC 7523 §3 + RFC 9126 §2: aud must name the authorization server —
     // the realm issuer (realm-NAME based) or one of the assertion-accepting
     // endpoint URLs.
-    let urls = issuerd_core::urls::RealmUrlBuilder::new(&state.config.issuer_url, realm_name)
-        .map_err(|_| unauthorized("invalid realm URL"))?;
-    let accepted = vec![
-        urls.issuer().to_string(),
-        urls.path(&["protocol", "openid-connect", "token"]).to_string(),
-        urls.path(&["protocol", "openid-connect", "ext", "par"]).to_string(),
-    ];
+    let urls =
+        issuerd_core::urls::RealmUrlBuilder::new(&state.config.issuer_url, realm.name.as_str())
+            .map_err(|_| unauthorized("invalid realm URL"))?;
+    crate::fapi::validate_signed_jws(realm, assertion)?;
+    crate::fapi::validate_assertion_audience(realm, assertion, urls.issuer().as_str())?;
+    let accepted = if crate::fapi::enabled(realm) {
+        vec![urls.issuer().to_string()]
+    } else {
+        vec![
+            urls.issuer().to_string(),
+            urls.path(&["protocol", "openid-connect", "token"]).to_string(),
+            urls.path(&["protocol", "openid-connect", "ext", "par"]).to_string(),
+        ]
+    };
     let requirements = issuerd_token::ClientAssertionRequirements {
         expected_client_id: client.client_id.as_str(),
         accepted_audiences: &accepted,
