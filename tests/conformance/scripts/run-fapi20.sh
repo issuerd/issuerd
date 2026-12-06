@@ -50,14 +50,33 @@ run_variant() {
     python3 /harness-scripts/bootstrap-fapi20.py
 
     local target="$plan"
+    local expected_failures=/conformance-suite-configs/fapi20-expected-failures.json
+    local expected_skips=/conformance-suite-configs/fapi20-expected-skips.json
     if [[ "${FAPI20_FULL:-0}" != "1" ]]; then
-        target="$plan:${FAPI20_MODULE:-fapi2-security-profile-final-happy-flow}"
+        local module="${FAPI20_MODULE:-fapi2-security-profile-final-happy-flow}"
+        target="$plan:$module"
+        python3 - "$module" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+module = sys.argv[1]
+for kind in ("failures", "skips"):
+    source = Path(f"/conformance-suite-configs/fapi20-expected-{kind}.json")
+    entries = json.loads(source.read_text(encoding="utf-8"))
+    selected = [entry for entry in entries if entry.get("test-name") == module]
+    Path(f"/results/fapi20-focused-expected-{kind}.json").write_text(
+        json.dumps(selected, indent=2) + "\n", encoding="utf-8"
+    )
+PY
+        expected_failures=/results/fapi20-focused-expected-failures.json
+        expected_skips=/results/fapi20-focused-expected-skips.json
     fi
     printf 'Running FAPI variant %s\n' "$variant"
     mkdir -p "/results/export-json/$name"
     python3 /upstream-scripts/run-test-plan.py \
-        --expected-failures-file /conformance-suite-configs/fapi20-expected-failures.json \
-        --expected-skips-file /conformance-suite-configs/fapi20-expected-skips.json \
+        --expected-failures-file "$expected_failures" \
+        --expected-skips-file "$expected_skips" \
         --export-dir "/results/export-json/$name" \
         "$target" \
         "/results/$FAPI20_CONFIG_NAME" \

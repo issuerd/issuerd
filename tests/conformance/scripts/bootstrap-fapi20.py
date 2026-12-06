@@ -82,7 +82,7 @@ def main() -> None:
                     "https://suite.conformance.test:8443/test/a/issuerd/callback",
                     "https://suite.conformance.test:8443/test/a/issuerd/callback?dummy1=lorem&dummy2=ipsum",
                 ],
-                "default_scopes": ["openid", "offline_access", "profile"],
+                "default_scopes": ["openid", "offline_access", "profile", "email"],
                 "optional_scopes": [],
                 "standard_flow_enabled": True,
                 "consent_required": True,

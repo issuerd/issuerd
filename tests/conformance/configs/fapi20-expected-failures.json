@@ -1,1 +1,11 @@
-[]
+[
+  {
+    "test-name": "fapi2-security-profile-final-test-claims-parameter-identity-claims",
+    "variant": "*",
+    "configuration-filename": "*fapi20-*.json",
+    "current-block": "*",
+    "condition": "CheckForUnexpectedClaimsInIdToken",
+    "expected-result": "warning",
+    "comment": "The verified warning is solely the optional sid ID-token claim used for OIDC back/front-channel logout session correlation (OIDC Back-Channel Logout 1.0 §2.4). The module's standard-claim list does not include this extension. No failure or other warning is accepted by this entry."
+  }
+]
