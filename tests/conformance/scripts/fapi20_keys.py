@@ -78,11 +78,13 @@ def main() -> None:
     config["client"] = {
         "client_id": "fapi-client-1",
         "scope": "openid offline_access profile",
+        "dpop_signing_alg": "ES256",
         "jwks": {"keys": [private_jwks["fapi-client-1"]]},
     }
     config["client2"] = {
         "client_id": "fapi-client-2",
         "scope": "openid offline_access profile",
+        "dpop_signing_alg": "ES256",
         "jwks": {"keys": [private_jwks["fapi-client-2"]]},
     }
     config["resource"] = {

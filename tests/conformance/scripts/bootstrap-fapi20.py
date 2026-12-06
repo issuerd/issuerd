@@ -67,7 +67,10 @@ def main() -> None:
                 "protocol": "openid-connect",
                 "public_client": False,
                 "client_authenticator_type": "client-jwt",
-                "redirect_uris": ["https://suite.conformance.test:8443/test/a/issuerd/callback"],
+                "redirect_uris": [
+                    "https://suite.conformance.test:8443/test/a/issuerd/callback",
+                    "https://suite.conformance.test:8443/test/a/issuerd/callback?dummy1=lorem&dummy2=ipsum",
+                ],
                 "default_scopes": ["openid", "offline_access", "profile"],
                 "optional_scopes": [],
                 "standard_flow_enabled": True,
