@@ -4162,6 +4162,9 @@ async fn token_handler_inner_with_certificate(
                 }
             };
 
+            // Confidential FAPI clients may rotate their DPoP proof key at
+            // refresh. Keep that key on the new access token, not the refresh
+            // token, so an obsolete proof cannot block recovery of the grant.
             let refresh_token = match state
                 .token_manager
                 .issue_refresh_token_with_resource(
@@ -4171,7 +4174,11 @@ async fn token_handler_inner_with_certificate(
                     &token_session_id,
                     scope.as_slice(),
                     offline,
-                    dpop_jkt.as_deref(),
+                    if crate::fapi::enabled(&realm) {
+                        None
+                    } else {
+                        dpop_jkt.as_deref()
+                    },
                     // The refresh token carries the granted (not narrowed)
                     // details: narrowing at redemption only restricts the
                     // access token (RFC 9396 §6.1).
@@ -19286,11 +19293,7 @@ mod tests {
             .insert("jwks.string".to_string(), serde_json::to_string(&jwks).unwrap());
         state.storage.update_client(&realm.id, &client).await.unwrap();
 
-        let dpop = dpop_key();
-        let confirmation = issuerd_core::ConfirmationClaim {
-            jkt: issuerd_token::jwk_thumbprint(&dpop.jwk).unwrap(),
-            x5t_s256: None,
-        };
+        let mut dpop = dpop_key();
         let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
         let now = issuerd_core::Timestamp::now();
         state
@@ -19324,7 +19327,7 @@ mod tests {
                 &session_id,
                 &["openid".to_string()],
                 false,
-                Some(confirmation),
+                None,
                 None,
                 None,
             )
@@ -19332,7 +19335,10 @@ mod tests {
             .unwrap()
             .token;
 
-        for _ in 0..2 {
+        for refresh_index in 0..2 {
+            if refresh_index > 0 {
+                dpop = dpop_key();
+            }
             let assertion = signer
                 .sign(
                     &serde_json::json!({
@@ -19365,6 +19371,14 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             let json = extract_json(response).await;
             assert_eq!(json["refresh_token"], original);
+            let access = state
+                .token_service
+                .validate_access_token(json["access_token"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(
+                access.claims.cnf.unwrap().jkt,
+                issuerd_token::jwk_thumbprint(&dpop.jwk).unwrap()
+            );
             assert!(state
                 .cache
                 .get(&format!("revoked_refresh:{original}"))

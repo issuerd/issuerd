@@ -147,9 +147,16 @@ pub fn validate_request_object_claims(
     if !enabled(realm) {
         return Ok(());
     }
-    if claims.get("aud").and_then(serde_json::Value::as_str) != Some(issuer) {
+    let audience_matches = match claims.get("aud") {
+        Some(serde_json::Value::String(audience)) => audience == issuer,
+        Some(serde_json::Value::Array(audiences)) => {
+            audiences.iter().any(|audience| audience.as_str() == Some(issuer))
+        }
+        _ => false,
+    };
+    if !audience_matches {
         return Err(IssuerdError::InvalidRequest(
-            "FAPI request object aud must be exactly the realm issuer string".to_string(),
+            "FAPI request object aud must contain the realm issuer".to_string(),
         ));
     }
     let exp = claims.get("exp").and_then(serde_json::Value::as_i64).ok_or_else(|| {
@@ -388,7 +395,13 @@ mod tests {
         .is_ok());
         assert!(validate_request_object_claims(
             &realm,
-            &claims(serde_json::json!([issuer]), 160, 100),
+            &claims(serde_json::json!(["https://elsewhere.example", issuer]), 160, 100),
+            issuer,
+        )
+        .is_ok());
+        assert!(validate_request_object_claims(
+            &realm,
+            &claims(serde_json::json!(["https://elsewhere.example"]), 160, 100),
             issuer,
         )
         .is_err());
