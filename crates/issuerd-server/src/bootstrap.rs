@@ -42,9 +42,9 @@ pub async fn run(
             }
         }
         let handle = axum_server::Handle::new();
-        let mut server_task =
-            tokio::spawn(serve_tls(addr, tls.clone(), app.clone(), handle.clone()));
-        let mut alias_task = tls.mtls_alias.clone().map(|alias| {
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(serve_tls(addr, tls.clone(), app.clone(), handle.clone()));
+        if let Some(alias) = tls.mtls_alias.clone() {
             let alias_tls = crate::config::TlsConfig {
                 cert_path: tls.cert_path.clone(),
                 key_path: tls.key_path.clone(),
@@ -56,29 +56,17 @@ pub async fn run(
                 mtls_alias: None,
             };
             let alias_addr = SocketAddr::new(ip, alias.port);
-            tokio::spawn(serve_tls(alias_addr, alias_tls, app, handle.clone()))
-        });
-
-        let mut early_result = None;
-        tokio::select! {
-            result = &mut server_task => {
-                early_result = Some(flatten_tls_result(result));
-            }
-            result = async {
-                match alias_task.as_mut() {
-                    Some(task) => task.await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                early_result = Some(flatten_tls_result(result));
-            }
-            _ = shutdown => {}
+            tasks.spawn(serve_tls(alias_addr, alias_tls, app, handle.clone()));
         }
+
+        let early_result = tokio::select! {
+            result = tasks.join_next() => result.map(flatten_tls_result),
+            _ = shutdown => None,
+        };
         handle.graceful_shutdown(Some(std::time::Duration::from_secs(30)));
         let mut result = early_result.unwrap_or(Ok(()));
-        result = result.and(flatten_tls_result(server_task.await));
-        if let Some(task) = alias_task {
-            result = result.and(flatten_tls_result(task.await));
+        while let Some(task_result) = tasks.join_next().await {
+            result = result.and(flatten_tls_result(task_result));
         }
         result?;
     } else {
@@ -231,18 +219,29 @@ mod tests {
     async fn run_with_invalid_tls_config_fails() {
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let config = ServerConfig {
-            bind: "127.0.0.1".to_string(),
-            port: 0,
-            tls: Some(crate::config::TlsConfig {
-                cert_path: "/nonexistent/cert.pem".to_string(),
-                key_path: "/nonexistent/key.pem".to_string(),
-                ..Default::default()
+        for mtls_alias in [
+            None,
+            Some(crate::config::MtlsAliasConfig {
+                port: 8444,
+                client_ca_path: "/nonexistent/clients.pem".to_string(),
+                allow_self_signed: false,
             }),
-            ..Default::default()
-        };
-        let result = run(&config, axum::Router::new(), std::future::pending()).await;
-        assert!(result.is_err());
+        ] {
+            let config = ServerConfig {
+                bind: "127.0.0.1".to_string(),
+                port: 0,
+                issuer_url: "https://localhost:8443".to_string(),
+                tls: Some(crate::config::TlsConfig {
+                    cert_path: "/nonexistent/cert.pem".to_string(),
+                    key_path: "/nonexistent/key.pem".to_string(),
+                    mtls_alias,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let result = run(&config, axum::Router::new(), std::future::pending()).await;
+            assert!(result.is_err());
+        }
     }
 
     #[tokio::test]
