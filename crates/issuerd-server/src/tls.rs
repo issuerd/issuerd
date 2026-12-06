@@ -27,6 +27,7 @@ pub fn load_tls_config(
         cert_path: cert_path.to_string(),
         key_path: key_path.to_string(),
         mtls: None,
+        mtls_alias: None,
     })
 }
 
@@ -146,7 +147,7 @@ impl ClientCertVerifier for SelfSignedClientCertificateVerifier {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
@@ -323,16 +324,21 @@ dFcIqMAzpOkimvpP+woP1vaU
     use tokio::net::TcpListener;
     use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-    fn certificate_authority() -> (rcgen::Certificate, Issuer<'static, KeyPair>) {
-        let mut params = CertificateParams::default();
+    pub(crate) fn certificate_authority() -> (rcgen::Certificate, Issuer<'static, KeyPair>) {
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
+        params.distinguished_name.push(rcgen::DnType::CommonName, "issuerd test CA");
         let key = KeyPair::generate().unwrap();
         let certificate = params.self_signed(&key).unwrap();
         (certificate, Issuer::new(params, key))
     }
 
-    fn client_certificate(
+    pub(crate) fn client_certificate(
         issuer: &Issuer<'_, KeyPair>,
         expired: bool,
     ) -> (rcgen::Certificate, KeyPair) {
@@ -430,6 +436,7 @@ dFcIqMAzpOkimvpP+woP1vaU
                     mode,
                     allow_self_signed,
                 }),
+                mtls_alias: None,
             })
             .unwrap()
         }
@@ -537,6 +544,7 @@ dFcIqMAzpOkimvpP+woP1vaU
                 mode: MtlsMode::Required,
                 allow_self_signed: false,
             }),
+            mtls_alias: None,
         });
         assert!(result.is_err());
     }

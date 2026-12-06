@@ -31,46 +31,46 @@ pub async fn run(
     debug!(bind = %config.bind, port = %config.port, tls = config.tls.is_some(), "server configuration");
 
     if let Some(ref tls) = config.tls {
-        info!(addr = %addr, "starting TLS server");
-        let rustls_config = crate::tls::load_tls_config_for_server(tls).map_err(|e| {
-            error!(cert_path = %tls.cert_path, error = %e, "failed to load TLS configuration");
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
-        })?;
-        let axum_rustls =
-            axum_server::tls_rustls::RustlsConfig::from_config(std::sync::Arc::new(rustls_config));
-
-        // Use `bind_rustls` (tokio listener created inside the runtime)
-        // rather than pre-binding a `std::net::TcpListener` + `from_tcp`:
-        // on Windows the `from_std` accept loop never delivers connections.
-        // Bind failures still propagate: the spawned task completes with the
-        // io error and the `select!` below returns it.
         let handle = axum_server::Handle::new();
-        let server = axum_server::bind_rustls(addr, axum_rustls)
-            .handle(handle.clone())
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>());
+        let mut server_task =
+            tokio::spawn(serve_tls(addr, tls.clone(), app.clone(), handle.clone()));
+        let mut alias_task = tls.mtls_alias.clone().map(|alias| {
+            let alias_tls = crate::config::TlsConfig {
+                cert_path: tls.cert_path.clone(),
+                key_path: tls.key_path.clone(),
+                mtls: Some(crate::config::MtlsConfig {
+                    client_ca_path: alias.client_ca_path,
+                    mode: crate::config::MtlsMode::Required,
+                    allow_self_signed: alias.allow_self_signed,
+                }),
+                mtls_alias: None,
+            };
+            let alias_addr = SocketAddr::new(ip, alias.port);
+            tokio::spawn(serve_tls(alias_addr, alias_tls, app, handle.clone()))
+        });
 
-        let mut server_task = tokio::spawn(server);
+        let mut early_result = None;
         tokio::select! {
             result = &mut server_task => {
-                // The server ended on its own — surface the io result.
-                return match result {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(e)) => Err(e),
-                    Err(e) => Err(std::io::Error::other(format!("TLS server task failed: {e}"))),
-                };
+                early_result = Some(flatten_tls_result(result));
+            }
+            result = async {
+                match alias_task.as_mut() {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                early_result = Some(flatten_tls_result(result));
             }
             _ = shutdown => {}
         }
         handle.graceful_shutdown(Some(std::time::Duration::from_secs(30)));
-        // Await the server task so the graceful shutdown actually completes
-        // (and late serve errors propagate).
-        match server_task.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(e),
-            Err(e) => {
-                return Err(std::io::Error::other(format!("TLS server task failed: {e}")));
-            }
+        let mut result = early_result.unwrap_or(Ok(()));
+        result = result.and(flatten_tls_result(server_task.await));
+        if let Some(task) = alias_task {
+            result = result.and(flatten_tls_result(task.await));
         }
+        result?;
     } else {
         info!(addr = %addr, "starting server");
         let listener = TcpListener::bind(&addr).await?;
@@ -85,6 +85,34 @@ pub async fn run(
 
     info!("Server shutdown complete");
     Ok(())
+}
+
+async fn serve_tls(
+    addr: SocketAddr,
+    tls: crate::config::TlsConfig,
+    app: Router,
+    handle: axum_server::Handle<SocketAddr>,
+) -> Result<(), std::io::Error> {
+    info!(addr = %addr, "starting TLS server");
+    let rustls_config = crate::tls::load_tls_config_for_server(&tls).map_err(|e| {
+        error!(cert_path = %tls.cert_path, error = %e, "failed to load TLS configuration");
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
+    })?;
+    let rustls =
+        axum_server::tls_rustls::RustlsConfig::from_config(std::sync::Arc::new(rustls_config));
+    axum_server::bind_rustls(addr, rustls)
+        .handle(handle)
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+        .await
+}
+
+fn flatten_tls_result(
+    result: Result<Result<(), std::io::Error>, tokio::task::JoinError>,
+) -> Result<(), std::io::Error> {
+    match result {
+        Ok(result) => result,
+        Err(error) => Err(std::io::Error::other(format!("TLS server task failed: {error}"))),
+    }
 }
 
 pub async fn shutdown_signal() {
@@ -127,6 +155,7 @@ pub async fn shutdown_signal() {
 mod tests {
     use super::*;
     use crate::config::ServerConfig;
+    use axum::http::StatusCode;
 
     #[tokio::test]
     async fn run_with_invalid_bind_address_fails() {
@@ -245,6 +274,117 @@ mod tests {
         let result = run(&config, axum::Router::new(), std::future::ready(())).await;
         assert!(result.is_ok());
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn mtls_alias_requires_certificate_without_changing_normal_tls() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (ca, issuer) = crate::tls::tests::certificate_authority();
+        let (client_certificate, client_key) =
+            crate::tls::tests::client_certificate(&issuer, false);
+        let tmp_dir = std::env::temp_dir()
+            .join(format!("issuerd_mtls_alias_test_{}", issuerd_core::utils::generate_id()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let server_key = rcgen::KeyPair::generate().unwrap();
+        let server =
+            rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+                .unwrap()
+                .signed_by(&server_key, &issuer)
+                .unwrap();
+        let cert_path = tmp_dir.join("server.pem");
+        let key_path = tmp_dir.join("server.key");
+        let ca_path = tmp_dir.join("ca.pem");
+        std::fs::write(&cert_path, server.pem()).unwrap();
+        std::fs::write(&key_path, server_key.serialize_pem()).unwrap();
+        std::fs::write(&ca_path, ca.pem()).unwrap();
+
+        let normal_port =
+            TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let alias_port =
+            TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let config = ServerConfig {
+            bind: "127.0.0.1".to_string(),
+            port: normal_port,
+            tls: Some(crate::config::TlsConfig {
+                cert_path: cert_path.to_string_lossy().into_owned(),
+                key_path: key_path.to_string_lossy().into_owned(),
+                mtls_alias: Some(crate::config::MtlsAliasConfig {
+                    port: alias_port,
+                    client_ca_path: ca_path.to_string_lossy().into_owned(),
+                    allow_self_signed: false,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server_task = tokio::spawn(async move {
+            run(
+                &config,
+                axum::Router::new()
+                    .route("/health", axum::routing::get(|| async { StatusCode::OK })),
+                async move {
+                    let _ = shutdown_rx.await;
+                },
+            )
+            .await
+        });
+        let root = reqwest::Certificate::from_pem(ca.pem().as_bytes()).unwrap();
+        let client = reqwest::Client::builder()
+            .add_root_certificate(root.clone())
+            .no_proxy()
+            .use_rustls_tls()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        let normal_url = format!("https://localhost:{normal_port}/health");
+        let mut last_error = None;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match client.get(&normal_url).send().await {
+                    Ok(response) if response.status() == StatusCode::OK => break,
+                    Ok(response) => {
+                        if server_task.is_finished() {
+                            panic!("TLS server stopped while returning HTTP {}", response.status());
+                        }
+                    }
+                    Err(error) => {
+                        if server_task.is_finished() {
+                            panic!("TLS server stopped after client error: {error}");
+                        }
+                        last_error = Some(error);
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("normal TLS listener failed: {last_error:?}"));
+        let alias_url = format!("https://localhost:{alias_port}/health");
+        assert!(client.get(&alias_url).send().await.is_err());
+
+        let identity = reqwest::Identity::from_pem(
+            format!("{}{}", client_certificate.pem(), client_key.serialize_pem()).as_bytes(),
+        )
+        .unwrap();
+        let authenticated = reqwest::Client::builder()
+            .add_root_certificate(root)
+            .identity(identity)
+            .no_proxy()
+            .use_rustls_tls()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        let response = authenticated.get(&alias_url).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        drop((client, authenticated));
+        shutdown_tx.send(()).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_ok());
+        let _ = std::fs::remove_dir_all(tmp_dir);
     }
 
     #[tokio::test]
