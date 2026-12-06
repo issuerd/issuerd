@@ -56,9 +56,8 @@ flowchart TD
     issuerd_admin_api --> issuerd_token
     issuerd_admin_api --> issuerd_storage
     issuerd_admin_api --> issuerd_cluster
-    issuerd_auth_flow --> issuerd_token
-    issuerd_auth_flow --> issuerd_cluster
-    issuerd_federation --> issuerd_storage
+    issuerd_auth_flow -. "unit tests" .-> issuerd_cluster
+    issuerd_federation -. "unit tests" .-> issuerd_storage
     issuerd_admin_api --> issuerd_core
     issuerd_auth_flow --> issuerd_core
     issuerd_federation --> issuerd_core
@@ -155,12 +154,12 @@ This allows unlimited horizontal scaling of the validation path.
 (`Storage`, `CryptoProvider`, `DistributedCache`, `FederationProvider`, …), so
 every crate may depend on it. Beyond `issuerd-core`, a feature crate may depend on a
 lower-layer sibling when it genuinely consumes its concrete implementation.
-The sanctioned non-`issuerd-core` edges today:
+The sanctioned non-`issuerd-core` production edges today:
 
-- `issuerd-auth-flow` → `issuerd-token`, `issuerd-cluster`
-- `issuerd-federation` → `issuerd-storage`
 - `issuerd-admin-api` → `issuerd-auth-flow`, `issuerd-federation`, `issuerd-token`, `issuerd-storage`, `issuerd-cluster`
 - `issuerd-server` → every crate (composition root), including `issuerd-mcp`
+- `issuerd-auth-flow` → no non-core production dependencies; `issuerd-cluster` is dev-only
+- `issuerd-federation` → no non-core production dependencies; `issuerd-storage` is dev-only
 - `issuerd-mcp` → no non-core production dependencies; `issuerd-storage` and `issuerd-cluster` are dev-only, giving the production path `issuerd-core <- issuerd-mcp <- issuerd-server`
 - `issuerd` → `issuerd-server`, `issuerd-core`, `issuerd-storage` directly from the CLI binary, plus `issuerd-protocol`, `issuerd-auth-flow`, `issuerd-token`, `issuerd-cluster`, and `issuerd-admin-api` declared so the workspace integration tests under `tests/` can use them (`issuerd-federation` and `issuerd-mcp` likewise, as dev-dependencies)
 

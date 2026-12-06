@@ -32,7 +32,8 @@ submission time (Apache-2.0).
 
 ## Development setup
 
-- **Rust 1.95+** (workspace MSRV), edition 2021.
+- **Rust 1.95+** (workspace MSRV), edition 2021. The repository pins Rust
+  1.100.1 through `rust-toolchain.toml` for development and CI.
 - **Node.js 20+** — only needed if you touch the embedded admin/account
   consoles (`webclientsrc/`).
 - **Docker** — only needed for the integration/federation/conformance stacks;

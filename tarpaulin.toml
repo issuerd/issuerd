@@ -1,5 +1,5 @@
 [tarpaulin]
-# Coverage engine: llvm for best accuracy with Rust 1.95
+# Coverage engine: llvm for best accuracy with the pinned Rust toolchain
 engine = "Llvm"
 
 # Workspace coverage

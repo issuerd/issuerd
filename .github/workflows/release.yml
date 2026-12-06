@@ -322,7 +322,7 @@ jobs:
         run: npm ci && npm run generate-api && npm run build
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: 1.95.0   # pinned, same as the canonical Dockerfile
+          toolchain: 1.100.1  # pinned, same as the canonical Dockerfile
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: taiki-e/install-action@f6d2da492bc023ecc4c78229b5041ff8870ea3bc # cargo-auditable
@@ -577,6 +577,8 @@ jobs:
         working-directory: webclientsrc
         run: npm ci && npm run generate-api && npm run build
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # cargo publish verify-builds each staged crate; issuerd-federation's
       # libgssapi-sys build script needs the MIT Kerberos dev package.
@@ -628,6 +630,8 @@ jobs:
         run: choco install strawberryperl --version=5.42.3.1 --require-checksums --no-progress -y
       - if: ${{ env.ACT != 'true' }}
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.100.1
       - if: ${{ env.ACT != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # cargo-auditable embeds the dependency tree in the binary (same as the
@@ -708,6 +712,8 @@ jobs:
           echo "OPENSSL_SRC_PERL=$(cygpath -w "$destination/perl/bin/perl.exe")" >> "$GITHUB_ENV"
       - if: ${{ env.ACT != 'true' }}
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.100.1
       - if: ${{ env.ACT != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # cargo-auditable embeds the dependency tree in the binary (same as the
@@ -783,6 +789,7 @@ jobs:
         run: npm ci && npm run generate-api && npm run build
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
+          toolchain: 1.100.1
           targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # cargo-auditable embeds the dependency tree in the binary (same as the

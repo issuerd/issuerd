@@ -155,7 +155,7 @@ Stop with `docker compose down`; wipe the local demo data with `docker compose d
 
 ### Build from source
 
-Prerequisites: Rust 1.95+ and Node.js 20+ for the embedded browser consoles.
+Prerequisites: Rust 1.95+ (MSRV; 1.100.1 is pinned in `rust-toolchain.toml`) and Node.js 20+ for the embedded browser consoles.
 
 ```bash
 cd webclientsrc && npm ci && npm run generate-api && npm run build && cd ..
