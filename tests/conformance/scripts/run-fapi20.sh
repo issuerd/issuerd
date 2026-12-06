@@ -10,7 +10,7 @@ export CONFORMANCE_MAX_CONSECUTIVE_FAILURES=4
 python3 /harness-scripts/fapi20_keys.py
 python3 /harness-scripts/bootstrap-fapi20.py
 
-PLAN='fapi2-security-profile-final-test-plan[fapi_profile=plain_fapi][client_auth_type=private_key_jwt][sender_constrain=dpop][fapi_request_method=unsigned][fapi_response_mode=plain_response][openid=openid_connect][grant_management=disabled]'
+PLAN='fapi2-security-profile-final-test-plan[fapi_profile=plain_fapi][client_auth_type=private_key_jwt][sender_constrain=dpop][openid=openid_connect][grant_management=disabled]'
 LOG=/results/fapi20-sp-dpop-output.log
 TARGET="$PLAN"
 if [[ "${FAPI20_FULL:-0}" != "1" ]]; then
