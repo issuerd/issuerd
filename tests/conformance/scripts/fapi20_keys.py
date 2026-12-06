@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Generate disposable EC client keys and a secret-bearing FAPI 2.0 suite config.
+
+Private material is written only to gitignored pki/ and results/ paths.
+"""
+
+import base64
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+PKI = Path(os.environ.get("FAPI20_PKI_DIR", "/pki"))
+RESULTS = Path(os.environ.get("RESULTS_DIR", "/results"))
+CONFIGS = Path(os.environ.get("FAPI20_CONFIG_DIR", "/conformance-suite-configs"))
+
+
+def run(*args: str) -> str:
+    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def byte_block(text: str, label: str) -> bytes:
+    section = text.split(label, 1)[1]
+    if label == "priv:":
+        section = section.split("pub:", 1)[0]
+    return bytes.fromhex("".join(re.findall(r"\b[0-9a-f]{2}\b", section)))
+
+
+def main() -> None:
+    PKI.mkdir(parents=True, exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    private_jwks = {}
+    public_jwks = {}
+    for index in (1, 2):
+        name = f"fapi-client-{index}"
+        key_path = PKI / f"{name}.key"
+        pub_path = PKI / f"{name}.pub"
+        if not key_path.exists():
+            run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key_path))
+        if not pub_path.exists():
+            run("openssl", "ec", "-in", str(key_path), "-pubout", "-out", str(pub_path))
+        text = run("openssl", "ec", "-in", str(key_path), "-text", "-noout")
+        private = byte_block(text, "priv:")
+        public = byte_block(text, "pub:")
+        if len(private) != 32 or len(public) != 65 or public[0] != 4:
+            raise RuntimeError(f"unexpected EC key encoding for {name}")
+        jwk = {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": b64url(public[1:33]),
+            "y": b64url(public[33:65]),
+            "d": b64url(private),
+            "use": "sig",
+            "kid": name,
+            "alg": "ES256",
+        }
+        private_jwks[name] = jwk
+        public_jwks[name] = {k: v for k, v in jwk.items() if k != "d"}
+        os.chmod(key_path, 0o600)
+
+    for name, jwk in private_jwks.items():
+        private_path = PKI / f"{name}-private.jwk"
+        public_path = PKI / f"{name}-public.jwk"
+        private_path.write_text(json.dumps(jwk, indent=2) + "\n", encoding="utf-8")
+        public_path.write_text(json.dumps({"keys": [public_jwks[name]]}, indent=2) + "\n", encoding="utf-8")
+        os.chmod(private_path, 0o600)
+        os.chmod(public_path, 0o644)
+
+    config = json.loads((CONFIGS / "issuerd-basic-op.json").read_text(encoding="utf-8"))
+    config["server"]["discoveryUrl"] = (
+        "https://op.conformance.test:8443/realms/fapi20/.well-known/openid-configuration"
+    )
+    config["client"] = {
+        "client_id": "fapi-client-1",
+        "scope": "openid offline_access profile",
+        "jwks": {"keys": [private_jwks["fapi-client-1"]]},
+    }
+    config["client2"] = {
+        "client_id": "fapi-client-2",
+        "scope": "openid offline_access profile",
+        "jwks": {"keys": [private_jwks["fapi-client-2"]]},
+    }
+    config.pop("client_secret_post", None)
+    out = RESULTS / "fapi20-sp-dpop.json"
+    out.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    os.chmod(out, 0o600)
+    print(f"Generated FAPI client keys in {PKI} and suite config {out}")
+
+
+if __name__ == "__main__":
+    main()

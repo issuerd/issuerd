@@ -1,0 +1,17 @@
+# FAPI 2.0 Conformance Harness
+
+Status: initial baseline runner. The main OIDC `run.sh` does not run FAPI plans yet.
+
+## Security Profile DPoP baseline
+
+From `tests/conformance/`:
+
+```bash
+docker compose up -d --wait --build bind9 mongodb pki-init conformance-server issuerd-op cdn-shim test-runner
+docker compose exec test-runner bash /harness-scripts/run-fapi20.sh
+docker compose down --volumes
+```
+
+The runner generates two disposable EC client key pairs and registers their public keys with Issuerd. Private keys exist only in gitignored `pki/` and `results/`. It provisions realm `fapi20`, two `client-jwt` clients, and `conformance-user`, then invokes the pristine `fapi2-security-profile-final-test-plan` with `private_key_jwt`, DPoP, unsigned PAR, plain response, OpenID Connect, and Grant Management disabled.
+
+Results are written to `results/fapi20-sp-dpop-output.log` and `results/export-json/`. The expected-failure and expected-skip lists are empty; every failure or skip must be analyzed and recorded in `FAPI20/JOURNAL.md` before expanding the matrix.
