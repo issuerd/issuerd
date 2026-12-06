@@ -14,6 +14,7 @@ The project is organized as a Cargo workspace with 10 library crates plus 1 bina
 - **Repository**: https://github.com/issuerd/issuerd
 - **License**: Apache-2.0
 - **Minimum Rust Version**: 1.95
+- **Build Toolchain**: 1.100.1 (`rust-toolchain.toml`)
 - **Edition**: 2021
 
 > **Backward Compatibility Policy:** Backward compatibility **is a hard requirement**. Keep it in mind for every change:
@@ -76,9 +77,10 @@ issuerd/
 
 - The dependency graph must be a **DAG** — no mutual dependencies between any two crates.
 - `issuerd-core` is the universal vocabulary crate (types + SPI traits) — every crate may depend on it.
-- Beyond `issuerd-core`, the sanctioned non-core edges (see the Mermaid graph in `ARCHITECTURE.md`):
-  `issuerd-auth-flow` → `issuerd-token`, `issuerd-cluster`; `issuerd-federation` → `issuerd-storage`;
+- Beyond `issuerd-core`, the sanctioned non-core production edges (see the Mermaid graph in `ARCHITECTURE.md`):
   `issuerd-admin-api` → `issuerd-auth-flow`, `issuerd-federation`, `issuerd-token`, `issuerd-storage`, `issuerd-cluster`.
+  `issuerd-auth-flow` uses `issuerd-cluster`, and `issuerd-federation` uses
+  `issuerd-storage`, only as dev backends for their tests.
   `issuerd-mcp` has only `issuerd-core` as a production crate dependency;
   `issuerd-storage` and `issuerd-cluster` are dev-only backends for its tests.
   The production path is `issuerd-core <- issuerd-mcp <- issuerd-server`.
@@ -1001,6 +1003,7 @@ bash scripts/package-release.sh windows 0.1.2 target/release/issuerd.exe /tmp/di
 | File | Purpose |
 |------|---------|
 | `Cargo.toml` | Workspace members and shared dependencies |
+| `rust-toolchain.toml` | Pinned Rust 1.100.1 development and CI toolchain |
 | `ARCHITECTURE.md` | High-level design + module contracts + crate dependency graph (Mermaid) |
 | `docs/README.md` | Operations documentation index (installation → troubleshooting) |
 | `docs/CLUSTERING.md` | Multi-node deployment guide |

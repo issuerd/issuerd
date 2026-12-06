@@ -116,7 +116,6 @@ tokio-util = "0.7"
 axum = { version = "0.8", features = ["macros", "multipart"] }
 tower = { version = "0.5", features = ["timeout", "limit"] }
 tower-http = { version = "0.7", features = ["trace", "cors", "compression-gzip", "compression-br", "metrics"] }
-hyper = { version = "1.4", features = ["full"] }
 ipnet = "2.11"
 
 # Serialization
@@ -195,16 +194,12 @@ anyhow = "1.0"
 uuid = { version = "1.10", features = ["v4", "v5", "serde"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing", "serde"] }
 url = { version = "2.5", features = ["serde"] }
-regex = "1.10"
-once_cell = "1.20"
 dashmap = "6.1"
 async-trait = "0.1"
 futures = "0.3"
-pin-project = "1.1"
 
 # Password hashing
 argon2 = "0.5"
-pbkdf2 = "0.12"
 sha2 = "0.11"
 subtle = "2.6"
 # Secret memory hygiene (zeroize-on-drop for key material buffers)

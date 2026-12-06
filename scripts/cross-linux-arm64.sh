@@ -23,7 +23,7 @@ OUT_DIR="$(mkdir -p "${1:?usage: cross-linux-arm64.sh <out-dir>}" && cd "$1" && 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET=aarch64-unknown-linux-gnu
 TRIPLET=aarch64-linux-gnu
-RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-1.95.0}"   # pinned, same as the canonical Dockerfile
+RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-1.100.1}"  # pinned, same as the canonical Dockerfile
 NODE_VERSION="${NODE_VERSION:-24.17.0}"
 
 SUDO=""

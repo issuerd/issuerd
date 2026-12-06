@@ -40,7 +40,7 @@ RUN apt-get update \
         libkrb5-dev libclang-dev clang \
     && curl --proto '=https' --tlsv1.2 -sSf -o /tmp/rustup-init.sh https://sh.rustup.rs \
     && echo "${RUSTUP_INSTALLER_SHA256}  /tmp/rustup-init.sh" | sha256sum -c - \
-    && sh /tmp/rustup-init.sh -y --default-toolchain 1.95.0 \
+    && sh /tmp/rustup-init.sh -y --default-toolchain 1.100.1 \
     && rm -f /tmp/rustup-init.sh \
     && rm -rf /var/lib/apt/lists/*
 
@@ -49,7 +49,7 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 WORKDIR /build
 
 # Workspace manifests and source.
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ ./crates/
 COPY src/ ./src/
 COPY build.rs ./

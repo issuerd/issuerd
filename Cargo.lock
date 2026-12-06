@@ -2320,7 +2320,6 @@ dependencies = [
  "time",
  "tokio",
  "tower",
- "tower-http 0.7.1",
  "tracing",
  "url",
  "utoipa",
@@ -2337,7 +2336,6 @@ dependencies = [
  "issuerd-cluster",
  "issuerd-core",
  "issuerd-storage",
- "issuerd-token",
  "mockall",
  "openssl",
  "rand 0.10.4",
@@ -2376,7 +2374,6 @@ dependencies = [
 name = "issuerd-core"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "flux-rs",
  "mockall",
