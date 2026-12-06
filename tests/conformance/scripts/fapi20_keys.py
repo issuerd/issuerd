@@ -85,6 +85,9 @@ def main() -> None:
         "scope": "openid offline_access profile",
         "jwks": {"keys": [private_jwks["fapi-client-2"]]},
     }
+    config["resource"] = {
+        "resourceUrl": "https://op.conformance.test:8443/realms/fapi20/protocol/openid-connect/userinfo",
+    }
     config.pop("client_secret_post", None)
     out = RESULTS / "fapi20-sp-dpop.json"
     out.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
