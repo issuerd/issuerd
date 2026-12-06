@@ -15,7 +15,8 @@
 //!
 //! - object claims win per-key over the query parameters;
 //! - `client_id` present in both must match, and the query `client_id` is
-//!   REQUIRED (it selects the verification material);
+//!   REQUIRED for browser authorization (an authenticated PAR may supply the
+//!   already-verified identity instead);
 //! - `iss` must equal the query `client_id` (RFC 9101 §4, enforced inside
 //!   [`issuerd_token::validate_request_object`]);
 //! - `response_type` present in both must match;
@@ -409,6 +410,73 @@ mod tests {
         assert!(extract_request_object_params(&state, &realm, &make_client(), &query)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn par_uses_authenticated_client_when_outer_client_id_is_absent() {
+        let (state, realm) = test_state_and_realm().await;
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.client_authenticator_type = ClientAuthenticatorType::ClientSecretJwt;
+        client.default_scopes = Scope::parse("openid profile");
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("http://localhost:3000/cb").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let mut claims = object_claims();
+        claims["client_id"] = serde_json::json!(CLIENT_ID);
+        let request = sign_hs256(&claims, SECRET);
+        let assertion = sign_hs256(
+            &serde_json::json!({
+                "iss": CLIENT_ID,
+                "sub": CLIENT_ID,
+                "aud": "http://localhost:8080/realms/master",
+                "jti": issuerd_core::utils::generate_id(),
+                "iat": now(),
+                "exp": now() + 60,
+            }),
+            SECRET,
+        );
+        let body = serde_urlencoded::to_string([
+            ("request", request.as_str()),
+            ("client_assertion", assertion.as_str()),
+            (
+                "client_assertion_type",
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            ),
+        ])
+        .unwrap();
+        let response = crate::routes::par::par_handler(
+            axum::extract::State(state.clone()),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            axum::http::HeaderMap::new(),
+            body,
+        )
+        .await;
+        let status = response.status();
+        let json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status, axum::http::StatusCode::CREATED, "{json}");
+        let request_id = json["request_uri"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(crate::routes::par::PAR_REQUEST_URI_PREFIX)
+            .unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(
+            &state
+                .cache
+                .get(&crate::routes::par::par_cache_key(&realm.id, request_id))
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["client_id"], CLIENT_ID);
+        assert_eq!(stored["params"]["client_id"], CLIENT_ID);
     }
 
     #[tokio::test]

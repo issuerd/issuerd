@@ -192,6 +192,14 @@ pub async fn par_handler_with_certificate(
     // the client is authenticated and its verification material is at hand —
     // and its claims are stored instead of the JWT, so the authorize endpoint
     // consumes a plain parameter map either way.
+    if params.contains_key("request") {
+        // PAR has an authenticated client even when the form does not repeat
+        // its identifier. JAR validation still binds the signed iss/client_id
+        // to this identity; browser authorization retains its own requirement.
+        params
+            .entry("client_id".to_string())
+            .or_insert_with(|| client.client_id.as_str().to_string());
+    }
     let mut params = if params.contains_key("request") {
         match crate::routes::jar::extract_request_object_params(&state, &realm, &client, &params)
             .await
