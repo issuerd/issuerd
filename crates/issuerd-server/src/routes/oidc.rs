@@ -123,7 +123,7 @@ pub async fn discovery_handler(
     match state.resolve_realm(&realm_name).await {
         Ok(Some(realm)) => {
             // Pre-rendered body cache: the document is a pure function of
-            // the realm row, active signing-key set, and SPIFFE capability
+            // the realm row, active signing-key set, and SPIFFE/mTLS capabilities
             // (see `discovery_cache`); validated per request, so realm edits,
             // key rotations, and capability changes take effect immediately.
             let keyset_gen = state.keyset_generation.load(std::sync::atomic::Ordering::Relaxed);
@@ -133,6 +133,20 @@ pub async fn discovery_handler(
             let mut discovery =
                 DiscoveryResponse::for_realm(&state.config.issuer_url, realm.name.as_str())
                     .with_spiffe_client_auth(state.config.spiffe.enabled);
+            if let Some(tls) = state.config.tls.as_ref() {
+                let pki = tls.mtls.as_ref().is_some_and(|m| !m.allow_self_signed)
+                    || tls.mtls_alias.as_ref().is_some_and(|m| !m.allow_self_signed);
+                let self_signed = tls.mtls.as_ref().is_some_and(|m| m.allow_self_signed)
+                    || tls.mtls_alias.as_ref().is_some_and(|m| m.allow_self_signed);
+                discovery = discovery.with_mtls_client_auth(pki, self_signed);
+                if let Some(alias) = tls.mtls_alias.as_ref() {
+                    discovery = discovery.with_mtls_endpoint_aliases(
+                        &state.config.issuer_url,
+                        realm.name.as_str(),
+                        alias.port,
+                    );
+                }
+            }
             // RFC 9126 §5: advertise the realm's PAR policy (default false).
             discovery.require_pushed_authorization_requests =
                 crate::routes::par::realm_requires_par(&realm);
@@ -7692,6 +7706,61 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn discovery_advertises_only_configured_mtls_capabilities() {
+        let state = setup_state().await;
+        let response = discovery_handler(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["tls_client_certificate_bound_access_tokens"], false);
+        assert!(json.get("mtls_endpoint_aliases").is_none());
+        assert!(!json["token_endpoint_auth_methods_supported"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("tls_client_auth")));
+
+        let mut config = crate::config::ServerConfig::default();
+        config.issuer_url = "https://op.example.test:8443/iam".to_string();
+        config.tls = Some(crate::config::TlsConfig {
+            cert_path: "server.pem".to_string(),
+            key_path: "server.key".to_string(),
+            mtls: Some(crate::config::MtlsConfig {
+                client_ca_path: "clients.pem".to_string(),
+                mode: crate::config::MtlsMode::Optional,
+                allow_self_signed: false,
+            }),
+            mtls_alias: Some(crate::config::MtlsAliasConfig {
+                port: 8444,
+                client_ca_path: "clients.pem".to_string(),
+                allow_self_signed: true,
+            }),
+        });
+        let state = Arc::new(ServerState::from_config(&config).await.unwrap());
+        let response = discovery_handler(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["tls_client_certificate_bound_access_tokens"], true);
+        for endpoint in ["token", "revocation", "introspection"] {
+            let methods =
+                json[format!("{endpoint}_endpoint_auth_methods_supported")].as_array().unwrap();
+            assert!(methods.contains(&serde_json::json!("tls_client_auth")));
+            assert!(methods.contains(&serde_json::json!("self_signed_tls_client_auth")));
+        }
+        assert_eq!(
+            json["mtls_endpoint_aliases"]["token_endpoint"],
+            "https://op.example.test:8444/iam/realms/master/protocol/openid-connect/token"
+        );
+        assert!(json["mtls_endpoint_aliases"].get("authorization_endpoint").is_none());
     }
 
     #[tokio::test]

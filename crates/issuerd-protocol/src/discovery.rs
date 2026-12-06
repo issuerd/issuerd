@@ -107,6 +107,16 @@ mod scope_vec {
     }
 }
 
+/// RFC 8705 §5 endpoints served by a listener that requires client certificates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MtlsEndpointAliases {
+    pub token_endpoint: Url,
+    pub userinfo_endpoint: Url,
+    pub pushed_authorization_request_endpoint: Url,
+    pub revocation_endpoint: Url,
+    pub introspection_endpoint: Url,
+}
+
 /// OpenID Connect Discovery response per OIDC Discovery 1.0 spec.
 ///
 /// All fields in this struct are required per the spec for a basic OIDC provider.
@@ -140,6 +150,9 @@ pub struct DiscoveryResponse {
     /// (RFC 9126 §5). Default `false`; the server handler overrides this per
     /// realm from the `require_pushed_authorization_requests` realm attribute.
     pub require_pushed_authorization_requests: bool,
+    /// RFC 9101 §10.1. Set by the realm's FAPI Message Signing policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_signed_request_object: Option<bool>,
     /// JAR (RFC 9101): signed Request Objects via the `request`
     /// parameter are implemented.
     pub request_parameter_supported: bool,
@@ -174,6 +187,12 @@ pub struct DiscoveryResponse {
     /// Client authentication methods accepted by RFC 7662 introspection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub introspection_endpoint_auth_methods_supported: Vec<TokenEndpointAuthMethod>,
+    /// RFC 8705 §5 certificate-bound access-token support.
+    #[serde(default)]
+    pub tls_client_certificate_bound_access_tokens: bool,
+    /// RFC 8705 §5 alternative endpoints that require a client certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtls_endpoint_aliases: Option<MtlsEndpointAliases>,
     /// Union of algorithms accepted by the advertised assertion methods, not a
     /// method-by-algorithm cross-product. `spiffe_jwt` accepts only RS256,
     /// RS384, RS512, ES256, and ES384; EdDSA here belongs to `private_key_jwt`.
@@ -201,7 +220,8 @@ pub struct DiscoveryResponse {
 
 impl DiscoveryResponse {
     /// Set the SPIFFE JWT client-authentication capability on every applicable
-    /// endpoint. No X509 or WIT method is advertised by this preview.
+    /// endpoint. X.509 methods are configured separately through `with_mtls_client_auth`.
+    /// No WIT method is advertised by this preview.
     pub fn with_spiffe_client_auth(mut self, enabled: bool) -> Self {
         for methods in [
             &mut self.token_endpoint_auth_methods_supported,
@@ -213,6 +233,61 @@ impl DiscoveryResponse {
                 methods.push(TokenEndpointAuthMethod::SpiffeJwt);
             }
         }
+        self
+    }
+
+    /// Advertise certificate client authentication only on configured TLS listeners.
+    pub fn with_mtls_client_auth(mut self, pki: bool, self_signed: bool) -> Self {
+        self.tls_client_certificate_bound_access_tokens = pki || self_signed;
+        for methods in [
+            &mut self.token_endpoint_auth_methods_supported,
+            &mut self.revocation_endpoint_auth_methods_supported,
+            &mut self.introspection_endpoint_auth_methods_supported,
+        ] {
+            methods.retain(|method| {
+                !matches!(
+                    method,
+                    TokenEndpointAuthMethod::TlsClientAuth
+                        | TokenEndpointAuthMethod::SelfSignedTlsClientAuth
+                )
+            });
+            if pki {
+                methods.push(TokenEndpointAuthMethod::TlsClientAuth);
+            }
+            if self_signed {
+                methods.push(TokenEndpointAuthMethod::SelfSignedTlsClientAuth);
+            }
+        }
+        self
+    }
+
+    /// Build RFC 8705 endpoint aliases on the same public origin and a distinct port.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the configured base URL and realm name cannot form canonical URLs.
+    pub fn with_mtls_endpoint_aliases(mut self, base_url: &str, realm: &str, port: u16) -> Self {
+        let mut base = Url::parse(base_url).expect("the configured base URL is valid");
+        base.set_port(Some(port)).expect("the configured base URL accepts a port");
+        let urls = issuerd_core::urls::RealmUrlBuilder::new(base.as_str(), realm)
+            .expect("the configured base URL and a valid realm name form canonical URLs");
+        self.mtls_endpoint_aliases = Some(MtlsEndpointAliases {
+            token_endpoint: urls.path(&["protocol", "openid-connect", "token"]),
+            userinfo_endpoint: urls.path(&["protocol", "openid-connect", "userinfo"]),
+            pushed_authorization_request_endpoint: urls.path(&[
+                "protocol",
+                "openid-connect",
+                "ext",
+                "par",
+            ]),
+            revocation_endpoint: urls.path(&["protocol", "openid-connect", "revoke"]),
+            introspection_endpoint: urls.path(&[
+                "protocol",
+                "openid-connect",
+                "token",
+                "introspect",
+            ]),
+        });
         self
     }
 
@@ -287,6 +362,7 @@ impl DiscoveryResponse {
             // realm enables dynamic client registration.
             registration_endpoint: None,
             require_pushed_authorization_requests: false,
+            require_signed_request_object: None,
             // JAR (signed request objects) is implemented;
             // JAR-by-reference for client-registered URIs is implemented too.
             request_parameter_supported: true,
@@ -365,6 +441,8 @@ impl DiscoveryResponse {
             token_endpoint_auth_methods_supported: token_auth_methods.clone(),
             revocation_endpoint_auth_methods_supported: token_auth_methods.clone(),
             introspection_endpoint_auth_methods_supported: token_auth_methods,
+            tls_client_certificate_bound_access_tokens: false,
+            mtls_endpoint_aliases: None,
             token_endpoint_auth_signing_alg_values_supported: vec![
                 issuerd_core::Algorithm::Rs256,
                 issuerd_core::Algorithm::Rs384,
@@ -600,6 +678,86 @@ mod tests {
         assert!(json.contains("\"private_key_jwt\""));
         assert!(json.contains("\"client_secret_jwt\""));
         assert!(json.contains("\"HS256\""));
+    }
+
+    #[test]
+    fn mtls_metadata_matches_configured_capabilities_and_preserves_path_prefix() {
+        let discovery = DiscoveryResponse::for_realm("https://auth.example.com/iam", "test-realm");
+        let json = serde_json::to_value(&discovery).unwrap();
+        assert_eq!(json["tls_client_certificate_bound_access_tokens"], false);
+        assert!(json.get("mtls_endpoint_aliases").is_none());
+        assert!(json.get("require_signed_request_object").is_none());
+        assert!(!discovery
+            .token_endpoint_auth_methods_supported
+            .contains(&TokenEndpointAuthMethod::SelfSignedTlsClientAuth));
+
+        let discovery = discovery.with_mtls_client_auth(true, true).with_mtls_endpoint_aliases(
+            "https://auth.example.com/iam",
+            "test-realm",
+            8444,
+        );
+        assert!(discovery.tls_client_certificate_bound_access_tokens);
+        for methods in [
+            &discovery.token_endpoint_auth_methods_supported,
+            &discovery.revocation_endpoint_auth_methods_supported,
+            &discovery.introspection_endpoint_auth_methods_supported,
+        ] {
+            assert!(methods.contains(&TokenEndpointAuthMethod::TlsClientAuth));
+            assert!(methods.contains(&TokenEndpointAuthMethod::SelfSignedTlsClientAuth));
+        }
+        let aliases = discovery.mtls_endpoint_aliases.clone().unwrap();
+        assert_eq!(
+            aliases.token_endpoint.as_str(),
+            "https://auth.example.com:8444/iam/realms/test-realm/protocol/openid-connect/token"
+        );
+        assert_eq!(
+            aliases.userinfo_endpoint.as_str(),
+            "https://auth.example.com:8444/iam/realms/test-realm/protocol/openid-connect/userinfo"
+        );
+        assert_eq!(
+            aliases.pushed_authorization_request_endpoint.as_str(),
+            "https://auth.example.com:8444/iam/realms/test-realm/protocol/openid-connect/ext/par"
+        );
+        assert_eq!(
+            aliases.revocation_endpoint.as_str(),
+            "https://auth.example.com:8444/iam/realms/test-realm/protocol/openid-connect/revoke"
+        );
+        assert_eq!(
+            aliases.introspection_endpoint.as_str(),
+            "https://auth.example.com:8444/iam/realms/test-realm/protocol/openid-connect/token/introspect"
+        );
+        let json = serde_json::to_value(&discovery).unwrap();
+        assert!(json["mtls_endpoint_aliases"].get("authorization_endpoint").is_none());
+        assert!(json["mtls_endpoint_aliases"].get("end_session_endpoint").is_none());
+
+        let without_pki = discovery.with_mtls_client_auth(false, true);
+        assert!(without_pki.tls_client_certificate_bound_access_tokens);
+        assert!(!without_pki
+            .token_endpoint_auth_methods_supported
+            .contains(&TokenEndpointAuthMethod::TlsClientAuth));
+        assert_eq!(
+            without_pki
+                .token_endpoint_auth_methods_supported
+                .iter()
+                .filter(|method| **method == TokenEndpointAuthMethod::SelfSignedTlsClientAuth)
+                .count(),
+            1
+        );
+        let disabled = without_pki.with_mtls_client_auth(false, false);
+        assert!(!disabled.tls_client_certificate_bound_access_tokens);
+        assert!(!disabled
+            .token_endpoint_auth_methods_supported
+            .contains(&TokenEndpointAuthMethod::SelfSignedTlsClientAuth));
+    }
+
+    #[test]
+    fn message_signing_policy_advertises_required_signed_request_objects() {
+        let mut discovery = DiscoveryResponse::for_realm("https://auth.example.com", "test-realm");
+        discovery.require_signed_request_object = Some(true);
+        let json = serde_json::to_value(&discovery).unwrap();
+        assert_eq!(json["require_signed_request_object"], true);
+        let decoded: DiscoveryResponse = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.require_signed_request_object, Some(true));
     }
 
     #[test]

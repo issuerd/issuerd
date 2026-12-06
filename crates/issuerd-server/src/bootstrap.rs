@@ -31,6 +31,16 @@ pub async fn run(
     debug!(bind = %config.bind, port = %config.port, tls = config.tls.is_some(), "server configuration");
 
     if let Some(ref tls) = config.tls {
+        if let Some(alias) = tls.mtls_alias.as_ref() {
+            let public_https =
+                url::Url::parse(&config.issuer_url).is_ok_and(|url| url.scheme() == "https");
+            if alias.port == 0 || alias.port == config.port || !public_https {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "mTLS alias requires a distinct nonzero port and an HTTPS issuer URL",
+                ));
+            }
+        }
         let handle = axum_server::Handle::new();
         let mut server_task =
             tokio::spawn(serve_tls(addr, tls.clone(), app.clone(), handle.clone()));
@@ -236,6 +246,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mtls_alias_rejects_unpublishable_listener_configuration() {
+        for (port, alias_port, issuer_url) in [
+            (8443, 0, "https://localhost:8443"),
+            (8443, 8443, "https://localhost:8443"),
+            (8443, 8444, "http://localhost:8443"),
+        ] {
+            let config = ServerConfig {
+                port,
+                issuer_url: issuer_url.to_string(),
+                tls: Some(crate::config::TlsConfig {
+                    mtls_alias: Some(crate::config::MtlsAliasConfig {
+                        port: alias_port,
+                        client_ca_path: "clients.pem".to_string(),
+                        allow_self_signed: false,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let error =
+                run(&config, axum::Router::new(), std::future::pending()).await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[tokio::test]
     async fn run_shutdown_completes_gracefully() {
         let config = ServerConfig {
             bind: "127.0.0.1".to_string(),
@@ -305,6 +341,7 @@ mod tests {
         let config = ServerConfig {
             bind: "127.0.0.1".to_string(),
             port: normal_port,
+            issuer_url: format!("https://localhost:{normal_port}"),
             tls: Some(crate::config::TlsConfig {
                 cert_path: cert_path.to_string_lossy().into_owned(),
                 key_path: key_path.to_string_lossy().into_owned(),
