@@ -44,6 +44,18 @@ def main() -> None:
             run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key_path))
         if not pub_path.exists():
             run("openssl", "ec", "-in", str(key_path), "-pubout", "-out", str(pub_path))
+        cert_path = PKI / f"{name}.crt"
+        if not cert_path.exists():
+            run(
+                "openssl", "req", "-new", "-x509", "-key", str(key_path),
+                "-out", str(cert_path), "-days", "1", "-subj", f"/CN={name}",
+                "-addext", "extendedKeyUsage=clientAuth",
+                "-addext", f"subjectAltName=DNS:{name}.conformance.test",
+            )
+        cert_text = cert_path.read_text(encoding="utf-8")
+        cert_der = base64.b64decode(
+            "".join(line for line in cert_text.splitlines() if not line.startswith("-----"))
+        )
         text = run("openssl", "ec", "-in", str(key_path), "-text", "-noout")
         private = byte_block(text, "priv:")
         public = byte_block(text, "pub:")
@@ -61,6 +73,7 @@ def main() -> None:
         }
         private_jwks[name] = jwk
         public_jwks[name] = {k: v for k, v in jwk.items() if k != "d"}
+        public_jwks[name]["x5c"] = [base64.b64encode(cert_der).decode("ascii")]
         os.chmod(key_path, 0o600)
 
     for name, jwk in private_jwks.items():
@@ -87,11 +100,22 @@ def main() -> None:
         "dpop_signing_alg": "ES256",
         "jwks": {"keys": [private_jwks["fapi-client-2"]]},
     }
+    for client_key, mtls_key, index in (("client", "mtls", 1), ("client2", "mtls2", 2)):
+        name = f"fapi-client-{index}"
+        config[client_key].update({
+            "token_endpoint_auth_method": "self_signed_tls_client_auth",
+            "tls_client_certificate_bound_access_tokens": True,
+            "use_mtls_endpoint_aliases": True,
+        })
+        config[mtls_key] = {
+            "cert": (PKI / f"{name}.crt").read_text(encoding="utf-8"),
+            "key": (PKI / f"{name}.key").read_text(encoding="utf-8"),
+        }
     config["resource"] = {
         "resourceUrl": "https://op.conformance.test:8443/realms/fapi20/protocol/openid-connect/userinfo",
     }
     config.pop("client_secret_post", None)
-    out = RESULTS / "fapi20-sp-dpop.json"
+    out = RESULTS / os.environ.get("FAPI20_CONFIG_NAME", "fapi20-sp-dpop.json")
     out.unlink(missing_ok=True)
     out.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     os.chmod(out, 0o600)

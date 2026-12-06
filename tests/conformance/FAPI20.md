@@ -1,17 +1,37 @@
 # FAPI 2.0 Conformance Harness
 
-Status: initial baseline runner. The main OIDC `run.sh` does not run FAPI plans yet.
+Status: targeted engineering harness. The main OIDC `run.sh` does not run FAPI plans. Passing individual modules is not a complete matrix result or an OIDF certification claim.
 
-## Security Profile DPoP baseline
+## Run a targeted variant
 
 From `tests/conformance/`:
 
 ```bash
 docker compose up -d --wait --build bind9 mongodb pki-init conformance-server issuerd-op cdn-shim test-runner
-MSYS_NO_PATHCONV=1 docker compose exec test-runner bash /harness-scripts/run-fapi20.sh
+MSYS_NO_PATHCONV=1 docker compose exec -e FAPI20_VARIANT=SP-DPOP test-runner bash /harness-scripts/run-fapi20.sh
 docker compose down --volumes
 ```
 
-The runner generates two disposable EC client key pairs and registers their public keys with Issuerd. Private keys are confined to gitignored `results/fapi20-pki/` by default (override with `FAPI20_PKI_DIR`); the shared local CA remains in `pki/`. It provisions realm `fapi20`, two `client-jwt` clients, and `conformance-user`, then invokes the pristine `fapi2-security-profile-final-test-plan` with `private_key_jwt`, DPoP, unsigned PAR, plain response, OpenID Connect, and Grant Management disabled.
+The default runs only `fapi2-security-profile-final-happy-flow`. Select another module with `FAPI20_MODULE`, or the complete selected plan with `FAPI20_FULL=1`. Variants are `SP-DPOP`, `SP-MTLS`, `MS-DPOP`, `MS-MTLS`, `CCG-DPOP`, and `CCG-MTLS`. Message Signing uses the same happy-flow module name in the pristine suite. `FAPI20_MATRIX=1 FAPI20_FULL=1` runs all six generic plans sequentially; only a clean, fully reviewed result of that command is a matrix pass.
 
-Results are written to `results/fapi20-sp-dpop-output.log` and `results/export-json/`. By default only `fapi2-security-profile-final-happy-flow` runs; set `FAPI20_MODULE` to select another module or `FAPI20_FULL=1` to run the complete plan. The expected-failure and expected-skip lists are empty; every failure or skip must be analyzed and recorded in `FAPI20/JOURNAL.md` before expanding the matrix.
+Example targeted mTLS run:
+
+```bash
+MSYS_NO_PATHCONV=1 docker compose exec -e FAPI20_VARIANT=SP-MTLS -e FAPI20_MODULE=fapi2-security-profile-final-happy-flow test-runner bash /harness-scripts/run-fapi20.sh
+```
+
+## Disposable credentials and topology
+
+The generator creates two EC private keys and self-signed client certificates with `clientAuth`. Each public JWKS contains the matching `x5c` certificate and public key fields, never the private scalar. Suite `mtls`/`mtls2` configuration carries the disposable PEM client certificate/key; upstream logs can expose those private keys, so they are not committed evidence.
+
+Private material is confined to gitignored `results/fapi20-pki/` by default (override with `FAPI20_PKI_DIR`). The suite config in `results/` is secret-bearing and gitignored too. The shared local CA remains in `pki/`.
+
+The OP serves ordinary TLS on `8443` with optional self-signed client certificates and a required-certificate alias on `8444`. Discovery advertises aliases for token, PAR, UserInfo, revocation, and introspection, not browser authorization/login. Client authentication uses exact `x5c`/JWK matching; no CA-only hint restricts a self-signed client from presenting its certificate. Registered mTLS clients also enable certificate-bound tokens and alias use.
+
+Provisioning recreates realm `fapi20` and two static clients. `FAPI20_PROFILE` selects `security-profile` or `message-signing`; `FAPI20_CLIENT_AUTH` selects `private_key_jwt` or `mtls`. Bootstrap verifies the actual discovery issuer, PAR requirement, and mTLS aliases before invoking a plan. Expected-failure and expected-skip files remain empty. Any failure or skip must be analyzed and recorded in `FAPI20/JOURNAL.md` rather than hidden.
+
+## Results
+
+Each variant writes `/results/fapi20-<lowercase-variant>-output.log`, a secret-bearing suite configuration, and an exported zip under `/results/export-json/<lowercase-variant>/`. These paths map to gitignored `tests/conformance/results/` on the host. Keep raw exports out of git: they can contain disposable private keys and tokens. Record plan/module IDs, condition counts, warnings, and failures in the journal instead.
+
+The upstream suite checkout stays pristine. The runner adds only external configuration, credentials, provisioning, and result analysis.

@@ -55,9 +55,17 @@ def main() -> None:
         admin,
     )
 
+    client_auth = os.environ.get("FAPI20_CLIENT_AUTH", "private_key_jwt")
+    if client_auth not in ("private_key_jwt", "mtls"):
+        raise RuntimeError("FAPI20_CLIENT_AUTH must be private_key_jwt or mtls")
     for index in (1, 2):
         client_id = f"fapi-client-{index}"
         public_jwks = (PKI / f"{client_id}-public.jwk").read_text(encoding="utf-8")
+        mtls_attributes = {
+            "token_endpoint_auth_method": "self_signed_tls_client_auth",
+            "tls_client_certificate_bound_access_tokens": "true",
+            "use_mtls_endpoint_aliases": "true",
+        }
         request(
             "POST",
             "/admin/realms/fapi20/clients",
@@ -67,7 +75,9 @@ def main() -> None:
                 "enabled": True,
                 "protocol": "openid-connect",
                 "public_client": False,
-                "client_authenticator_type": "client-jwt",
+                "client_authenticator_type": (
+                    "client-x509" if client_auth == "mtls" else "client-jwt"
+                ),
                 "redirect_uris": [
                     "https://suite.conformance.test:8443/test/a/issuerd/callback",
                     "https://suite.conformance.test:8443/test/a/issuerd/callback?dummy1=lorem&dummy2=ipsum",
@@ -83,6 +93,7 @@ def main() -> None:
                     "jwks.string": public_jwks,
                     "require.pushed.authorization.requests": "true",
                     "request_object_signing_alg": "ES256",
+                    **(mtls_attributes if client_auth == "mtls" else {}),
                 },
             },
             admin,
@@ -113,6 +124,18 @@ def main() -> None:
     expected_issuer = f"{BASE_URL}/realms/fapi20"
     if discovery.get("issuer") != expected_issuer:
         raise RuntimeError("FAPI realm discovery returned an unexpected issuer")
+    if not discovery.get("require_pushed_authorization_requests"):
+        raise RuntimeError("FAPI realm discovery does not require PAR")
+    if client_auth == "mtls":
+        if not discovery.get("tls_client_certificate_bound_access_tokens"):
+            raise RuntimeError("FAPI mTLS discovery does not enable certificate-bound tokens")
+        aliases = discovery.get("mtls_endpoint_aliases", {})
+        for endpoint in (
+            "token_endpoint", "userinfo_endpoint", "pushed_authorization_request_endpoint",
+            "revocation_endpoint", "introspection_endpoint",
+        ):
+            if not aliases.get(endpoint, "").startswith("https://op.conformance.test:8444/"):
+                raise RuntimeError(f"FAPI mTLS alias is missing or incorrect: {endpoint}")
     print("Provisioned realm fapi20, clients fapi-client-1/2, and conformance-user; discovery verified")
 
 
