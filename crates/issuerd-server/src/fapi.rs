@@ -144,7 +144,7 @@ pub fn validate_request_object_claims(
     claims: &serde_json::Map<String, serde_json::Value>,
     issuer: &str,
 ) -> Result<(), IssuerdError> {
-    if !enabled(realm) {
+    if profile(realm) != FapiProfile::MessageSigning {
         return Ok(());
     }
     let audience_matches = match claims.get("aud") {
@@ -162,13 +162,18 @@ pub fn validate_request_object_claims(
     let exp = claims.get("exp").and_then(serde_json::Value::as_i64).ok_or_else(|| {
         IssuerdError::InvalidRequest("FAPI request object exp is required".to_string())
     })?;
-    let baseline = claims
-        .get("nbf")
-        .or_else(|| claims.get("iat"))
-        .and_then(serde_json::Value::as_i64);
-    if baseline.is_some_and(|baseline| exp < baseline || exp - baseline > 60) {
+    let nbf = claims.get("nbf").and_then(serde_json::Value::as_i64).ok_or_else(|| {
+        IssuerdError::InvalidRequest("FAPI Message Signing requires request object nbf".to_string())
+    })?;
+    let now = issuerd_core::Timestamp::now().timestamp();
+    if nbf < now - 3600 || nbf > now + 60 {
         return Err(IssuerdError::InvalidRequest(
-            "FAPI request object lifetime must not exceed 60 seconds".to_string(),
+            "FAPI request object nbf is outside the accepted window".to_string(),
+        ));
+    }
+    if exp < nbf || exp - nbf > 3600 {
+        return Err(IssuerdError::InvalidRequest(
+            "FAPI request object lifetime must not exceed 60 minutes".to_string(),
         ));
     }
     Ok(())
@@ -381,6 +386,7 @@ mod tests {
     fn fapi_request_object_requires_exact_audience_exp_and_bounded_lifetime() {
         let realm = realm(Some("message-signing"));
         let issuer = "https://op.example/realms/fapi";
+        let now = issuerd_core::Timestamp::now().timestamp();
         let claims = |audience, exp, nbf| {
             serde_json::json!({"aud": audience, "exp": exp, "nbf": nbf})
                 .as_object()
@@ -389,26 +395,53 @@ mod tests {
         };
         assert!(validate_request_object_claims(
             &realm,
-            &claims(serde_json::json!(issuer), 160, 100),
+            &claims(serde_json::json!(issuer), now + 60, now),
             issuer,
         )
         .is_ok());
         assert!(validate_request_object_claims(
             &realm,
-            &claims(serde_json::json!(["https://elsewhere.example", issuer]), 160, 100),
+            &claims(serde_json::json!(["https://elsewhere.example", issuer]), now + 60, now),
             issuer,
         )
         .is_ok());
         assert!(validate_request_object_claims(
             &realm,
-            &claims(serde_json::json!(["https://elsewhere.example"]), 160, 100),
+            &claims(serde_json::json!(["https://elsewhere.example"]), now + 60, now),
             issuer,
         )
         .is_err());
         assert!(validate_request_object_claims(
             &realm,
-            &claims(serde_json::json!(issuer), 161, 100),
+            &claims(serde_json::json!(issuer), now + 3600, now),
             issuer
+        )
+        .is_ok());
+        assert!(validate_request_object_claims(
+            &realm,
+            &claims(serde_json::json!(issuer), now + 3601, now),
+            issuer
+        )
+        .is_err());
+        assert!(validate_request_object_claims(
+            &realm,
+            &claims(serde_json::json!(issuer), now, now + 61),
+            issuer
+        )
+        .is_err());
+        assert!(validate_request_object_claims(
+            &realm,
+            &claims(serde_json::json!(issuer), now, now - 3601),
+            issuer
+        )
+        .is_err());
+        assert!(validate_request_object_claims(
+            &realm,
+            &serde_json::json!({"aud": issuer, "exp": now + 300})
+                .as_object()
+                .unwrap()
+                .clone(),
+            issuer,
         )
         .is_err());
         assert!(validate_request_object_claims(
@@ -423,6 +456,11 @@ mod tests {
             issuer,
         )
         .is_err());
+        let security_profile = self::realm(Some("security-profile"));
+        assert!(
+            validate_request_object_claims(&security_profile, &serde_json::Map::new(), issuer,)
+                .is_ok()
+        );
         assert!(
             validate_request_object_claims(&Realm::default(), &serde_json::Map::new(), issuer,)
                 .is_ok()
