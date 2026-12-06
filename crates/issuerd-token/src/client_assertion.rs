@@ -375,6 +375,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_key_jwt_es256_roundtrip() {
+        let crypto = RingCryptoProvider::new(CryptoConfig {
+            default_alg: Algorithm::Es256,
+            rsa_key_size: 2048,
+        })
+        .unwrap();
+        let jwk_set = crypto.get_public_keys().await.unwrap();
+        let kid = jwk_set.keys[0].kid.clone();
+        let token = crypto
+            .sign(&serde_json::to_string(&valid_claims()).unwrap(), Algorithm::Es256, &kid)
+            .await
+            .unwrap();
+        let jwks = serde_json::to_value(&jwk_set).unwrap();
+        let claims = validate_private_key_assertion(&token, &jwks, &req_with(&accepted())).unwrap();
+        assert_eq!(claims.iss, CLIENT_ID);
+        assert_eq!(claims.sub, CLIENT_ID);
+    }
+
+    #[tokio::test]
     async fn private_key_jwt_audience_array_accepted() {
         let fx = rsa_fixture().await;
         let aud = accepted();

@@ -333,12 +333,9 @@ pub(crate) async fn resolve_par_params(
         }
         return Ok((params, false));
     }
-    // Only client_id may accompany a PAR reference; the stored request is the
-    // complete authorization request (stricter than Keycloak, which merges —
-    // recorded in tests/KEYCLOAK_DIFFS.md).
-    if params.keys().any(|k| k != "client_id" && k != "request_uri") {
-        reject!(IssuerdError::InvalidRequest("only client_id may accompany request_uri".into()));
-    }
+    // OIDC Core requires selected request parameters to be repeated alongside
+    // a request object reference. Repeated values must be identical to the
+    // pushed request; no query parameter may extend or replace it.
     let client_id = match params.get("client_id") {
         Some(c) if !c.is_empty() => c,
         _ => reject!(IssuerdError::InvalidRequest("client_id is required with request_uri".into())),
@@ -377,6 +374,15 @@ pub(crate) async fn resolve_par_params(
     if data.client_id != *client_id {
         warn!(realm = %realm.id, client_id = %crate::spiffe_client::pseudonymous_client_id(client_id), "PAR request_uri presented by a different client");
         reject!(IssuerdError::InvalidRequest("request_uri was not issued to this client".into()));
+    }
+
+    if params.iter().any(|(key, value)| {
+        key != "client_id" && key != "request_uri" && data.params.get(key) != Some(value)
+    }) {
+        reject!(IssuerdError::InvalidRequest(
+            "parameters accompanying request_uri must match the pushed authorization request"
+                .into(),
+        ));
     }
 
     debug!(realm = %realm.id, client_id = %crate::spiffe_client::pseudonymous_client_id(client_id), "pushed authorization request consumed");
@@ -611,6 +617,80 @@ mod tests {
         .unwrap();
         assert!(!used_par);
         assert_eq!(out["response_type"], "code");
+    }
+
+    #[tokio::test]
+    async fn repeated_parameters_must_match_the_pushed_request() {
+        let cfg = ServerConfig::default();
+        let state = Arc::new(ServerState::from_config(&cfg).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let stored = HashMap::from([
+            ("response_type".to_string(), "code".to_string()),
+            ("scope".to_string(), "openid".to_string()),
+            ("redirect_uri".to_string(), "http://localhost:8080/".to_string()),
+            ("state".to_string(), "expected-state".to_string()),
+        ]);
+        let request_id = "matching-repeated-parameters";
+        let data = ParData {
+            client_id: "admin-cli".to_string(),
+            params: stored.clone(),
+        };
+        state
+            .cache
+            .set(
+                &par_cache_key(&realm.id, request_id),
+                serde_json::to_vec(&data).unwrap(),
+                Some(std::time::Duration::from_secs(PAR_TTL_SECS)),
+            )
+            .await
+            .unwrap();
+        let mut params = stored.clone();
+        params.insert("client_id".to_string(), "admin-cli".to_string());
+        params.insert("request_uri".to_string(), format!("{PAR_REQUEST_URI_PREFIX}{request_id}"));
+        let (resolved, used_par) = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &axum::http::HeaderMap::new(),
+            params,
+        )
+        .await
+        .unwrap();
+        assert!(used_par);
+        assert_eq!(resolved, stored);
+
+        for (key, value) in [
+            ("state", "different-state"),
+            ("redirect_uri", "https://attacker.example/callback"),
+            ("unknown", "value"),
+        ] {
+            let request_id = format!("mismatched-{key}");
+            state
+                .cache
+                .set(
+                    &par_cache_key(&realm.id, &request_id),
+                    serde_json::to_vec(&data).unwrap(),
+                    Some(std::time::Duration::from_secs(PAR_TTL_SECS)),
+                )
+                .await
+                .unwrap();
+            let mut params = stored.clone();
+            params.insert("client_id".to_string(), "admin-cli".to_string());
+            params
+                .insert("request_uri".to_string(), format!("{PAR_REQUEST_URI_PREFIX}{request_id}"));
+            params.insert(key.to_string(), value.to_string());
+            let result = resolve_par_params(
+                &state,
+                &realm,
+                "master",
+                &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                &axum::http::HeaderMap::new(),
+                params,
+            )
+            .await;
+            assert!(result.is_err(), "{key} mismatch must be rejected");
+        }
     }
 
     #[tokio::test]
