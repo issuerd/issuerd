@@ -207,7 +207,7 @@ pub async fn par_handler_with_certificate(
             Ok(p) => p,
             Err(e) => {
                 warn!(realm = %realm_id, error = %e, "pushed request object validation failed");
-                return par_endpoint_error(&IssuerdError::InvalidRequest(
+                return par_endpoint_error(&IssuerdError::InvalidRequestObject(
                     "invalid request object".into(),
                 ));
             }
@@ -605,6 +605,19 @@ mod tests {
         let back: ParData = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(back.client_id, "client1");
         assert_eq!(back.params["response_type"], "code");
+    }
+
+    #[tokio::test]
+    async fn jar_validation_failure_uses_invalid_request_object() {
+        let response = par_endpoint_error(&IssuerdError::InvalidRequestObject(
+            "invalid request object".into(),
+        ));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["error"], "invalid_request_object");
     }
 
     fn dpop_proof(state: &ServerState) -> (String, String) {
