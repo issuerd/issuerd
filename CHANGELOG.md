@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Public Rust FAPI models.** `ConfirmationClaim` gains `x5t_s256` and `TokenRequest` gains `dpop_jkt`. Downstream Rust struct literals must initialize these fields (`None` for DPoP-only requests, `None` or `..Default::default()` for confirmation claims); JSON and OAuth wire representations remain backward compatible. This is an explicit source-level migration for FAPI support.
 - **Rust build toolchain.** Pin local development, CI, release, cross-compilation, and Docker builds to Rust 1.100.1, remove unused workspace and crate dependency declarations reported by the new Cargo, and scope the SPNEGO `base64` dependency to Unix builds. The workspace MSRV remains Rust 1.95.
 
+### Security
+
+- **serde_json advisories.** Update the locked `serde_json` dependency to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650, covering RawValue validation and stack exhaustion during untrusted JSON parsing. No API or configuration changes are required.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added
