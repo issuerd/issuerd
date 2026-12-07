@@ -3059,6 +3059,7 @@ mod tests {
             .unwrap();
         let pool = storage.pool().clone();
         let migration = tokio::spawn(async move { crate::migration::run_migrations(&pool).await });
+        tokio::task::yield_now().await;
         for _ in 0..500 {
             let locks: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")
