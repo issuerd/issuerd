@@ -234,6 +234,11 @@ pub(crate) async fn verify_client_auth_with_certificate(
                 .ok_or_else(|| unauthorized("client certificate is required for client-x509"))?;
             match crate::mtls::certificate_client_auth_method(client)? {
                 Some(crate::mtls::CertificateClientAuthMethod::Pki) => {
+                    if !chain.pki_allowed() {
+                        return Err(unauthorized(
+                            "PKI client authentication is not allowed on a self-signed listener",
+                        ));
+                    }
                     crate::mtls_pki::verify_pki_certificate(
                         client,
                         chain.end_entity(),
@@ -241,6 +246,11 @@ pub(crate) async fn verify_client_auth_with_certificate(
                     )
                 }
                 Some(crate::mtls::CertificateClientAuthMethod::SelfSigned) => {
+                    if !chain.self_signed_allowed() {
+                        return Err(unauthorized(
+                            "self-signed client authentication is not allowed on a PKI listener",
+                        ));
+                    }
                     crate::mtls::verify_self_signed_certificate(
                         client,
                         chain.end_entity(),
@@ -753,6 +763,58 @@ mod tests {
         client.secret = Some(SECRET.to_string());
         let params = HashMap::from([("client_secret".to_string(), SECRET.to_string())]);
         assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn certificate_auth_methods_cannot_cross_listener_trust_models() {
+        let state = test_state().await;
+        let realm_id = RealmId::new("master").unwrap();
+        let params = HashMap::new();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![b"certificate".to_vec()];
+        let chain = crate::mtls::peer_certificate_chain_from_tls_info(&info).unwrap();
+
+        let mut pki = make_client(ClientAuthenticatorType::ClientX509);
+        pki.attributes.insert(
+            crate::mtls::ATTR_TLS_CLIENT_AUTH_SUBJECT_DN.to_string(),
+            "CN=pki-client".to_string(),
+        );
+        let self_signed_transport = crate::mtls::MtlsTransport {
+            allow_self_signed: true,
+            alias_port: None,
+        };
+        let self_signed_chain = chain.clone().with_transport(Some(self_signed_transport));
+        assert!(verify_client_auth_with_certificate(
+            &state,
+            &realm_id,
+            "master",
+            &pki,
+            &params,
+            Some(&self_signed_chain),
+        )
+        .await
+        .is_err());
+
+        let mut self_signed = make_client(ClientAuthenticatorType::ClientX509);
+        self_signed.attributes.insert(
+            crate::client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD.to_string(),
+            "self_signed_tls_client_auth".to_string(),
+        );
+        let pki_transport = crate::mtls::MtlsTransport {
+            allow_self_signed: false,
+            alias_port: None,
+        };
+        let pki_chain = chain.with_transport(Some(pki_transport));
+        assert!(verify_client_auth_with_certificate(
+            &state,
+            &realm_id,
+            "master",
+            &self_signed,
+            &params,
+            Some(&pki_chain),
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]

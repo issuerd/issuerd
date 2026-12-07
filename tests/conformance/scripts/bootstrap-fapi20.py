@@ -63,7 +63,9 @@ def main() -> None:
         public_jwks = (PKI / f"{client_id}-public.jwk").read_text(encoding="utf-8")
         mtls_attributes = {
             "token_endpoint_auth_method": "self_signed_tls_client_auth",
-            "tls_client_certificate_bound_access_tokens": "true",
+            "tls_client_certificate_bound_access_tokens": os.environ.get(
+                "FAPI20_CERTIFICATE_BOUND", "true"
+            ),
             "use_mtls_endpoint_aliases": "true",
         }
         request(

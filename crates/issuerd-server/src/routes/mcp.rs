@@ -42,7 +42,7 @@ use crate::{
         invalid_token_challenge_for_scheme, no_credentials_challenge, use_dpop_nonce_challenge,
         ChallengeScheme,
     },
-    dpop::{verify_mcp_proof_header, DpopRejection, DPOP_NONCE_HEADER},
+    dpop::{verify_mcp_proof_header_with_policy, DpopRejection, DPOP_NONCE_HEADER},
     state::ServerState,
 };
 
@@ -167,14 +167,17 @@ impl McpHttpAdapter {
             realm_mcp_resource(&self.state.config.issuer_url, target_realm.name.as_str());
         let metadata =
             realm_mcp_metadata_url(&self.state.config.issuer_url, target_realm.name.as_str());
-        let authenticated =
-            match self.authenticate(&parts.headers, &target_realm, &resource, &metadata).await {
-                Ok(authenticated) => authenticated,
-                Err(error) => {
-                    let (response, nonce) = *error;
-                    return finalize_response(response, nonce.as_deref());
-                }
-            };
+        let tls_info = parts.extensions.get::<Arc<axum_server::tls::TlsInfo>>().cloned();
+        let authenticated = match self
+            .authenticate(&parts.headers, &target_realm, &resource, &metadata, tls_info)
+            .await
+        {
+            Ok(authenticated) => authenticated,
+            Err(error) => {
+                let (response, nonce) = *error;
+                return finalize_response(response, nonce.as_deref());
+            }
+        };
         let response_nonce = authenticated.response_nonce;
 
         if let Some(tool_name) = validated.tool_name.as_deref() {
@@ -254,6 +257,7 @@ impl McpHttpAdapter {
         target_realm: &Realm,
         resource: &str,
         metadata: &str,
+        tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
     ) -> AuthResult<AuthenticatedRequest> {
         let credential = match parse_authorization(headers, self.state.config.mcp.require_dpop) {
             Ok(Some(credential)) => credential,
@@ -310,7 +314,7 @@ impl McpHttpAdapter {
         };
 
         let response_nonce = self
-            .enforce_dpop(headers, target_realm, resource, metadata, &credential, &claims)
+            .enforce_dpop(headers, target_realm, resource, metadata, &credential, &claims, tls_info)
             .await?;
         Ok(AuthenticatedRequest {
             context,
@@ -319,6 +323,7 @@ impl McpHttpAdapter {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn enforce_dpop(
         &self,
         headers: &HeaderMap,
@@ -327,34 +332,65 @@ impl McpHttpAdapter {
         metadata: &str,
         credential: &Credential,
         claims: &AccessTokenClaims,
+        tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
     ) -> AuthResult<Option<String>> {
         let invalid_token = || {
             auth_error(invalid_token_challenge_for_scheme(credential.scheme, metadata, None), None)
         };
         if self.state.config.mcp.require_dpop && credential.scheme != ChallengeScheme::Dpop {
-            if claims.cnf.is_some() {
+            if claims
+                .cnf
+                .as_ref()
+                .is_some_and(issuerd_core::ConfirmationClaim::has_dpop_binding)
+            {
                 return Err(invalid_token());
             }
             return Err(auth_error(invalid_dpop_proof_challenge(metadata, None), None));
         }
         match credential.scheme {
             ChallengeScheme::Bearer => {
-                if claims.cnf.is_some() {
+                if claims
+                    .cnf
+                    .as_ref()
+                    .is_some_and(issuerd_core::ConfirmationClaim::has_dpop_binding)
+                {
                     return Err(invalid_token());
                 }
-                return Ok(None);
             }
-            ChallengeScheme::Dpop if claims.cnf.is_none() => return Err(invalid_token()),
+            ChallengeScheme::Dpop
+                if claims
+                    .cnf
+                    .as_ref()
+                    .is_none_or(|confirmation| !confirmation.has_dpop_binding()) =>
+            {
+                return Err(invalid_token());
+            }
             ChallengeScheme::Dpop => {}
         }
+        if let Some(expected) =
+            claims.cnf.as_ref().and_then(|confirmation| confirmation.x5t_s256.as_deref())
+        {
+            let Some(chain) =
+                tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info)
+            else {
+                return Err(invalid_token());
+            };
+            if crate::mtls::certificate_thumbprint_sha256(chain.end_entity()) != expected {
+                return Err(invalid_token());
+            }
+        }
+        if credential.scheme == ChallengeScheme::Bearer {
+            return Ok(None);
+        }
 
-        let verification = verify_mcp_proof_header(
+        let verification = verify_mcp_proof_header_with_policy(
             &self.state,
             &target_realm.id,
             headers,
             "POST",
             resource,
             Some(&credential.token),
+            crate::fapi::enabled(target_realm),
         )
         .await
         .map_err(|error| match error {
@@ -1741,5 +1777,84 @@ mod tests {
         assert_eq!(message["result"]["isError"], false);
         assert_eq!(message["result"]["structuredContent"]["realm"], "master");
         server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn certificate_only_bearer_token_requires_matching_certificate() {
+        let config = crate::config::ServerConfig {
+            mcp: crate::config::McpConfig {
+                enabled: true,
+                require_dpop: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = Arc::new(crate::state::ServerState::from_config(&config).await.unwrap());
+        let adapter =
+            McpHttpAdapter::new(state.clone(), crate::mcp_service::admin_state(&state), true)
+                .unwrap();
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let resource = realm_mcp_resource(&state.config.issuer_url, "master");
+        let certificate = b"certificate";
+        let thumbprint = crate::mtls::certificate_thumbprint_sha256(
+            &rustls_pki_types::CertificateDer::from(certificate.to_vec()),
+        );
+        let now = issuerd_core::Timestamp::now().timestamp();
+        let claims = issuerd_core::AccessTokenClaims {
+            jti: issuerd_core::JwtId::new("certificate-only").unwrap(),
+            iss: issuerd_core::Issuer::new("http://localhost:8080/realms/master").unwrap(),
+            sub: issuerd_core::UserId::new("admin").unwrap(),
+            aud: issuerd_core::Audience::new("admin-cli").unwrap(),
+            exp: now + 300,
+            iat: now,
+            nbf: now,
+            scope: issuerd_core::Scope::parse("mcp:read"),
+            typ: issuerd_core::JwtType::Bearer,
+            azp: Some("admin-cli".to_string()),
+            session_state: None,
+            realm_access: None,
+            resource_access: None,
+            sid: None,
+            claims: None,
+            cnf: Some(issuerd_core::ConfirmationClaim {
+                jkt: String::new(),
+                x5t_s256: Some(thumbprint),
+            }),
+            authorization_details: None,
+            resource: Some(resource.clone()),
+        };
+        let credential = Credential {
+            scheme: ChallengeScheme::Bearer,
+            token: "access-token".to_string(),
+        };
+        let mut wrong_info = axum_server::tls::TlsInfo::default();
+        wrong_info.peer_certificates = vec![b"different".to_vec()];
+        let rejected = adapter
+            .enforce_dpop(
+                &HeaderMap::new(),
+                &realm,
+                &resource,
+                "metadata",
+                &credential,
+                &claims,
+                Some(Arc::new(wrong_info)),
+            )
+            .await;
+        assert!(rejected.is_err());
+
+        let mut matching_info = axum_server::tls::TlsInfo::default();
+        matching_info.peer_certificates = vec![certificate.to_vec()];
+        let accepted = adapter
+            .enforce_dpop(
+                &HeaderMap::new(),
+                &realm,
+                &resource,
+                "metadata",
+                &credential,
+                &claims,
+                Some(Arc::new(matching_info)),
+            )
+            .await;
+        assert!(accepted.is_ok());
     }
 }

@@ -26,10 +26,18 @@ pub enum CertificateClientAuthMethod {
     SelfSigned,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MtlsTransport {
+    pub allow_self_signed: bool,
+    pub alias_port: Option<u16>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ClientCertificateChain {
     end_entity: CertificateDer<'static>,
     intermediates: Vec<CertificateDer<'static>>,
+    pki_allowed: bool,
+    self_signed_allowed: bool,
 }
 
 impl ClientCertificateChain {
@@ -39,6 +47,22 @@ impl ClientCertificateChain {
 
     pub fn intermediates(&self) -> &[CertificateDer<'static>] {
         &self.intermediates
+    }
+
+    pub fn with_transport(mut self, transport: Option<MtlsTransport>) -> Self {
+        if let Some(transport) = transport {
+            self.pki_allowed = !transport.allow_self_signed;
+            self.self_signed_allowed = transport.allow_self_signed;
+        }
+        self
+    }
+
+    pub fn pki_allowed(&self) -> bool {
+        self.pki_allowed
+    }
+
+    pub fn self_signed_allowed(&self) -> bool {
+        self.self_signed_allowed
     }
 }
 
@@ -57,6 +81,8 @@ pub fn peer_certificate_chain_from_tls_info(info: &TlsInfo) -> Option<ClientCert
             .iter()
             .map(|certificate| CertificateDer::from(certificate.clone()))
             .collect(),
+        pki_allowed: true,
+        self_signed_allowed: true,
     })
 }
 

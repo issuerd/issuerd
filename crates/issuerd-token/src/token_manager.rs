@@ -360,7 +360,12 @@ impl<C: CryptoProvider> TokenManager<C> {
         };
 
         let token = self
-            .sign_claims_with_overlay(&claims, claims_overlay, self.signing_alg_for_realm(realm))
+            .sign_claims_with_overlay(
+                Some(realm),
+                &claims,
+                claims_overlay,
+                self.signing_alg_for_realm(realm),
+            )
             .await?
             .0;
         Ok(AccessToken { token, claims })
@@ -490,7 +495,9 @@ impl<C: CryptoProvider> TokenManager<C> {
             resource: resource.map(str::to_string),
         };
 
-        let (token, _) = self.sign_claims(&claims, self.signing_alg_for_realm(realm)).await?;
+        let (token, _) = self
+            .sign_claims_for_realm(Some(realm), &claims, self.signing_alg_for_realm(realm))
+            .await?;
         Ok(RefreshToken { token, claims })
     }
 
@@ -567,7 +574,7 @@ impl<C: CryptoProvider> TokenManager<C> {
         };
 
         let (token, header_alg) =
-            self.sign_claims_with_overlay(&claims, claims_overlay, alg).await?;
+            self.sign_claims_with_overlay(Some(realm), &claims, claims_overlay, alg).await?;
 
         // Re-compute hashes with the actual algorithm used for signing.
         let actual_alg = header_alg
@@ -612,7 +619,9 @@ impl<C: CryptoProvider> TokenManager<C> {
             sid: session_id.cloned(),
         };
 
-        let (token, _) = self.sign_claims(&claims, self.signing_alg_for_realm(realm)).await?;
+        let (token, _) = self
+            .sign_claims_for_realm(Some(realm), &claims, self.signing_alg_for_realm(realm))
+            .await?;
         Ok(LogoutToken { token, claims })
     }
 
@@ -646,7 +655,9 @@ impl<C: CryptoProvider> TokenManager<C> {
             .insert("exp".to_string(), serde_json::Value::from(now + JARM_RESPONSE_LIFETIME_SECS));
         claims.insert("iat".to_string(), serde_json::Value::from(now));
 
-        let (token, _) = self.sign_claims(&claims, self.signing_alg_for_realm(realm)).await?;
+        let (token, _) = self
+            .sign_claims_for_realm(Some(realm), &claims, self.signing_alg_for_realm(realm))
+            .await?;
         Ok(token)
     }
 
@@ -866,7 +877,11 @@ impl<C: CryptoProvider> TokenManager<C> {
                 let c = validated.claims;
                 // RFC 9449 §6.1: a DPoP-bound token introspects with
                 // `token_type: DPoP` and its `cnf` confirmation claim.
-                let token_type = if c.cnf.is_some() {
+                let token_type = if c
+                    .cnf
+                    .as_ref()
+                    .is_some_and(issuerd_core::ConfirmationClaim::has_dpop_binding)
+                {
                     issuerd_core::TokenType::Dpop
                 } else {
                     issuerd_core::TokenType::Bearer
@@ -971,12 +986,22 @@ impl<C: CryptoProvider> TokenManager<C> {
             serde_json::Value::String(client.client_id.as_str().to_string()),
         );
         full.insert("iat".to_string(), serde_json::Value::from(now));
-        let (token, _) = self.sign_claims(&full, alg).await?;
+        let (token, _) = self.sign_claims_for_realm(Some(realm), &full, alg).await?;
         Ok(token)
     }
 
+    #[cfg(test)]
     async fn sign_claims<T: serde::Serialize>(
         &self,
+        claims: &T,
+        alg: Algorithm,
+    ) -> Result<(String, String), IssuerdError> {
+        self.sign_claims_for_realm(None, claims, alg).await
+    }
+
+    async fn sign_claims_for_realm<T: serde::Serialize>(
+        &self,
+        realm: Option<&Realm>,
         claims: &T,
         alg: Algorithm,
     ) -> Result<(String, String), IssuerdError> {
@@ -989,6 +1014,13 @@ impl<C: CryptoProvider> TokenManager<C> {
                 .ok_or_else(|| IssuerdError::ServerError("no active signing keys".into()))?;
             (jwk.kid.clone(), jwk.alg)
         };
+        if realm.is_some_and(Realm::fapi_enabled)
+            && !matches!(alg, Algorithm::Es256 | Algorithm::EdDsa)
+        {
+            return Err(IssuerdError::ServerError(
+                "FAPI realm requires an ES256 or EdDSA signing key".into(),
+            ));
+        }
         let payload = serde_json::to_string(claims)
             .map_err(|e| IssuerdError::ServerError(format!("JSON serialization failed: {e}")))?;
         let token = self.crypto.sign(&payload, alg, &kid).await?;
@@ -1003,12 +1035,13 @@ impl<C: CryptoProvider> TokenManager<C> {
     /// claims struct. Returns the compact JWS and the algorithm used.
     async fn sign_claims_with_overlay<T: serde::Serialize>(
         &self,
+        realm: Option<&Realm>,
         claims: &T,
         overlay: Option<serde_json::Map<String, serde_json::Value>>,
         alg: Algorithm,
     ) -> Result<(String, String), IssuerdError> {
         match overlay {
-            None => self.sign_claims(claims, alg).await,
+            None => self.sign_claims_for_realm(realm, claims, alg).await,
             Some(overlay) => {
                 let mut value = serde_json::to_value(claims).map_err(|e| {
                     IssuerdError::ServerError(format!("JSON serialization failed: {e}"))
@@ -1021,7 +1054,7 @@ impl<C: CryptoProvider> TokenManager<C> {
                         map.insert(key, val);
                     }
                 }
-                self.sign_claims(&value, alg).await
+                self.sign_claims_for_realm(realm, &value, alg).await
             }
         }
     }
@@ -1036,8 +1069,9 @@ impl<C: CryptoProvider> TokenManager<C> {
 /// `default_signature_algorithm` attribute picks which
 /// server-global active key signs its tokens. Passive (disabled) keys are not
 /// in this snapshot and therefore never sign. When no key matches, the
-/// default signing key (`keys[0]`, the newest active key overall) is used so
-/// issuance never breaks on a misconfigured realm.
+/// default signing key (`keys[0]`, the newest active key overall) is used for
+/// non-FAPI compatibility. FAPI realms reject a resulting disallowed algorithm
+/// instead of silently falling back to an unsuitable key.
 fn select_signing_jwk(jwks: &JwkSet, alg: Algorithm) -> Option<&Jwk> {
     jwks.keys.iter().find(|k| k.alg == alg).or_else(|| jwks.keys.first())
 }
@@ -5328,6 +5362,98 @@ mod tests {
         assert_eq!(header["alg"], "RS256");
         assert_eq!(header["kid"], kids[1].0.as_str());
         assert!(tm.validate_access_token(&token.token).is_ok());
+    }
+
+    #[tokio::test]
+    async fn fapi_realm_rejects_disallowed_signing_algorithms() {
+        let (tm, _) = multi_alg_tm().await;
+        let session = SessionId::new("s1").unwrap();
+        let mut allowed = realm_with_alg("ES256");
+        allowed
+            .attributes
+            .insert(Realm::FAPI_PROFILE_ATTRIBUTE.to_string(), "security-profile".to_string());
+        tm.issue_access_token(
+            &test_user(),
+            &test_client(),
+            &allowed,
+            &["openid".to_string()],
+            &session,
+        )
+        .await
+        .unwrap();
+
+        let mut realm = realm_with_alg("RS256");
+        realm
+            .attributes
+            .insert(Realm::FAPI_PROFILE_ATTRIBUTE.to_string(), "security-profile".to_string());
+        assert!(tm
+            .issue_access_token(
+                &test_user(),
+                &test_client(),
+                &realm,
+                &["openid".to_string()],
+                &session,
+            )
+            .await
+            .is_err());
+        assert!(tm.sign_authorization_response(&realm, "client", &[]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn fapi_realm_rejects_fallback_to_disallowed_key() {
+        let (tm, _) = multi_alg_tm().await;
+        let mut realm = realm_with_alg("ES384");
+        realm
+            .attributes
+            .insert(Realm::FAPI_PROFILE_ATTRIBUTE.to_string(), "security-profile".to_string());
+        assert!(tm
+            .issue_access_token(
+                &test_user(),
+                &test_client(),
+                &realm,
+                &["openid".to_string()],
+                &SessionId::new("s1").unwrap(),
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn fapi_client_algorithm_overrides_are_rejected() {
+        let (tm, _) = multi_alg_tm().await;
+        let mut realm = realm_with_alg("ES256");
+        realm
+            .attributes
+            .insert(Realm::FAPI_PROFILE_ATTRIBUTE.to_string(), "message-signing".to_string());
+        let mut client = test_client();
+        client.attributes.insert(
+            Client::ID_TOKEN_SIGNED_RESPONSE_ALG_ATTRIBUTE.to_string(),
+            "RS256".to_string(),
+        );
+        assert!(tm
+            .issue_id_token(
+                &test_user(),
+                &client,
+                &realm,
+                None,
+                Timestamp::now(),
+                &SessionId::new("s1").unwrap(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .is_err());
+
+        client.attributes.insert(
+            Client::USERINFO_SIGNED_RESPONSE_ALG_ATTRIBUTE.to_string(),
+            "RS256".to_string(),
+        );
+        assert!(tm
+            .sign_userinfo_response(&client, &realm, &serde_json::Map::new(), Algorithm::Rs256)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

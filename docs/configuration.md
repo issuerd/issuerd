@@ -296,6 +296,14 @@ router and shares graceful shutdown with the main listener. Discovery
 advertises its token, PAR, UserInfo, revocation, and introspection URLs as
 `mtls_endpoint_aliases`, not browser authorization or login aliases.
 
+Each listener has exactly one client-authentication trust model. With
+`allow_self_signed = false`, only CA-validated `tls_client_auth` is accepted;
+with `allow_self_signed = true`, only pinned `self_signed_tls_client_auth` is
+accepted. A PKI client cannot authenticate through a self-signed listener,
+and a self-signed identity cannot authenticate through a PKI listener.
+Certificate-bound-token proof of possession at UserInfo and other protected
+resources remains an independent fingerprint check, as defined by RFC 8705.
+
 ```toml
 [tls.mtls]
 client_ca_path = "certs/clients-ca.crt"
@@ -931,8 +939,10 @@ operational property of the shared signing-key set plus one realm attribute.
   Symmetric `HS*` values are **not applicable to realm token signing** and are
   ignored (an HMAC key publishes no usable public verification material), as
   are unknown values. If no active key of the chosen algorithm exists,
-  issuance falls back to the newest active key overall — rotate a key of that
-  algorithm first (`POST /admin/realms/{realm}/keys/rotate`).
+  non-FAPI issuance falls back to the newest active key overall — rotate a key
+  of that algorithm first (`POST /admin/realms/{realm}/keys/rotate`). FAPI
+  realms instead reject any actual signing key that is not ES256 or EdDSA,
+  including a fallback key or a client-specific algorithm override.
 - **RS256 as an explicit compatibility choice.** RSA remains fully supported
   for clients that cannot consume Ed25519/ECDSA keys: fresh deployments
   already carry an active RS256 boot key, and additional RSA keys can be

@@ -1,6 +1,6 @@
 # FAPI 2.0 Conformance Harness
 
-Status: the generic six-plan self-hosted matrix passes on suite `release-v5.3.4`. The main OIDC `run.sh` does not run FAPI plans. This is engineering evidence, not an OIDF certification claim.
+Status: the generic six-plan self-hosted matrix and the mixed mTLS-authentication + DPoP-token plan pass on suite `release-v5.3.4`. The main OIDC `run.sh` does not run FAPI plans. This is engineering evidence, not an OIDF certification claim.
 
 ## Run a targeted variant
 
@@ -8,16 +8,16 @@ From `tests/conformance/`:
 
 ```bash
 docker compose up -d --wait --build bind9 mongodb pki-init conformance-server issuerd-op cdn-shim test-runner
-MSYS_NO_PATHCONV=1 docker compose exec -e FAPI20_VARIANT=SP-DPOP test-runner bash /harness-scripts/run-fapi20.sh
+FAPI20_VARIANT=SP-DPOP ./run-fapi20.sh
 docker compose down --volumes
 ```
 
-The default runs only `fapi2-security-profile-final-happy-flow`. Select another module with `FAPI20_MODULE`, or the complete selected plan with `FAPI20_FULL=1`. Variants are `SP-DPOP`, `SP-MTLS`, `MS-DPOP`, `MS-MTLS`, `CCG-DPOP`, and `CCG-MTLS`. Message Signing uses the same happy-flow module name in the pristine suite. Client-credentials variants use `openid=plain_oauth` and `profile email` scope because this OAuth grant has no browser user authentication or ID token; they do not request `openid` or `offline_access`. `FAPI20_MATRIX=1 FAPI20_FULL=1` runs all six generic plans sequentially; only a clean, fully reviewed result of that command is a matrix pass.
+The default runs only `fapi2-security-profile-final-happy-flow`. Select another module with `FAPI20_MODULE`, or the complete selected plan with `FAPI20_FULL=1`. Variants are `SP-DPOP`, `SP-MTLS`, `MS-DPOP`, `MS-MTLS`, `CCG-DPOP`, and `CCG-MTLS`; `MIXED-MTLS-DPOP` additionally exercises mTLS client authentication with DPoP sender-constrained tokens through the alias; certificate-bound tokens are disabled there to match the suite's DPoP-only resource requests. Message Signing uses the same happy-flow module name in the pristine suite. Client-credentials variants use `openid=plain_oauth` and `profile email` scope because this OAuth grant has no browser user authentication or ID token; they do not request `openid` or `offline_access`. `FAPI20_MATRIX=1 FAPI20_FULL=1` runs all six generic plans sequentially; only a clean, fully reviewed result of that command is a matrix pass. Add `FAPI20_MIXED=1` to run the mixed hardening variant afterward. The host-side wrapper requires the exact pristine `release-v5.3.4` checkout before invoking the container runner.
 
 Example targeted mTLS run:
 
 ```bash
-MSYS_NO_PATHCONV=1 docker compose exec -e FAPI20_VARIANT=SP-MTLS -e FAPI20_MODULE=fapi2-security-profile-final-happy-flow test-runner bash /harness-scripts/run-fapi20.sh
+FAPI20_VARIANT=SP-MTLS FAPI20_MODULE=fapi2-security-profile-final-happy-flow ./run-fapi20.sh
 ```
 
 ## Disposable credentials and topology
@@ -32,18 +32,19 @@ Provisioning recreates realm `fapi20` and two static clients with consent enable
 
 ## Results
 
-Latest unified run on 2026-12-06 used runtime source `a9a3603` and harness `131775d` (the subsequent `208917e` changes one integration-test expectation only). All six plans completed with **zero failures and zero unexpected warnings or skips**:
+The latest unified post-review run on 2026-12-07 used the working-tree runtime and harness on `feat/fapi-2.0`. All six generic plans and the additional mixed hardening plan completed with **zero failures and zero unexpected warnings or skips**:
 
 | Variant | Modules | Successful conditions | Plan ID |
 |---|---:|---:|---|
-| SP-DPoP | 52 | 4204 | `dRShcTbmQhKLX` |
-| SP-MTLS | 37 | 2494 | `j2EDm6Zlr4SZW` |
-| MS-DPoP | 66 | 5618 | `clfrXSMRHl7Bg` |
-| MS-MTLS | 51 | 3705 | `Wyp0gIlhO15WY` |
-| CCG-DPoP | 15 | 1118 | `mnO0UPRcLhdtp` |
-| CCG-MTLS | 5 | 205 | `Gj0F02OL8KAiq` |
+| SP-DPoP | 52 | 4204 | `MrscbxaPFsvAa` |
+| SP-MTLS | 37 | 2494 | `QupTEtLRUB9VM` |
+| MS-DPoP | 66 | 5618 | `Orf0LRnfJGeM1` |
+| MS-MTLS | 51 | 3705 | `KTx1szIgZoP9N` |
+| CCG-DPoP | 15 | 1118 | `knXfT7uNKZyZ8` |
+| CCG-MTLS | 5 | 205 | `bB7aK2mv4aIEc` |
+| MIXED-MTLS-DPOP | 46 | 3831 | `KBuExc4w8ovc6` |
 
-The total is **226 modules and 17,344 successful conditions**. Four claims modules recorded the declared `sid` warning. Five RS256 negative cases were skipped under the suite's explicit ES256-client exception and matched the variant-specific expected-skip files; no other skips were accepted.
+The generic matrix remains **226 modules and 17,344 successful conditions**; the mixed variant adds 46 modules and 3831 conditions. Five claims modules recorded the declared `sid` warning, including the mixed run. Five RS256 negative cases were skipped under the suite's explicit ES256-client exception and matched the variant-specific expected-skip files; no other skips were accepted. The mixed variant has no RSA negative skip and disables certificate-bound tokens because the suite sends DPoP-only resource requests in this mode; mTLS client authentication still goes through the alias and its negative modules are retained.
 
 Each variant writes `/results/fapi20-<lowercase-variant>-output.log`, a secret-bearing suite configuration, and an exported zip under `/results/export-json/<lowercase-variant>/`. These paths map to gitignored `tests/conformance/results/` on the host. Keep raw exports out of git: they can contain disposable private keys and tokens. Record plan/module IDs, condition counts, warnings, and failures in the journal instead.
 

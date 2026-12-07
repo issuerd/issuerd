@@ -43,8 +43,9 @@ pub async fn run(
         }
         let handle = axum_server::Handle::new();
         let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(serve_tls(addr, tls.clone(), app.clone(), handle.clone()));
+        tasks.spawn(serve_tls(addr, tls.clone(), app.clone(), handle.clone(), None));
         if let Some(alias) = tls.mtls_alias.clone() {
+            let alias_port = alias.port;
             let alias_tls = crate::config::TlsConfig {
                 cert_path: tls.cert_path.clone(),
                 key_path: tls.key_path.clone(),
@@ -55,8 +56,8 @@ pub async fn run(
                 }),
                 mtls_alias: None,
             };
-            let alias_addr = SocketAddr::new(ip, alias.port);
-            tasks.spawn(serve_tls(alias_addr, alias_tls, app, handle.clone()));
+            let alias_addr = SocketAddr::new(ip, alias_port);
+            tasks.spawn(serve_tls(alias_addr, alias_tls, app, handle.clone(), Some(alias_port)));
         }
 
         let early_result = tokio::select! {
@@ -90,6 +91,7 @@ async fn serve_tls(
     tls: crate::config::TlsConfig,
     app: Router,
     handle: axum_server::Handle<SocketAddr>,
+    alias_port: Option<u16>,
 ) -> Result<(), std::io::Error> {
     info!(addr = %addr, "starting TLS server");
     let rustls_config = crate::tls::load_tls_config_for_server(&tls).map_err(|e| {
@@ -98,6 +100,11 @@ async fn serve_tls(
     })?;
     let rustls =
         axum_server::tls_rustls::RustlsConfig::from_config(std::sync::Arc::new(rustls_config));
+    let transport = crate::mtls::MtlsTransport {
+        allow_self_signed: tls.mtls.as_ref().is_some_and(|mtls| mtls.allow_self_signed),
+        alias_port,
+    };
+    let app = app.layer(axum::Extension(transport));
     axum_server::bind_rustls(addr, rustls)
         .handle(handle)
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())

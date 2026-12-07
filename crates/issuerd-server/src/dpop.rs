@@ -68,6 +68,12 @@ pub(crate) struct DpopVerification {
     pub response_nonce: Option<String>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DpopRequestPolicy {
+    pub fapi: bool,
+    pub alias_port: Option<u16>,
+}
+
 /// Why DPoP processing rejected the request.
 #[derive(Debug)]
 pub(crate) enum DpopRejection {
@@ -107,6 +113,7 @@ fn accepted_htus(
     realm_id: &RealmId,
     realm_name: Option<&str>,
     accepted_paths: &[&str],
+    alias_port: Option<u16>,
 ) -> Vec<String> {
     let primary = match realm_name {
         Some(segment) => issuerd_core::urls::decode_realm_segment(segment)
@@ -114,21 +121,29 @@ fn accepted_htus(
             .map(|name| name.to_string()),
         None => Some(realm_id.0.clone()),
     };
+    let issuer_url = if let Some(port) = alias_port {
+        url::Url::parse(&state.config.issuer_url)
+            .ok()
+            .and_then(|mut url| {
+                url.set_port(Some(port)).ok()?;
+                Some(url.to_string())
+            })
+            .unwrap_or_else(|| state.config.issuer_url.clone())
+    } else {
+        state.config.issuer_url.clone()
+    };
     let mut urls = Vec::with_capacity(accepted_paths.len() * 2);
     for path in accepted_paths {
         let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
         if let Some(primary) = primary.as_deref() {
-            if let Ok(builder) =
-                issuerd_core::urls::RealmUrlBuilder::new(&state.config.issuer_url, primary)
-            {
+            if let Ok(builder) = issuerd_core::urls::RealmUrlBuilder::new(&issuer_url, primary) {
                 urls.push(builder.path(&segments).to_string());
             }
         }
         if realm_name.is_some() && primary.as_deref() != Some(realm_id.0.as_str()) {
-            if let Ok(builder) = issuerd_core::urls::RealmUrlBuilder::new(
-                &state.config.issuer_url,
-                realm_id.0.as_str(),
-            ) {
+            if let Ok(builder) =
+                issuerd_core::urls::RealmUrlBuilder::new(&issuer_url, realm_id.0.as_str())
+            {
                 urls.push(builder.path(&segments).to_string());
             }
         }
@@ -139,6 +154,7 @@ fn accepted_htus(
 /// Extract and verify the `DPoP` proof header of a request, if present.
 /// Legacy endpoints accept the canonical realm-name HTU and the existing UUID
 /// alias for each declared realm-relative path, using the configured nonce mode.
+#[cfg(test)]
 pub(crate) async fn verify_proof_header(
     state: &ServerState,
     realm_id: &RealmId,
@@ -148,7 +164,32 @@ pub(crate) async fn verify_proof_header(
     accepted_paths: &[&str],
     access_token: Option<&str>,
 ) -> Result<DpopVerification, DpopRejection> {
-    let accepted_htus = accepted_htus(state, realm_id, realm_name, accepted_paths);
+    verify_proof_header_with_policy(
+        state,
+        realm_id,
+        realm_name,
+        headers,
+        htm,
+        accepted_paths,
+        access_token,
+        DpopRequestPolicy::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn verify_proof_header_with_policy(
+    state: &ServerState,
+    realm_id: &RealmId,
+    realm_name: Option<&str>,
+    headers: &axum::http::HeaderMap,
+    htm: &str,
+    accepted_paths: &[&str],
+    access_token: Option<&str>,
+    policy: DpopRequestPolicy,
+) -> Result<DpopVerification, DpopRejection> {
+    let accepted_htus =
+        accepted_htus(state, realm_id, realm_name, accepted_paths, policy.alias_port);
     verify_proof_header_inner(
         state,
         realm_id,
@@ -160,6 +201,7 @@ pub(crate) async fn verify_proof_header(
             fresh: FreshNoncePolicy::BestEffort,
         },
         access_token,
+        policy.fapi,
     )
     .await
 }
@@ -167,7 +209,7 @@ pub(crate) async fn verify_proof_header(
 /// Strict verification for the MCP resource: only the canonical HTU or its
 /// RFC 3986-equivalent forms are accepted. Endpoint policy upgrades `supported`
 /// nonces to `required`; disabled nonce mode remains disabled.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) async fn verify_mcp_proof_header(
     state: &ServerState,
     realm_id: &RealmId,
@@ -175,6 +217,27 @@ pub(crate) async fn verify_mcp_proof_header(
     htm: &str,
     canonical_htu: &str,
     access_token: Option<&str>,
+) -> Result<DpopVerification, DpopRejection> {
+    verify_mcp_proof_header_with_policy(
+        state,
+        realm_id,
+        headers,
+        htm,
+        canonical_htu,
+        access_token,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn verify_mcp_proof_header_with_policy(
+    state: &ServerState,
+    realm_id: &RealmId,
+    headers: &axum::http::HeaderMap,
+    htm: &str,
+    canonical_htu: &str,
+    access_token: Option<&str>,
+    fapi: bool,
 ) -> Result<DpopVerification, DpopRejection> {
     let nonce_mode = match state.config.dpop.nonce.mode {
         DpopNonceMode::Disabled => DpopNonceMode::Disabled,
@@ -192,10 +255,12 @@ pub(crate) async fn verify_mcp_proof_header(
             fresh: FreshNoncePolicy::Required,
         },
         access_token,
+        fapi,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn verify_proof_header_inner(
     state: &ServerState,
     realm_id: &RealmId,
@@ -204,6 +269,7 @@ async fn verify_proof_header_inner(
     accepted_htu: &[String],
     nonce_policy: NoncePolicy,
     access_token: Option<&str>,
+    fapi: bool,
 ) -> Result<DpopVerification, DpopRejection> {
     let nonce_mode = nonce_policy.mode;
     let fresh_nonce_policy = nonce_policy.fresh;
@@ -259,7 +325,11 @@ async fn verify_proof_header_inner(
         now: issuerd_core::utils::now_secs() as i64,
         expected_nonce: expected_nonce.as_deref(),
     };
-    let verified = match issuerd_token::validate_dpop_proof(proof, &requirements) {
+    let verified = match if fapi {
+        issuerd_token::validate_fapi_dpop_proof(proof, &requirements)
+    } else {
+        issuerd_token::validate_dpop_proof(proof, &requirements)
+    } {
         Ok(verified) => verified,
         Err(e) => {
             if ath_mismatch(proof, access_token) {
@@ -814,6 +884,7 @@ mod tests {
             &RealmId::new(MASTER).unwrap(),
             Some(MASTER),
             &["protocol/openid-connect/token"],
+            None,
         );
         assert_eq!(
             htus,
@@ -830,6 +901,7 @@ mod tests {
             &realm_id,
             Some("human-name"),
             &["protocol/openid-connect/token"],
+            None,
         );
         assert_eq!(
             htus,
@@ -838,6 +910,50 @@ mod tests {
                 format!("{base}/realms/uuid-id/protocol/openid-connect/token"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn alias_endpoint_requires_alias_htu() {
+        let config = ServerConfig {
+            issuer_url: "https://op.example.test:8443".to_string(),
+            ..Default::default()
+        };
+        let state = Arc::new(ServerState::from_config(&config).await.unwrap());
+        let realm_id = RealmId::new(MASTER).unwrap();
+        let key = gen_key();
+        let policy = DpopRequestPolicy {
+            fapi: false,
+            alias_port: Some(8444),
+        };
+        let alias_htu = token_htu(&state).replace(":8443", ":8444");
+
+        let alias_proof = key.proof("POST", &alias_htu, "jti-alias", None);
+        let accepted = verify_proof_header_with_policy(
+            &state,
+            &realm_id,
+            Some(MASTER),
+            &headers_with(Some(&alias_proof)),
+            "POST",
+            &["protocol/openid-connect/token"],
+            None,
+            policy,
+        )
+        .await;
+        assert!(accepted.is_ok());
+
+        let main_proof = key.proof("POST", &token_htu(&state), "jti-main", None);
+        let rejected = verify_proof_header_with_policy(
+            &state,
+            &realm_id,
+            Some(MASTER),
+            &headers_with(Some(&main_proof)),
+            "POST",
+            &["protocol/openid-connect/token"],
+            None,
+            policy,
+        )
+        .await;
+        assert!(matches!(rejected, Err(DpopRejection::InvalidProof(_))));
     }
 
     #[tokio::test]
@@ -903,6 +1019,7 @@ mod tests {
             &realm_id,
             Some("human-name"),
             &["protocol/openid-connect/token", "mcp"],
+            None,
         );
         assert_eq!(
             htus,
@@ -919,7 +1036,7 @@ mod tests {
     async fn accepted_htus_decode_the_inbound_realm_once() {
         let state = test_state().await;
         let realm_id = RealmId::new("uuid-id").unwrap();
-        let htus = accepted_htus(&state, &realm_id, Some("tenant%7Bone%7D"), &["mcp"]);
+        let htus = accepted_htus(&state, &realm_id, Some("tenant%7Bone%7D"), &["mcp"], None);
         assert_eq!(
             htus,
             vec![

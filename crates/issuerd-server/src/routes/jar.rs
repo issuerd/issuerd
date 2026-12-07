@@ -177,6 +177,14 @@ pub(crate) async fn extract_request_object_params(
             ));
         }
     }
+    if crate::fapi::enabled(realm)
+        && claims.get("client_id").and_then(|value| value.as_str())
+            != Some(query_client_id.as_str())
+    {
+        return Err(IssuerdError::InvalidRequest(
+            "FAPI requires client_id inside the signed request object".into(),
+        ));
+    }
 
     // Merge (Keycloak semantics): the query parameters are the base, the
     // object's claims win per-key; the `request` parameter itself is
@@ -682,6 +690,7 @@ mod tests {
             .attributes
             .insert("jwks.string".to_string(), serde_json::to_string(&jwks).unwrap());
         let mut claims = object_claims();
+        claims["client_id"] = serde_json::json!(CLIENT_ID);
         claims["exp"] = serde_json::json!(now() + 60);
         claims["nbf"] = serde_json::json!(now());
         let sign = |claims: serde_json::Value| {
@@ -710,6 +719,12 @@ mod tests {
         let params = extract_request_object_params(&state, &realm, &client, &query).await.unwrap();
         assert!(!params.contains_key("state"));
         assert_eq!(params.get("nonce").map(String::as_str), Some("nonce-1"));
+
+        claims.as_object_mut().unwrap().remove("client_id");
+        let jwt = sign(claims).await;
+        assert!(extract_request_object_params(&state, &realm, &client, &query_params(&jwt))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

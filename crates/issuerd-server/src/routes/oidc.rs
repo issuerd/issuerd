@@ -167,6 +167,10 @@ pub async fn discovery_handler(
                     issuerd_core::Algorithm::Es256,
                     issuerd_core::Algorithm::EdDsa,
                 ];
+                discovery.dpop_signing_alg_values_supported = vec![
+                    issuerd_core::Algorithm::Es256,
+                    issuerd_core::Algorithm::EdDsa,
+                ];
                 for methods in [
                     &mut discovery.token_endpoint_auth_methods_supported,
                     &mut discovery.revocation_endpoint_auth_methods_supported,
@@ -3493,6 +3497,7 @@ pub async fn token_handler(
         axum::extract::Extension(ClientIp(ip)),
         headers,
         None,
+        None,
         body,
     )
     .await
@@ -3520,14 +3525,17 @@ pub async fn token_handler_with_certificate(
     axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
     headers: axum::http::HeaderMap,
     tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     // RFC 6749 §5.1: the no-store/no-cache directive applies to error
     // responses too — decorate every response that does not already carry it
     // (the success path sets it in `token_response`).
     let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
     let mut resp =
-        token_handler_inner_with_certificate(state, realm, ip, headers, body, tls_info).await;
+        token_handler_inner_with_certificate(state, realm, ip, headers, body, tls_info, transport)
+            .await;
     let h = resp.headers_mut();
     h.entry(axum::http::header::CACHE_CONTROL)
         .or_insert(axum::http::HeaderValue::from_static("no-store"));
@@ -3552,6 +3560,7 @@ async fn token_handler_inner_with_certificate(
     headers: axum::http::HeaderMap,
     body: String,
     tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+    transport: Option<crate::mtls::MtlsTransport>,
 ) -> Response {
     let realm_name = match realm {
         Some(r) => r,
@@ -3670,8 +3679,10 @@ async fn token_handler_inner_with_certificate(
     // `client_authenticator_type`: shared secret (default) or a JWT client
     // assertion (`private_key_jwt` / `client_secret_jwt`). SPIFFE was already
     // resolved and verified above and is never authenticated a second time.
-    let certificate_chain =
-        tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info);
+    let certificate_chain = tls_info
+        .as_deref()
+        .and_then(crate::mtls::peer_certificate_chain_from_tls_info)
+        .map(|chain| chain.with_transport(transport));
     let certificate_thumbprint = match crate::mtls::required_certificate_thumbprint(
         &client,
         certificate_chain.as_ref(),
@@ -3720,7 +3731,7 @@ async fn token_handler_inner_with_certificate(
     // header, verify it (htm/htu/iat/jti single-use, plus the server-nonce
     // gate when `[dpop.nonce]` is enabled) — tokens issued below are
     // then bound to the proof key via `cnf.jkt`. No header: plain Bearer flow.
-    let dpop = match crate::dpop::verify_proof_header(
+    let dpop = match crate::dpop::verify_proof_header_with_policy(
         &state,
         &realm_id,
         Some(realm.name.as_ref()),
@@ -3728,6 +3739,10 @@ async fn token_handler_inner_with_certificate(
         "POST",
         &["protocol/openid-connect/token"],
         None,
+        crate::dpop::DpopRequestPolicy {
+            fapi: crate::fapi::enabled(&realm),
+            alias_port: transport.and_then(|transport| transport.alias_port),
+        },
     )
     .await
     {
@@ -4639,14 +4654,18 @@ async fn token_handler_inner_with_certificate(
 
             let refresh_token = match state
                 .token_manager
-                .issue_refresh_token_with_resource(
+                .issue_refresh_token_with_resource_and_confirmation(
                     &user,
                     &client,
                     &realm,
                     &session_id,
                     scope.as_slice(),
                     offline,
-                    dpop_jkt.as_deref(),
+                    confirmation_for_refresh(
+                        &realm,
+                        dpop_jkt.as_deref(),
+                        bind_certificate_thumbprint.as_deref(),
+                    ),
                     None,
                     None,
                 )
@@ -5550,14 +5569,18 @@ async fn token_handler_inner_with_certificate(
 
             let refresh_token = match state
                 .token_manager
-                .issue_refresh_token_with_resource(
+                .issue_refresh_token_with_resource_and_confirmation(
                     &user,
                     &device_client,
                     &realm,
                     &session_id,
                     &scope,
                     offline,
-                    dpop_jkt.as_deref(),
+                    confirmation_for_refresh(
+                        &realm,
+                        dpop_jkt.as_deref(),
+                        bind_certificate_thumbprint.as_deref(),
+                    ),
                     None,
                     None,
                 )
@@ -5619,6 +5642,8 @@ async fn token_handler_inner_with_certificate(
                 &token_req,
                 &ip,
                 dpop_jkt.as_deref(),
+                certificate_thumbprint.as_deref(),
+                bind_certificate_thumbprint.as_deref(),
             )
             .await
         }
@@ -6220,6 +6245,7 @@ async fn userinfo_handler_inner(
     body: Option<String>,
     method: &'static str,
     tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+    transport: Option<crate::mtls::MtlsTransport>,
 ) -> Response {
     // The access token arrives as `Authorization: Bearer|DPoP <token>` or
     // (form-body fallback) as `access_token`. Values without a recognized
@@ -6289,7 +6315,7 @@ async fn userinfo_handler_inner(
                     );
                 };
                 let realm_id = realm.id.clone();
-                let dpop = match crate::dpop::verify_proof_header(
+                let dpop = match crate::dpop::verify_proof_header_with_policy(
                     &state,
                     &realm_id,
                     realm_name.as_deref(),
@@ -6297,6 +6323,10 @@ async fn userinfo_handler_inner(
                     method,
                     &["protocol/openid-connect/userinfo"],
                     Some(&token),
+                    crate::dpop::DpopRequestPolicy {
+                        fapi: issuer_realm.as_ref().is_some_and(crate::fapi::enabled),
+                        alias_port: transport.and_then(|transport| transport.alias_port),
+                    },
                 )
                 .await
                 {
@@ -6355,6 +6385,7 @@ async fn userinfo_handler_inner(
                 let Some(chain) =
                     tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info)
                 else {
+                    warn!("certificate-bound token presented without a TLS certificate");
                     return (
                         StatusCode::UNAUTHORIZED,
                         Json(serde_json::json!({"error": "invalid_token"})),
@@ -6362,6 +6393,7 @@ async fn userinfo_handler_inner(
                         .into_response();
                 };
                 if crate::mtls::certificate_thumbprint_sha256(chain.end_entity()) != expected {
+                    warn!("certificate-bound token presented with a different TLS certificate");
                     return (
                         StatusCode::UNAUTHORIZED,
                         Json(serde_json::json!({"error": "invalid_token"})),
@@ -6588,6 +6620,7 @@ pub async fn userinfo_handler_get(
         axum::extract::Extension(ResolvedRealm(realm)),
         headers,
         None,
+        None,
     )
     .await
 }
@@ -6597,9 +6630,11 @@ pub async fn userinfo_handler_get_with_certificate(
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
     tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
 ) -> Response {
     let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
-    userinfo_handler_inner(state, realm, headers, None, "GET", tls_info).await
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    userinfo_handler_inner(state, realm, headers, None, "GET", tls_info, transport).await
 }
 
 #[instrument(skip(state, headers, body))]
@@ -6615,6 +6650,7 @@ pub async fn userinfo_handler_post(
         axum::extract::Extension(ResolvedRealm(realm)),
         headers,
         None,
+        None,
         body,
     )
     .await
@@ -6625,10 +6661,12 @@ pub async fn userinfo_handler_post_with_certificate(
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
     tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
-    userinfo_handler_inner(state, realm, headers, Some(body), "POST", tls_info).await
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    userinfo_handler_inner(state, realm, headers, Some(body), "POST", tls_info, transport).await
 }
 
 // ---------------------------------------------------------------------------
@@ -7107,6 +7145,7 @@ pub async fn revoke_handler(
         axum::extract::Extension(ClientIp(ip)),
         headers,
         None,
+        None,
         body,
     )
     .await
@@ -7118,6 +7157,7 @@ pub async fn revoke_handler_with_certificate(
     axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
     headers: axum::http::HeaderMap,
     tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     let realm_name = match realm {
@@ -7162,12 +7202,14 @@ pub async fn revoke_handler_with_certificate(
 
     // RFC 7009 §2.1: the revoking party must authenticate as a client.
     let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
     let client = match authenticate_form_client_with_certificate(
         &state,
         &realm,
         &body_params,
         basic_present,
         tls_info,
+        transport,
     )
     .await
     {
@@ -7275,6 +7317,7 @@ pub async fn introspect_handler(
         axum::extract::Extension(ResolvedRealm(realm)),
         headers,
         None,
+        None,
         body,
     )
     .await
@@ -7285,6 +7328,7 @@ pub async fn introspect_handler_with_certificate(
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
     tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
@@ -7332,12 +7376,14 @@ pub async fn introspect_handler_with_certificate(
 
     // RFC 7662 §2.1: the introspecting party must authenticate as a client.
     let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
     let client = match authenticate_form_client_with_certificate(
         &state,
         &realm,
         &body_params,
         basic_present,
         tls_info,
+        transport,
     )
     .await
     {
@@ -7403,11 +7449,15 @@ pub async fn introspect_handler_with_certificate(
                                 username: None,
                                 // RFC 9449 §6.1: DPoP-bound tokens introspect
                                 // as `DPoP` and disclose their `cnf`.
-                                token_type: Some(if claims.cnf.is_some() {
-                                    issuerd_core::TokenType::Dpop
-                                } else {
-                                    issuerd_core::TokenType::Bearer
-                                }),
+                                token_type: Some(
+                                    if claims.cnf.as_ref().is_some_and(
+                                        issuerd_core::ConfirmationClaim::has_dpop_binding,
+                                    ) {
+                                        issuerd_core::TokenType::Dpop
+                                    } else {
+                                        issuerd_core::TokenType::Bearer
+                                    },
+                                ),
                                 cnf: claims.cnf.clone(),
                                 // RFC 9396 §9.2: reflect the
                                 // granted authorization details.
@@ -7502,6 +7552,7 @@ pub(crate) async fn authenticate_form_client_with_certificate(
     params: &HashMap<String, String>,
     basic_present: bool,
     tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+    transport: Option<crate::mtls::MtlsTransport>,
 ) -> Result<issuerd_core::Client, Response> {
     let invalid_client = || {
         let mut resp =
@@ -7553,8 +7604,10 @@ pub(crate) async fn authenticate_form_client_with_certificate(
         },
     };
     if !client.public_client {
-        let certificate_chain =
-            tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info);
+        let certificate_chain = tls_info
+            .as_deref()
+            .and_then(crate::mtls::peer_certificate_chain_from_tls_info)
+            .map(|chain| chain.with_transport(transport));
         if let Err(e) = crate::client_assertion::verify_client_auth_with_certificate(
             state,
             &realm.id,
@@ -18518,6 +18571,7 @@ mod tests {
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
             headers.clone(),
             None,
+            None,
         )
         .await;
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
@@ -18529,6 +18583,7 @@ mod tests {
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
             headers.clone(),
             Some(axum::extract::Extension(Arc::new(info))),
+            None,
         )
         .await;
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
@@ -18540,6 +18595,7 @@ mod tests {
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
             headers,
             Some(axum::extract::Extension(Arc::new(info))),
+            None,
         )
         .await;
         assert_eq!(accepted.status(), StatusCode::OK);
@@ -18660,6 +18716,7 @@ mod tests {
             axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
             headers,
             Some(axum::extract::Extension(info)),
+            None,
             body.to_string(),
         )
         .await
@@ -18692,6 +18749,7 @@ mod tests {
             axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
             headers,
             Some(axum::extract::Extension(info.clone())),
+            None,
             "grant_type=client_credentials&client_id=mixed-client&scope=openid".to_string(),
         )
         .await;
@@ -18714,6 +18772,7 @@ mod tests {
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
             headers.clone(),
             Some(axum::extract::Extension(info.clone())),
+            None,
         )
         .await;
         assert_eq!(missing_proof.status(), StatusCode::UNAUTHORIZED);
@@ -18727,6 +18786,7 @@ mod tests {
             State(state.clone()),
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
             headers.clone(),
+            None,
             None,
         )
         .await;
@@ -18742,9 +18802,87 @@ mod tests {
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
             headers,
             Some(axum::extract::Extension(info)),
+            None,
         )
         .await;
         assert_eq!(accepted.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn token_exchange_preserves_both_sender_constraints() {
+        let state = setup_state().await;
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let (mut client, certificate) =
+            certificate_client("exchange-client-uuid", "exchange-client");
+        client.attributes.insert(
+            crate::routes::token_exchange::CLIENT_TOKEN_EXCHANGE_ATTRIBUTE.to_string(),
+            "true".to_string(),
+        );
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let key = dpop_key();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let info = Arc::new(info);
+        let mut headers = axum::http::HeaderMap::new();
+        headers
+            .insert("dpop", key.proof("POST", &dpop_htu(&state, "token"), None).parse().unwrap());
+        let issued = token_request_with_certificate(
+            &state,
+            headers,
+            info,
+            "grant_type=client_credentials&client_id=exchange-client&scope=openid",
+        )
+        .await;
+        assert_eq!(issued.status(), StatusCode::OK);
+        let issued = extract_json(issued).await;
+        let subject_token = issued["access_token"].as_str().unwrap();
+        let thumbprint = crate::mtls::certificate_thumbprint_sha256(certificate.der());
+        let jkt = issuerd_token::jwk_thumbprint(&key.jwk).unwrap();
+        let request = TokenRequest::parse(&HashMap::from([
+            ("grant_type".to_string(), GrantType::TokenExchange.as_str().to_string()),
+            ("subject_token".to_string(), subject_token.to_string()),
+            (
+                "subject_token_type".to_string(),
+                issuerd_protocol::token::TOKEN_TYPE_ACCESS_TOKEN.to_string(),
+            ),
+        ]))
+        .unwrap();
+
+        let rejected = crate::routes::token_exchange::token_exchange_grant(
+            &state,
+            &realm,
+            &client,
+            &request,
+            &"127.0.0.1".parse().unwrap(),
+            Some(&jkt),
+            Some("different-certificate"),
+            None,
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(extract_json(rejected).await["error"], "invalid_grant");
+
+        let accepted = crate::routes::token_exchange::token_exchange_grant(
+            &state,
+            &realm,
+            &client,
+            &request,
+            &"127.0.0.1".parse().unwrap(),
+            Some(&jkt),
+            Some(&thumbprint),
+            None,
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let accepted = extract_json(accepted).await;
+        let exchanged = state
+            .token_service
+            .validate_access_token(accepted["access_token"].as_str().unwrap())
+            .unwrap();
+        let confirmation = exchanged.claims.cnf.unwrap();
+        assert_eq!(confirmation.jkt, jkt);
+        assert_eq!(confirmation.x5t_s256.as_deref(), Some(thumbprint.as_str()));
     }
 
     #[tokio::test]

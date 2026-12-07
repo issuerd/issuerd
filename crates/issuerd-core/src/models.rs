@@ -1942,6 +1942,14 @@ impl Default for Realm {
 }
 
 impl Realm {
+    pub const FAPI_PROFILE_ATTRIBUTE: &'static str = "fapi_profile";
+
+    pub fn fapi_enabled(&self) -> bool {
+        self.attributes
+            .get(Self::FAPI_PROFILE_ATTRIBUTE)
+            .is_some_and(|profile| profile != "disabled")
+    }
+
     /// Realm attribute naming the JWS algorithm used to sign this realm's
     /// tokens. Signing keys are server-global (the `signing_keys`
     /// table); the attribute selects which active global key signs
@@ -3070,6 +3078,12 @@ pub struct ConfirmationClaim {
     /// SHA-256 thumbprint of the X.509 certificate the token is bound to.
     #[serde(rename = "x5t#S256", default, skip_serializing_if = "Option::is_none")]
     pub x5t_s256: Option<String>,
+}
+
+impl ConfirmationClaim {
+    pub fn has_dpop_binding(&self) -> bool {
+        !self.jkt.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

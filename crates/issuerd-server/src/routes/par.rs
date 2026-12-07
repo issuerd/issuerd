@@ -92,6 +92,7 @@ pub async fn par_handler(
         axum::extract::Extension(ResolvedRealm(realm)),
         headers,
         None,
+        None,
         body,
     )
     .await
@@ -103,6 +104,7 @@ pub async fn par_handler_with_certificate(
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
     tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     let realm_name = match realm {
@@ -160,12 +162,14 @@ pub async fn par_handler_with_certificate(
 
     // RFC 9126 §2.1 rule 1: authenticate the client as at the token endpoint.
     let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
     let client = match oidc::authenticate_form_client_with_certificate(
         &state,
         &realm,
         &params,
         basic_present,
         tls_info,
+        transport,
     )
     .await
     {
@@ -216,7 +220,7 @@ pub async fn par_handler_with_certificate(
         params
     };
 
-    let dpop = match crate::dpop::verify_proof_header(
+    let dpop = match crate::dpop::verify_proof_header_with_policy(
         &state,
         &realm_id,
         Some(realm.name.as_ref()),
@@ -224,6 +228,10 @@ pub async fn par_handler_with_certificate(
         "POST",
         &["protocol/openid-connect/ext/par"],
         None,
+        crate::dpop::DpopRequestPolicy {
+            fapi: crate::fapi::enabled(&realm),
+            alias_port: transport.and_then(|transport| transport.alias_port),
+        },
     )
     .await
     {

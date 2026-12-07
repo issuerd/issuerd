@@ -63,6 +63,7 @@ const IMPERSONATION_ROLE: &str = "impersonation";
 /// type URNs checked). Everything here fails with `400 invalid_grant` unless
 /// noted otherwise — RFC 6749 §5.2 has no more specific code for these
 /// failures.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn token_exchange_grant(
     state: &Arc<ServerState>,
     realm: &Realm,
@@ -70,6 +71,8 @@ pub(crate) async fn token_exchange_grant(
     token_req: &TokenRequest,
     ip: &std::net::IpAddr,
     dpop_jkt: Option<&str>,
+    certificate_thumbprint: Option<&str>,
+    bind_certificate_thumbprint: Option<&str>,
 ) -> Response {
     let realm_id = &realm.id;
     let subject_token = token_req.subject_token.as_deref().unwrap_or("");
@@ -151,11 +154,23 @@ pub(crate) async fn token_exchange_grant(
     // already verified by the token handler, so matching thumbprints also
     // propagates the binding to the minted token via `bind_cnf_overlay`.
     if let Some(cnf) = &subject_claims.cnf {
-        if dpop_jkt != Some(cnf.jkt.as_str()) {
+        if cnf.has_dpop_binding() && dpop_jkt != Some(cnf.jkt.as_str()) {
             warn!(realm = %realm_id, client_id = %client.log_label(), "token exchange: subject token is DPoP-bound but the request proof is missing or carries a different key");
             return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
         }
     }
+    let certificate_thumbprint = match subject_claims
+        .cnf
+        .as_ref()
+        .and_then(|confirmation| confirmation.x5t_s256.as_deref())
+    {
+        Some(expected) if certificate_thumbprint == Some(expected) => Some(expected),
+        Some(_) => {
+            warn!(realm = %realm_id, client_id = %client.log_label(), "token exchange: subject token certificate binding mismatch");
+            return exchange_error(state, realm_id, client, ip, "invalid_grant").await;
+        }
+        None => bind_certificate_thumbprint,
+    };
 
     if let Some(requested_subject) = token_req.requested_subject.as_deref() {
         impersonation_exchange(
@@ -168,6 +183,7 @@ pub(crate) async fn token_exchange_grant(
             &subject_user,
             requested_subject,
             dpop_jkt,
+            certificate_thumbprint,
         )
         .await
     } else {
@@ -180,6 +196,7 @@ pub(crate) async fn token_exchange_grant(
             &subject_claims,
             &subject_user,
             dpop_jkt,
+            certificate_thumbprint,
         )
         .await
     }
@@ -197,6 +214,7 @@ async fn internal_exchange(
     subject_claims: &AccessTokenClaims,
     subject_user: &User,
     dpop_jkt: Option<&str>,
+    certificate_thumbprint: Option<&str>,
 ) -> Response {
     let realm_id = &realm.id;
 
@@ -284,8 +302,9 @@ async fn internal_exchange(
         );
     }
 
-    // Bind the exchanged token to the request's DPoP proof key.
+    // Bind the exchanged token to the request's DPoP proof key and TLS certificate.
     let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt);
+    let overlay = crate::mtls::bind_certificate_overlay(overlay, certificate_thumbprint);
 
     let access_token = match state
         .token_manager
@@ -349,6 +368,7 @@ async fn impersonation_exchange(
     subject_user: &User,
     requested_subject: &str,
     dpop_jkt: Option<&str>,
+    certificate_thumbprint: Option<&str>,
 ) -> Response {
     let realm_id = &realm.id;
 
@@ -448,8 +468,9 @@ async fn impersonation_exchange(
         "impersonator".to_string(),
         serde_json::Value::String(subject_user.id.to_string()),
     );
-    // Bind the exchanged token to the request's DPoP proof key.
+    // Bind the exchanged token to the request's DPoP proof key and TLS certificate.
     let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt);
+    let overlay = crate::mtls::bind_certificate_overlay(overlay, certificate_thumbprint);
 
     let access_token = match state
         .token_manager

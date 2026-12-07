@@ -10,7 +10,7 @@ use issuerd_protocol::{
     token::GrantType,
 };
 
-pub const REALM_PROFILE_ATTRIBUTE: &str = "fapi_profile";
+pub const REALM_PROFILE_ATTRIBUTE: &str = issuerd_core::Realm::FAPI_PROFILE_ATTRIBUTE;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FapiProfile {
@@ -31,7 +31,7 @@ pub fn profile(realm: &Realm) -> FapiProfile {
 }
 
 pub fn enabled(realm: &Realm) -> bool {
-    profile(realm) != FapiProfile::Disabled
+    realm.fapi_enabled()
 }
 
 pub fn validate(realm: &Realm) -> Result<FapiProfile, IssuerdError> {

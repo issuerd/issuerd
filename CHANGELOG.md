@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **FAPI and mTLS hardening.** Enforce listener-specific PKI versus self-signed trust, alias-specific DPoP HTUs, and FAPI-approved algorithms for both DPoP proofs and issued JWTs without fallback to a disallowed signing key. Preserve certificate confirmation during token exchange and password/device refresh, enforce it at MCP, require `client_id` inside FAPI signed request objects, and report certificate-only introspection as `Bearer`. The FAPI harness now verifies the exact pristine suite tag and supports the mixed mTLS-authentication + DPoP-token variant.
 - **Optional token-response members.** Omit `refresh_token`, `id_token`, and `scope` when they have no value instead of emitting JSON `null`. Client-credentials responses contain neither a refresh token nor an ID token, as required by the generic OAuth profile.
 - **Signed request objects over PAR.** When a PAR form omits a separate `client_id`, use the identity established by client authentication before validating the signed request object. The signed `iss`/`client_id` must still match that identity, and browser authorization requests retain their existing outer-`client_id` requirement. PAR validation failures now return the RFC 9101 `invalid_request_object` error code for malformed Request Objects.
 - **Realm and client recreation cache lifecycle.** Creating a client now invalidates any previous claims entry with the same public identifier, and realm deletion/creation advances the claims epoch so a recreated realm cannot reuse an earlier authentication method or user/client claims. This covers repeated DPoP ↔ mTLS provisioning against the same realm identifier.
@@ -37,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Public Rust FAPI models.** `ConfirmationClaim` gains `x5t_s256` and `TokenRequest` gains `dpop_jkt`. Downstream Rust struct literals must initialize these fields (`None` for DPoP-only requests, `None` or `..Default::default()` for confirmation claims); JSON and OAuth wire representations remain backward compatible. This is an explicit source-level migration for FAPI support.
 - **Rust build toolchain.** Pin local development, CI, release, cross-compilation, and Docker builds to Rust 1.100.1, remove unused workspace and crate dependency declarations reported by the new Cargo, and scope the SPNEGO `base64` dependency to Unix builds. The workspace MSRV remains Rust 1.95.
 
 ## [0.3.0] - 2026-12-05

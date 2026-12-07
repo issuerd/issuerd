@@ -105,7 +105,9 @@ def main() -> None:
         name = f"fapi-client-{index}"
         config[client_key].update({
             "token_endpoint_auth_method": "self_signed_tls_client_auth",
-            "tls_client_certificate_bound_access_tokens": True,
+            "tls_client_certificate_bound_access_tokens": (
+                os.environ.get("FAPI20_CERTIFICATE_BOUND", "true").lower() == "true"
+            ),
             "use_mtls_endpoint_aliases": True,
         })
         config[mtls_key] = {

@@ -280,6 +280,22 @@ pub fn validate_dpop_proof(
     proof: &str,
     requirements: &DpopProofRequirements<'_>,
 ) -> Result<VerifiedDpopProof, IssuerdError> {
+    validate_dpop_proof_inner(proof, requirements, false)
+}
+
+/// Validate a proof against the FAPI-approved algorithms implemented by Issuerd.
+pub fn validate_fapi_dpop_proof(
+    proof: &str,
+    requirements: &DpopProofRequirements<'_>,
+) -> Result<VerifiedDpopProof, IssuerdError> {
+    validate_dpop_proof_inner(proof, requirements, true)
+}
+
+fn validate_dpop_proof_inner(
+    proof: &str,
+    requirements: &DpopProofRequirements<'_>,
+    fapi: bool,
+) -> Result<VerifiedDpopProof, IssuerdError> {
     // Exactly three compact-JWS segments.
     if proof.split('.').count() != 3 {
         return Err(IssuerdError::InvalidDpopProof);
@@ -296,6 +312,9 @@ pub fn validate_dpop_proof(
     }
     // Asymmetric allowlist only (same accept set as external ID tokens).
     let alg = map_alg(&header.alg).map_err(|_| IssuerdError::InvalidDpopProof)?;
+    if fapi && !matches!(alg, jsonwebtoken::Algorithm::ES256 | jsonwebtoken::Algorithm::EdDSA) {
+        return Err(IssuerdError::InvalidDpopProof);
+    }
 
     let jwk_value = header.jwk.ok_or(IssuerdError::InvalidDpopProof)?;
     let jwk = parse_public_jwk(&jwk_value)?;
@@ -668,6 +687,16 @@ mod tests {
         let proof = key.proof_with_header(valid_claims(), serde_json::json!({"alg": "RS256"}));
         assert!(matches!(
             validate_dpop_proof(&proof, &requirements()),
+            Err(IssuerdError::InvalidDpopProof)
+        ));
+    }
+
+    #[test]
+    fn fapi_rejects_rs256_proof_without_changing_legacy_acceptance() {
+        let proof = gen_rsa().proof(valid_claims());
+        assert!(validate_dpop_proof(&proof, &requirements()).is_ok());
+        assert!(matches!(
+            validate_fapi_dpop_proof(&proof, &requirements()),
             Err(IssuerdError::InvalidDpopProof)
         ));
     }

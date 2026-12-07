@@ -13,6 +13,7 @@ run_variant() {
     local plan
     local profile=security-profile
     local scope='openid offline_access profile email'
+    export FAPI20_CERTIFICATE_BOUND=true
     case "$variant" in
         SP-DPOP)
             plan='fapi2-security-profile-final-test-plan[fapi_profile=plain_fapi][client_auth_type=private_key_jwt][sender_constrain=dpop][openid=openid_connect][grant_management=disabled]'
@@ -36,6 +37,10 @@ run_variant() {
             plan='fapi2-security-profile-final-test-plan[fapi_profile=fapi_client_credentials_grant][client_auth_type=mtls][sender_constrain=mtls][openid=plain_oauth][grant_management=disabled]'
             scope='profile email'
             ;;
+        MIXED-MTLS-DPOP)
+            plan='fapi2-security-profile-final-test-plan[fapi_profile=plain_fapi][client_auth_type=mtls][sender_constrain=dpop][openid=openid_connect][grant_management=disabled]'
+            export FAPI20_CERTIFICATE_BOUND=false
+            ;;
         *)
             printf 'Unknown FAPI20_VARIANT: %s\n' "$variant" >&2
             return 2
@@ -45,7 +50,7 @@ run_variant() {
     export FAPI20_CONFIG_NAME="fapi20-${name}.json"
     export FAPI20_PROFILE="$profile"
     export FAPI20_SCOPE="$scope"
-    if [[ "$variant" == *MTLS ]]; then
+    if [[ "$variant" == *MTLS* ]]; then
         export FAPI20_CLIENT_AUTH=mtls
     else
         export FAPI20_CLIENT_AUTH=private_key_jwt
@@ -116,6 +121,9 @@ if [[ "${FAPI20_MATRIX:-0}" == "1" ]]; then
     for variant in SP-DPOP SP-MTLS MS-DPOP MS-MTLS CCG-DPOP CCG-MTLS; do
         run_variant "$variant"
     done
+    if [[ "${FAPI20_MIXED:-0}" == "1" ]]; then
+        run_variant MIXED-MTLS-DPOP
+    fi
 else
     run_variant "${FAPI20_VARIANT:-SP-DPOP}"
 fi
