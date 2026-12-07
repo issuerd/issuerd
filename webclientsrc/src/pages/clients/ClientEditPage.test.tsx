@@ -339,6 +339,64 @@ describe('ClientEditPage', () => {
     expect(body.attributes['tls_client_auth_subject_dn']).toBeUndefined()
   })
 
+  it('rejects a public mTLS client before submitting', async () => {
+    clientData = {
+      ...baseClient,
+      public_client: true,
+      client_authenticator_type: 'client-x509',
+      attributes: {
+        token_endpoint_auth_method: 'tls_client_auth',
+        tls_client_auth_subject_dn: 'CN=backend-api',
+      },
+    }
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('mTLS requires a confidential client')).toBeInTheDocument()
+    expect(mockUpdateClient).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed self-signed JWKS and missing x5c certificates', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByLabelText('Client Authenticator'))
+    await user.click(optionByTitle('Authenticate with X.509 client certificate'))
+    await user.click(screen.getByLabelText('mTLS Client Authentication'))
+    await user.click(optionByTitle('Exact registered x5c certificate and matching JWK public key'))
+
+    fireEvent.change(screen.getByLabelText('JWKS (JSON)'), { target: { value: 'not-json' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Enter a valid JWKS JSON document')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('JWKS (JSON)'), { target: { value: '{"keys":[]}' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('At least one JWK must contain an x5c certificate')).toBeInTheDocument()
+    expect(mockUpdateClient).not.toHaveBeenCalled()
+  })
+
+  it('requires one PKI identity before saving SAN metadata', async () => {
+    const user = userEvent.setup()
+    mockUpdateClient.mockResolvedValue(undefined)
+    renderPage()
+    await user.click(screen.getByLabelText('Client Authenticator'))
+    await user.click(optionByTitle('Authenticate with X.509 client certificate'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('PKI mTLS requires exactly one subject DN or SAN value')).toBeInTheDocument()
+    expect(mockUpdateClient).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('SAN DNS Name'), { target: { value: 'client.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mockUpdateClient).toHaveBeenCalled())
+    const body = mockUpdateClient.mock.calls[0][0].body
+    expect(body.client_authenticator_type).toBe('client-x509')
+    expect(body.attributes['token_endpoint_auth_method']).toBe('tls_client_auth')
+    expect(body.attributes['tls_client_auth_san_dns']).toBe('client.example.com')
+    expect(body.attributes['tls_client_certificate_bound_access_tokens']).toBeUndefined()
+    expect(body.attributes['use.jwks.string']).toBeUndefined()
+  })
+
   it('switches the JWKS source to URL and replaces the stored attribute keys', async () => {
     const user = userEvent.setup()
     mockUpdateClient.mockResolvedValue(undefined)
