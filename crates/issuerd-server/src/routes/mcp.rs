@@ -100,8 +100,15 @@ impl McpHttpAdapter {
         admin_state: Arc<issuerd_admin_api::state::AdminApiState>,
         json_response: bool,
     ) -> Result<Self, McpError> {
-        let transport_config = McpTransportConfig::for_issuer(
+        let alias_port = state
+            .config
+            .tls
+            .as_ref()
+            .and_then(|tls| tls.mtls_alias.as_ref())
+            .map(|alias| alias.port);
+        let transport_config = McpTransportConfig::for_issuer_with_alias(
             &state.config.issuer_url,
+            alias_port,
             state.config.mcp.allowed_origins.clone(),
             CancellationToken::new(),
         )?;
@@ -168,8 +175,9 @@ impl McpHttpAdapter {
         let metadata =
             realm_mcp_metadata_url(&self.state.config.issuer_url, target_realm.name.as_str());
         let tls_info = parts.extensions.get::<Arc<axum_server::tls::TlsInfo>>().cloned();
+        let transport = parts.extensions.get::<crate::mtls::MtlsTransport>().copied();
         let authenticated = match self
-            .authenticate(&parts.headers, &target_realm, &resource, &metadata, tls_info)
+            .authenticate(&parts.headers, &target_realm, &resource, &metadata, tls_info, transport)
             .await
         {
             Ok(authenticated) => authenticated,
@@ -258,6 +266,7 @@ impl McpHttpAdapter {
         resource: &str,
         metadata: &str,
         tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+        transport: Option<crate::mtls::MtlsTransport>,
     ) -> AuthResult<AuthenticatedRequest> {
         let credential = match parse_authorization(headers, self.state.config.mcp.require_dpop) {
             Ok(Some(credential)) => credential,
@@ -314,7 +323,16 @@ impl McpHttpAdapter {
         };
 
         let response_nonce = self
-            .enforce_dpop(headers, target_realm, resource, metadata, &credential, &claims, tls_info)
+            .enforce_dpop(
+                headers,
+                target_realm,
+                resource,
+                metadata,
+                &credential,
+                &claims,
+                tls_info,
+                transport,
+            )
             .await?;
         Ok(AuthenticatedRequest {
             context,
@@ -333,6 +351,7 @@ impl McpHttpAdapter {
         credential: &Credential,
         claims: &AccessTokenClaims,
         tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+        transport: Option<crate::mtls::MtlsTransport>,
     ) -> AuthResult<Option<String>> {
         let invalid_token = || {
             auth_error(invalid_token_challenge_for_scheme(credential.scheme, metadata, None), None)
@@ -383,12 +402,19 @@ impl McpHttpAdapter {
             return Ok(None);
         }
 
+        let proof_htu = if let Some(port) = transport.and_then(|transport| transport.alias_port) {
+            let mut url = url::Url::parse(resource).map_err(|_| invalid_token())?;
+            url.set_port(Some(port)).map_err(|_| invalid_token())?;
+            url.to_string()
+        } else {
+            resource.to_string()
+        };
         let verification = verify_mcp_proof_header_with_policy(
             &self.state,
             &target_realm.id,
             headers,
             "POST",
-            resource,
+            &proof_htu,
             Some(&credential.token),
             crate::fapi::enabled(target_realm),
         )
@@ -1394,6 +1420,16 @@ mod tests {
         roles: &[&str],
         scope: &str,
     ) -> String {
+        issue_token_with_dpop(state, user, roles, scope, None).await
+    }
+
+    async fn issue_token_with_dpop(
+        state: &Arc<ServerState>,
+        user: &User,
+        roles: &[&str],
+        scope: &str,
+        dpop_jkt: Option<&str>,
+    ) -> String {
         let realm = state.storage.get_realm_by_name("master").await.unwrap().unwrap();
         let client = state
             .storage
@@ -1429,8 +1465,9 @@ mod tests {
             .await
             .unwrap();
         let resource = realm_mcp_resource(&state.config.issuer_url, "master");
+        let overlay = crate::dpop::bind_cnf_overlay(None, dpop_jkt);
         let overlay = crate::claims::bind_resource_aud_overlay(
-            None,
+            overlay,
             client.client_id.as_str(),
             Some(&resource),
         );
@@ -1780,6 +1817,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mtls_alias_requires_alias_dpop_htu_and_accepts_alias_host() {
+        let config = crate::config::ServerConfig {
+            mcp: crate::config::McpConfig {
+                enabled: true,
+                require_dpop: true,
+                ..Default::default()
+            },
+            tls: Some(crate::config::TlsConfig {
+                mtls_alias: Some(crate::config::MtlsAliasConfig {
+                    port: 8444,
+                    client_ca_path: "unused".to_string(),
+                    mode: crate::config::MtlsMode::Required,
+                    allow_self_signed: false,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let state = Arc::new(crate::state::ServerState::from_config(&config).await.unwrap());
+        let adapter =
+            McpHttpAdapter::new(state.clone(), crate::mcp_service::admin_state(&state), true)
+                .unwrap();
+        let resource = realm_mcp_resource(&state.config.issuer_url, "master");
+        let alias_resource = resource.replace(":8080", ":8444");
+        let alias_uri: Uri = alias_resource.parse().unwrap();
+        let mut host_headers = HeaderMap::new();
+        host_headers.insert(header::HOST, "localhost:8444".parse().unwrap());
+        validate_host_and_origin(&adapter.transport_config, &alias_uri, &host_headers).unwrap();
+
+        use ring::signature::KeyPair as _;
+        let rng = ring::rand::SystemRandom::new();
+        let document = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let jwk = serde_json::json!({
+            "kty": "OKP", "crv": "Ed25519", "x": b64(pair.public_key().as_ref()),
+        });
+        let user = admin_user(&state).await;
+        let jkt = issuerd_token::jwk_thumbprint(&jwk).unwrap();
+        let token =
+            issue_token_with_dpop(&state, &user, &["view-realm"], "mcp:read", Some(&jkt)).await;
+        let proof = |htu: &str, jti: &str| {
+            let header = serde_json::json!({"alg": "EdDSA", "typ": "dpop+jwt", "jwk": jwk});
+            let claims = serde_json::json!({
+                "jti": jti,
+                "htm": "POST",
+                "htu": htu,
+                "iat": issuerd_core::Timestamp::now().timestamp(),
+                "ath": issuerd_token::access_token_hash(&token),
+            });
+            let input = format!(
+                "{}.{}",
+                b64(&serde_json::to_vec(&header).unwrap()),
+                b64(&serde_json::to_vec(&claims).unwrap())
+            );
+            format!("{input}.{}", b64(pair.sign(input.as_bytes()).as_ref()))
+        };
+        let transport = crate::mtls::MtlsTransport {
+            allow_self_signed: false,
+            alias_port: Some(8444),
+        };
+        let request = |htu: &str, jti: &str| {
+            let mut request = Request::builder()
+                .method(Method::POST)
+                .uri(&alias_resource)
+                .header(header::HOST, "localhost:8444")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(MCP_PROTOCOL_VERSION, "2025-11-25")
+                .header(header::AUTHORIZATION, format!("DPoP {token}"))
+                .header("dpop", proof(htu, jti))
+                .body(Body::from(legacy_request(
+                    "tools/call",
+                    json!({"name":"realm_get","arguments":{}}),
+                )))
+                .unwrap();
+            request.extensions_mut().insert(transport);
+            request
+        };
+        let accepted = adapter.handle(request(&alias_resource, "alias-proof")).await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(accepted.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["result"]["isError"], false);
+        assert_eq!(body["result"]["structuredContent"]["realm"], "master");
+
+        let rejected = adapter.handle(request(&resource, "main-proof")).await;
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn certificate_only_bearer_token_requires_matching_certificate() {
         let config = crate::config::ServerConfig {
             mcp: crate::config::McpConfig {
@@ -1838,6 +1966,7 @@ mod tests {
                 &credential,
                 &claims,
                 Some(Arc::new(wrong_info)),
+                None,
             )
             .await;
         assert!(rejected.is_err());
@@ -1853,6 +1982,7 @@ mod tests {
                 &credential,
                 &claims,
                 Some(Arc::new(matching_info)),
+                None,
             )
             .await;
         assert!(accepted.is_ok());

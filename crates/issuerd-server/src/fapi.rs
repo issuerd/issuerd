@@ -44,6 +44,7 @@ pub fn validate(realm: &Realm) -> Result<FapiProfile, IssuerdError> {
 }
 
 pub fn validate_client(realm: &Realm, client: &Client) -> Result<(), IssuerdError> {
+    client.validate_mtls_metadata()?;
     if validate(realm)? == FapiProfile::Disabled {
         return Ok(());
     }
@@ -218,6 +219,14 @@ mod tests {
     }
 
     fn client(authenticator: ClientAuthenticatorType) -> Client {
+        let attributes = if authenticator == ClientAuthenticatorType::ClientX509 {
+            HashMap::from([(
+                "tls_client_auth_subject_dn".to_string(),
+                "CN=fapi-client".to_string(),
+            )])
+        } else {
+            HashMap::new()
+        };
         Client {
             id: ClientId::new("client-uuid").unwrap(),
             realm_id: RealmId::new("master").unwrap(),
@@ -239,7 +248,7 @@ mod tests {
             service_accounts_enabled: false,
             protocol_mappers: vec![],
             scope_mappings: Default::default(),
-            attributes: HashMap::new(),
+            attributes,
         }
     }
 

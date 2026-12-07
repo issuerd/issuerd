@@ -36,10 +36,10 @@ The accepted hosted evidence totals **33 plan invocations and 524 finished modul
 
 ## The self-hosted engineering matrix
 
-The broader continuous matrix runs 43 plan invocations covering Config, Basic, Implicit, Hybrid, Form Post, Dynamic and 3rd-Party-Init across response types, plus all four logout profiles. The latest full run recorded in the repository was on **2026-12-06** with suite `release-v5.3.4`:
+The broader continuous matrix runs 43 plan invocations covering Config, Basic, Implicit, Hybrid, Form Post, Dynamic and 3rd-Party-Init across response types, plus all four logout profiles. The latest full run recorded in the repository was on **2026-12-07** with suite `release-v5.3.4`:
 
 - 43 plan invocations and 612 test modules;
-- 31,980 successful conditions;
+- 31,968 successful conditions;
 - **zero unexpected failures and zero unexpected warnings**;
 - all plan runners reporting `all plans OK`.
 

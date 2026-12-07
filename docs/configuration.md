@@ -301,8 +301,14 @@ Each listener has exactly one client-authentication trust model. With
 with `allow_self_signed = true`, only pinned `self_signed_tls_client_auth` is
 accepted. A PKI client cannot authenticate through a self-signed listener,
 and a self-signed identity cannot authenticate through a PKI listener.
-Certificate-bound-token proof of possession at UserInfo and other protected
-resources remains an independent fingerprint check, as defined by RFC 8705.
+The declared certificate authentication method must also agree with
+`client_authenticator_type = "client-x509"`; shared-secret authenticators and
+public clients cannot bypass that contract, including inconsistent models
+loaded from storage. Certificate-bound-token proof of possession at UserInfo
+and other protected resources remains an independent fingerprint check, as
+defined by RFC 8705. On the MCP endpoint, DPoP `htu` uses the actual alias
+port and Host validation accepts only the configured main/alias authorities;
+the canonical MCP resource identifier is unchanged.
 
 ```toml
 [tls.mtls]

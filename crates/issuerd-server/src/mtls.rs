@@ -206,12 +206,12 @@ pub fn bind_certificate_overlay(
         (overlay, Some(thumbprint)) => {
             let mut map = overlay.unwrap_or_default();
             let cnf = map.entry("cnf".to_string()).or_insert_with(|| serde_json::json!({}));
-            if let Some(cnf) = cnf.as_object_mut() {
-                cnf.insert(
-                    "x5t#S256".to_string(),
-                    serde_json::Value::String(thumbprint.to_string()),
-                );
+            if !cnf.is_object() {
+                *cnf = serde_json::json!({});
             }
+            cnf.as_object_mut()
+                .expect("confirmation was normalized to an object")
+                .insert("x5t#S256".to_string(), serde_json::Value::String(thumbprint.to_string()));
             Some(map)
         }
     }
@@ -361,6 +361,16 @@ mod tests {
             serde_json::from_value(serde_json::json!({"jkt": "legacy"})).unwrap();
         assert_eq!(legacy.jkt, "legacy");
         assert_eq!(legacy.x5t_s256, None);
+
+        let malformed_mapper_cnf = bind_certificate_overlay(
+            Some(serde_json::Map::from_iter([("cnf".to_string(), serde_json::json!(null))])),
+            Some("certificate-thumbprint"),
+        )
+        .unwrap();
+        assert_eq!(
+            malformed_mapper_cnf["cnf"],
+            serde_json::json!({"x5t#S256": "certificate-thumbprint"})
+        );
     }
 
     fn self_signed_fixture(expired: bool) -> (rcgen::Certificate, serde_json::Value) {

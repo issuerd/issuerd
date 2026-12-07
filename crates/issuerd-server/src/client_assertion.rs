@@ -766,6 +766,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn certificate_auth_method_cannot_use_shared_secret_authenticator() {
+        let state = test_state().await;
+        let realm_id = RealmId::new("master").unwrap();
+        let mut client = make_client(ClientAuthenticatorType::ClientSecret);
+        client.attributes.insert(
+            crate::client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD.to_string(),
+            "tls_client_auth".to_string(),
+        );
+        let params = HashMap::from([("client_secret".to_string(), SECRET.to_string())]);
+        assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
+    }
+
+    #[tokio::test]
     async fn certificate_auth_methods_cannot_cross_listener_trust_models() {
         let state = test_state().await;
         let realm_id = RealmId::new("master").unwrap();

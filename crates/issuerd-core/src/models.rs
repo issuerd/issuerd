@@ -2439,6 +2439,14 @@ impl Client {
     /// certificate and public-key checks performed during authentication.
     pub fn validate_mtls_metadata(&self) -> Result<(), IssuerdError> {
         if self.client_authenticator_type != ClientAuthenticatorType::ClientX509 {
+            if matches!(
+                self.attributes.get("token_endpoint_auth_method").map(String::as_str),
+                Some("tls_client_auth" | "self_signed_tls_client_auth")
+            ) {
+                return Err(IssuerdError::InvalidRequest(
+                    "certificate authentication methods require client-x509".into(),
+                ));
+            }
             return Ok(());
         }
         if self.public_client {

@@ -36,13 +36,13 @@ The latest unified post-review run on 2026-12-07 used the working-tree runtime a
 
 | Variant | Modules | Successful conditions | Plan ID |
 |---|---:|---:|---|
-| SP-DPoP | 52 | 4204 | `MrscbxaPFsvAa` |
-| SP-MTLS | 37 | 2494 | `QupTEtLRUB9VM` |
-| MS-DPoP | 66 | 5618 | `Orf0LRnfJGeM1` |
-| MS-MTLS | 51 | 3705 | `KTx1szIgZoP9N` |
-| CCG-DPoP | 15 | 1118 | `knXfT7uNKZyZ8` |
-| CCG-MTLS | 5 | 205 | `bB7aK2mv4aIEc` |
-| MIXED-MTLS-DPOP | 46 | 3831 | `KBuExc4w8ovc6` |
+| SP-DPoP | 52 | 4204 | `t3rEteMoFRutE` |
+| SP-MTLS | 37 | 2494 | `DzTAbxafWwpx8` |
+| MS-DPoP | 66 | 5618 | `t0onqxPcbtzHq` |
+| MS-MTLS | 51 | 3705 | `lQWGr67DXI92S` |
+| CCG-DPoP | 15 | 1118 | `dMGJHIE2oZv0w` |
+| CCG-MTLS | 5 | 205 | `DQMP0PzzGpTO6` |
+| MIXED-MTLS-DPOP | 46 | 3831 | `sPEPIe8pInE4d` |
 
 The generic matrix remains **226 modules and 17,344 successful conditions**; the mixed variant adds 46 modules and 3831 conditions. Five claims modules recorded the declared `sid` warning, including the mixed run. Five RS256 negative cases were skipped under the suite's explicit ES256-client exception and matched the variant-specific expected-skip files; no other skips were accepted. The mixed variant has no RSA negative skip and disables certificate-bound tokens because the suite sends DPoP-only resource requests in this mode; mTLS client authentication still goes through the alias and its negative modules are retained.
 

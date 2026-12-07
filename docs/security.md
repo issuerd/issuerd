@@ -603,7 +603,9 @@ proxy-supplied certificate headers are not an identity source.
 Clients use `client-x509` with `tls_client_auth` (CA chain plus exactly one
 registered subject-DN/SAN selector) or `self_signed_tls_client_auth` (exact
 registered `x5c` plus matching public-JWK key fields), with no shared-secret
-fallback. Enabling `tls_client_certificate_bound_access_tokens` puts
+fallback. The declared method must agree with `client-x509`; inconsistent
+shared-secret or public-client models are rejected at request time. Enabling
+`tls_client_certificate_bound_access_tokens` puts
 `cnf.x5t#S256` on access and refresh tokens. UserInfo and refresh require the
 matching certificate, and discovery advertises only configured certificate
 methods, binding support, and aliases. See [configuration.md](configuration.md)
@@ -618,8 +620,9 @@ required PAR, code-only PKCE S256 browser flows, short authorization codes,
 and sender-constrained tokens. Message Signing adds JAR/JARM and strict
 request-object lifetime and audience checks. FAPI refresh tokens are not
 routinely rotated; confidential clients can rotate DPoP keys while access
-tokens remain bound to the current proof. The default `disabled` setting keeps
-legacy realm behavior. See [the FAPI conformance harness](../tests/conformance/FAPI20.md)
+tokens remain bound to the current proof. A required ID-token signing failure
+fails issuance rather than returning a successful OpenID Connect response
+without the token. The default `disabled` setting keeps legacy realm behavior. See [the FAPI conformance harness](../tests/conformance/FAPI20.md)
 for the generic verification matrix and its evidence boundaries.
 
 ### PKCE

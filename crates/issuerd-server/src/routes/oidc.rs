@@ -3679,6 +3679,11 @@ async fn token_handler_inner_with_certificate(
     // `client_authenticator_type`: shared secret (default) or a JWT client
     // assertion (`private_key_jwt` / `client_secret_jwt`). SPIFFE was already
     // resolved and verified above and is never authenticated a second time.
+    if let Err(e) = crate::fapi::validate_client(&realm, &client) {
+        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "client metadata is inconsistent");
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_client"})))
+            .into_response();
+    }
     let certificate_chain = tls_info
         .as_deref()
         .and_then(crate::mtls::peer_certificate_chain_from_tls_info)
@@ -4318,6 +4323,11 @@ async fn token_handler_inner_with_certificate(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -4696,6 +4706,11 @@ async fn token_handler_inner_with_certificate(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -5130,6 +5145,11 @@ async fn token_handler_inner_with_certificate(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -5611,6 +5631,11 @@ async fn token_handler_inner_with_certificate(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %device_client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %device_client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -7603,6 +7628,10 @@ pub(crate) async fn authenticate_form_client_with_certificate(
             }
         },
     };
+    if let Err(e) = crate::fapi::validate_client(realm, &client) {
+        warn!(realm = %realm.id, client_id = %client.log_label(), error = %e, "client metadata is inconsistent");
+        return Err(invalid_client());
+    }
     if !client.public_client {
         let certificate_chain = tls_info
             .as_deref()
@@ -18720,6 +18749,76 @@ mod tests {
             body.to_string(),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn public_x509_client_cannot_bypass_certificate_authentication() {
+        let state = setup_state().await;
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = confidential_client("public-x509-uuid", "public-x509", "unused");
+        client.public_client = true;
+        client.client_authenticator_type = ClientAuthenticatorType::ClientX509;
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let params = HashMap::from([("client_id".to_string(), client.client_id.to_string())]);
+        assert!(authenticate_form_client_with_certificate(
+            &state, &realm, &params, false, None, None,
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn fapi_id_token_signing_failure_fails_refresh_instead_of_omitting_id_token() {
+        let state = setup_state().await;
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let (mut client, certificate) =
+            certificate_client("fapi-id-token-uuid", "fapi-id-token-client");
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let info = Arc::new(info);
+        let issued = token_request_with_certificate(
+            &state,
+            axum::http::HeaderMap::new(),
+            info.clone(),
+            "grant_type=password&username=admin&password=admin&client_id=fapi-id-token-client&scope=openid",
+        )
+        .await;
+        assert_eq!(issued.status(), StatusCode::OK);
+        let issued = extract_json(issued).await;
+        let refresh_token = issued["refresh_token"].as_str().unwrap();
+
+        client.attributes.insert(
+            issuerd_core::Client::ID_TOKEN_SIGNED_RESPONSE_ALG_ATTRIBUTE.to_string(),
+            "RS256".to_string(),
+        );
+        state.storage.update_client(&realm.id, &client).await.unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state
+            .cache
+            .delete(&issuerd_cluster::cache_keys::realm_by_name("master"))
+            .await
+            .unwrap();
+
+        let response = token_request_with_certificate(
+            &state,
+            axum::http::HeaderMap::new(),
+            info,
+            &format!(
+                "grant_type=refresh_token&client_id=fapi-id-token-client&refresh_token={refresh_token}"
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let json = extract_json(response).await;
+        assert_eq!(json["error"], "server_error");
+        assert!(json.get("access_token").is_none());
+        assert!(json.get("id_token").is_none());
     }
 
     #[tokio::test]
