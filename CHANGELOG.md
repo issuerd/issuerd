@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
 ### Changed
 
 - **Rust build toolchain.** Pin local development, CI, release, cross-compilation, and Docker builds to Rust 1.100.1, remove unused workspace and crate dependency declarations reported by the new Cargo, and scope the SPNEGO `base64` dependency to Unix builds. The workspace MSRV remains Rust 1.95.
