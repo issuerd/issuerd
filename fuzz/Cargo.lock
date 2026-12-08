@@ -9,12 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -602,9 +596,8 @@ dependencies = [
 
 [[package]]
 name = "issuerd-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
- "anyhow",
  "async-trait",
  "flux-rs",
  "mockall",
@@ -621,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "issuerd-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64",
  "issuerd-core",
@@ -647,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "issuerd-token"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
