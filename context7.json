@@ -1,0 +1,28 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Issuerd",
+  "description": "Fast, Keycloak-compatible IAM with DPoP and CIBA, shipped in Rust as a single binary.",
+  "folders": [
+    "docs",
+    "examples",
+    "skills"
+  ],
+  "excludeFolders": [
+    "**/node_modules/**",
+    "**/target/**",
+    "**/.runtime/**",
+    "**/results/**"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "rules": [
+    "Use authorization code flow with PKCE S256 for browser applications.",
+    "Never disable TLS, redirect, certificate, or token validation to make an integration pass.",
+    "Keep demo credentials and synthetic identities out of production deployments.",
+    "Check the exact release tag before making protocol or certification claims."
+  ],
+  "previousVersions": []
+}

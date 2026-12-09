@@ -1,0 +1,52 @@
+marker: agent-skill-local-only
+
+realms:
+  - name: myrealm
+    display_name: My Realm
+    enabled: true
+    ssl_required: external
+    default_role: user
+    registration_enabled: false
+    verify_email_enabled: false
+    reset_password_allowed: false
+    remember_me_enabled: false
+
+roles:
+  - realm: myrealm
+    name: admin
+    description: Administrator role
+  - realm: myrealm
+    name: user
+    description: Standard user role
+
+clients:
+  - realm: myrealm
+    client_id: public-app
+    name: Public SPA
+    description: Disposable public authorization-code and PKCE client
+    enabled: true
+    public_client: true
+    bearer_only: false
+    redirect_uris:
+      - http://127.0.0.1:__APP_PORT__/callback
+    web_origins:
+      - http://127.0.0.1:__APP_PORT__
+    default_scopes:
+      - openid
+      - profile
+    optional_scopes: []
+    consent_required: false
+    full_scope_allowed: true
+    service_accounts_enabled: false
+
+users:
+  - realm: myrealm
+    username: alice
+    email: alice@example.invalid
+    email_verified: true
+    first_name: Alice
+    last_name: Example
+    enabled: true
+    password: changeme
+    realm_roles:
+      - user

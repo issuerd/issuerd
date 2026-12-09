@@ -1,0 +1,28 @@
+name: Agent Skills
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/**'
+      - '.github/workflows/agent-skills.yml'
+  pull_request:
+    paths:
+      - 'skills/**'
+      - '.github/workflows/agent-skills.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24.17.0
+      - name: Install the skill through the official CLI
+        run: npx --yes skills@1.4.5 add . --skill add-issuerd-oidc --agent claude-code --yes
+      - name: Run the real disposable OIDC smoke test
+        run: python skills/add-issuerd-oidc/scripts/smoke.py

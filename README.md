@@ -133,6 +133,16 @@ Details and reproduction: [conformance and certification guide](docs/openid-conf
 
 ## Quickstart
 
+### Coding agents
+
+Install the open Agent Skill for a guided, verified Issuerd OIDC integration:
+
+```bash
+npx skills add issuerd/issuerd --skill add-issuerd-oidc
+```
+
+The skill includes a disposable Docker smoke test that checks readiness, OIDC discovery, token issuance, and UserInfo without printing token material. See [`skills/add-issuerd-oidc/`](skills/add-issuerd-oidc/) for the workflow and safety boundaries.
+
 ### Try the hosted demo
 
 Explore [demo.issuerd.org](https://demo.issuerd.org) for the consoles, OIDC/OAuth2 flows, federation, DPoP, CIBA, and MCP administration. The playground uses synthetic data only, is best-effort, and may be reset; do not enter real passwords or sensitive data. App 11 provides a read-only observer and an operator with exact-operation approval.
