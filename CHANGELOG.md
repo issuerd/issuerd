@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Public Rust FAPI models.** `ConfirmationClaim` gains `x5t_s256` and `TokenRequest` gains `dpop_jkt`. Downstream Rust struct literals must initialize these fields (`None` for DPoP-only requests, `None` or `..Default::default()` for confirmation claims); JSON and OAuth wire representations remain backward compatible. This is an explicit source-level migration for FAPI support.
 - **Serde dependency maintenance.** Update the locked `serde`, `serde_core`, and `serde_derive` crates to 1.0.230 because 1.0.229 was yanked. No API or configuration changes are required.
+- **ECDSA dependency maintenance.** Update the locked `ecdsa` crate to 0.17.1 and `elliptic-curve` to 0.14.3 because 0.17.0 was yanked. No API or configuration changes are required.
 
 ### Fixed
 
