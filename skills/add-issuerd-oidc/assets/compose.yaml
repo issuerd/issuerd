@@ -1,0 +1,14 @@
+services:
+  issuerd:
+    image: issuerd/issuerd:${ISSUERD_SKILL_VERSION:-latest}
+    ports:
+      - "127.0.0.1:${ISSUERD_SKILL_PORT}:8080"
+    volumes:
+      - ${ISSUERD_SKILL_RUNTIME}/issuerd.toml:/etc/issuerd/issuerd.toml:ro
+      - ${ISSUERD_SKILL_RUNTIME}/provision.yaml:/etc/issuerd/provision.yaml:ro
+    healthcheck:
+      test: ["CMD", "issuerd", "healthcheck", "--url", "http://localhost:8080/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s

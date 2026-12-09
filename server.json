@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.issuerd/issuerd",
+  "title": "Issuerd MCP Admin Demo",
+  "description": "Synthetic Issuerd realm demo with scoped tools, OAuth, PKCE, and DPoP; no admin write scope.",
+  "version": "0.3.0",
+  "repository": {
+    "url": "https://github.com/issuerd/issuerd",
+    "source": "github"
+  },
+  "websiteUrl": "https://issuerd.org/mcp-server/",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://idp.demo.issuerd.org/realms/mcp-admin-demo/mcp"
+    }
+  ]
+}

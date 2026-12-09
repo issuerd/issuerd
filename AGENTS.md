@@ -30,6 +30,8 @@ The project is organized as a Cargo workspace with 10 library crates plus 1 bina
 ```
 issuerd/
 ├── Cargo.toml               # Workspace root
+├── context7.json            # Context7 documentation allowlist and agent guidance
+├── server.json              # Official MCP Registry metadata for the disposable public demo
 ├── crates/
 │   ├── issuerd-core/             # Shared types, traits, errors, ID types, models
 │   ├── issuerd-protocol/         # OIDC/OAuth2 protocol parsing & validation (pure functions)
@@ -64,6 +66,7 @@ issuerd/
 ├── dns/bind9/               # Bind9 zone config for the integration stack
 ├── examples/                # Example server/provision configs + local demo config (*.demo.*) + runnable examples (agentic-mcp/; mcp-admin/ — external TypeScript DPoP read/write/step-up acceptance clients and rigs)
 ├── docs/                    # Operations documentation set (index: docs/README.md) + CLUSTERING.md, PERFORMANCE.md, crate graph
+├── skills/                  # Open Agent Skills with disposable acceptance fixtures
 ├── themes/                  # Login theme(s) served at /realms/{realm}/theme/{*path}
 │                            # (the default `issuerd` login.css + favicon.svg/favicon-dark.svg
 │                            #  are also compiled into the binary as the last-resort

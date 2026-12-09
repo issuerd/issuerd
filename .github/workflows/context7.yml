@@ -1,0 +1,51 @@
+name: Context7
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'examples/**'
+      - 'skills/**'
+      - 'README.md'
+      - 'context7.json'
+      - '.github/workflows/context7.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Validate the Context7 configuration
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          config = json.loads(Path('context7.json').read_text())
+          assert config['$schema'] == 'https://context7.com/schema/context7.json'
+          assert 1 <= len(config['projectTitle']) <= 100
+          assert 10 <= len(config['description']) <= 200
+          assert all(Path(folder).is_dir() for folder in config['folders'])
+          assert all(5 <= len(rule) <= 200 for rule in config['rules'])
+          print('Context7 configuration is valid')
+          PY
+
+  refresh:
+    if: vars.CONTEXT7_REFRESH_ENABLED == '1'
+    needs: validate
+    runs-on: ubuntu-24.04
+    environment: context7-refresh
+    steps:
+      - name: Refresh the public Context7 library
+        env:
+          CONTEXT7_API_KEY: ${{ secrets.CONTEXT7_API_KEY }}
+        run: |
+          test -n "$CONTEXT7_API_KEY"
+          curl --fail-with-body --silent --show-error \
+            --request POST https://context7.com/api/v1/refresh \
+            --header "Content-Type: application/json" \
+            --header "Authorization: Bearer $CONTEXT7_API_KEY" \
+            --data '{"libraryName":"/issuerd/issuerd"}'

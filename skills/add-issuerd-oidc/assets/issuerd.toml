@@ -1,0 +1,15 @@
+bind = "0.0.0.0"
+port = 8080
+issuer_url = "http://127.0.0.1:__PORT__"
+provision = "/etc/issuerd/provision.yaml"
+bootstrap_admin_password = "admin"
+
+[logging]
+format = "json"
+level = "warn"
+
+[web_ui]
+enabled = true
+
+[cors]
+allowed_origins = []
