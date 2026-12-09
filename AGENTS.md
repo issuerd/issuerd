@@ -31,6 +31,7 @@ The project is organized as a Cargo workspace with 10 library crates plus 1 bina
 issuerd/
 ├── Cargo.toml               # Workspace root
 ├── context7.json            # Context7 documentation allowlist and agent guidance
+├── server.json              # Official MCP Registry metadata for the disposable public demo
 ├── crates/
 │   ├── issuerd-core/             # Shared types, traits, errors, ID types, models
 │   ├── issuerd-protocol/         # OIDC/OAuth2 protocol parsing & validation (pure functions)

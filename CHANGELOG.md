@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Agent Skill for OIDC integration.** Add `add-issuerd-oidc` for supported coding agents through the open `skills` ecosystem, with a disposable Docker smoke test for readiness, discovery, token issuance, and UserInfo, plus integration and production-safety checklists.
 - **Context7 documentation indexing.** Add an explicit documentation allowlist and a protected, opt-in refresh workflow for keeping the public Context7 library synchronized after documentation changes.
+- **MCP Registry metadata.** Add validated metadata for the public disposable MCP demo and a manually confirmed GitHub OIDC publishing workflow that verifies the official publisher before use.
 
 ## [0.3.1] - 2026-12-08
 
