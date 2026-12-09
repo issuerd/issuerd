@@ -32,7 +32,7 @@
 //! that fan out to many entries (role/scope/mapper/composite/group CRUD,
 //! bulk imports, federation sync runs) bump the epoch via
 //! `issuerd_cluster::invalidate::bump_claims_epoch`; single-entity mutations
-//! (user update, per-user mappings, client update) delete their keys
+//! (user update, per-user mappings, client create/update) delete their keys
 //! precisely. A write that misses both is bounded by the TTL — the
 //! accepted staleness window, same class as Keycloak's Infinispan
 //! invalidation latency.

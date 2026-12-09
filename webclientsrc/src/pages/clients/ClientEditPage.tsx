@@ -134,7 +134,7 @@ export default function ClientEditPage() {
         </TabsList>
 
         <TabsContent value="settings">
-          {!client.public_client && (selectedAuthenticator ?? client.client_authenticator_type) !== 'federated-jwt' && (
+          {!client.public_client && !['federated-jwt', 'client-x509'].includes(selectedAuthenticator ?? client.client_authenticator_type ?? '') && (
             <div className="bg-surface-dark border border-border-custom rounded-xl p-4 mb-6 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <KeyRound className="w-5 h-5 text-cyan-neon" />

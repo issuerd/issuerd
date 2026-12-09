@@ -15,7 +15,8 @@
 //!
 //! - object claims win per-key over the query parameters;
 //! - `client_id` present in both must match, and the query `client_id` is
-//!   REQUIRED (it selects the verification material);
+//!   REQUIRED for browser authorization (an authenticated PAR may supply the
+//!   already-verified identity instead);
 //! - `iss` must equal the query `client_id` (RFC 9101 §4, enforced inside
 //!   [`issuerd_token::validate_request_object`]);
 //! - `response_type` present in both must match;
@@ -90,6 +91,7 @@ pub(crate) async fn extract_request_object_params(
         accepted_issuer: &issuer,
         leeway_secs: REQUEST_OBJECT_LEEWAY_SECS,
     };
+    crate::fapi::validate_signed_jws(realm, request_object)?;
     let claims = match issuerd_token::validate_request_object(
         request_object,
         jwks.as_ref(),
@@ -145,6 +147,8 @@ pub(crate) async fn extract_request_object_params(
         }
     };
 
+    crate::fapi::validate_request_object_claims(realm, &claims, &issuer)?;
+
     // Keycloak `AuthzEndpointRequestObjectParser`: a request_uri claim inside
     // the object is rejected.
     if claims.contains_key("request_uri") {
@@ -173,16 +177,37 @@ pub(crate) async fn extract_request_object_params(
             ));
         }
     }
+    if crate::fapi::enabled(realm)
+        && claims.get("client_id").and_then(|value| value.as_str())
+            != Some(query_client_id.as_str())
+    {
+        return Err(IssuerdError::InvalidRequest(
+            "FAPI requires client_id inside the signed request object".into(),
+        ));
+    }
 
     // Merge (Keycloak semantics): the query parameters are the base, the
     // object's claims win per-key; the `request` parameter itself is
     // consumed. The query-supplied client_id (already verified against the
     // object's iss) survives either way.
-    let mut params = query_params.clone();
-    params.remove("request");
-    for (key, value) in issuerd_protocol::authorization::request_object_claims_to_params(&claims) {
-        params.insert(key, value);
-    }
+    let object_params = issuerd_protocol::authorization::request_object_claims_to_params(&claims);
+    let mut params = if crate::fapi::enabled(realm) {
+        if object_params.iter().any(|(key, value)| {
+            key != "client_id" && query_params.get(key).is_some_and(|outer| outer != value)
+        }) {
+            return Err(IssuerdError::InvalidRequest(
+                "authorization parameters must match the signed request object".into(),
+            ));
+        }
+        let mut params = HashMap::new();
+        params.insert("client_id".to_string(), query_client_id.clone());
+        params
+    } else {
+        let mut params = query_params.clone();
+        params.remove("request");
+        params
+    };
+    params.extend(object_params);
     params.insert("client_id".to_string(), query_client_id.clone());
     Ok(params)
 }
@@ -396,6 +421,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn par_uses_authenticated_client_when_outer_client_id_is_absent() {
+        let (state, realm) = test_state_and_realm().await;
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.client_authenticator_type = ClientAuthenticatorType::ClientSecretJwt;
+        client.default_scopes = Scope::parse("openid profile");
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("http://localhost:3000/cb").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let mut claims = object_claims();
+        claims["client_id"] = serde_json::json!(CLIENT_ID);
+        let request = sign_hs256(&claims, SECRET);
+        let assertion = sign_hs256(
+            &serde_json::json!({
+                "iss": CLIENT_ID,
+                "sub": CLIENT_ID,
+                "aud": "http://localhost:8080/realms/master",
+                "jti": issuerd_core::utils::generate_id(),
+                "iat": now(),
+                "exp": now() + 60,
+            }),
+            SECRET,
+        );
+        let body = serde_urlencoded::to_string([
+            ("request", request.as_str()),
+            ("client_assertion", assertion.as_str()),
+            (
+                "client_assertion_type",
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            ),
+        ])
+        .unwrap();
+        let response = crate::routes::par::par_handler(
+            axum::extract::State(state.clone()),
+            axum::extract::Extension(crate::middleware::realm::ResolvedRealm(Some(
+                "master".to_string(),
+            ))),
+            axum::http::HeaderMap::new(),
+            body,
+        )
+        .await;
+        let status = response.status();
+        let json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status, axum::http::StatusCode::CREATED, "{json}");
+        let request_id = json["request_uri"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(crate::routes::par::PAR_REQUEST_URI_PREFIX)
+            .unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(
+            &state
+                .cache
+                .get(&crate::routes::par::par_cache_key(&realm.id, request_id))
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored["client_id"], CLIENT_ID);
+        assert_eq!(stored["params"]["client_id"], CLIENT_ID);
+    }
+
+    #[tokio::test]
     async fn iss_mismatch_rejected() {
         let (state, realm) = test_state_and_realm().await;
         let mut claims = object_claims();
@@ -572,6 +664,64 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(extract_request_object_params(&state, &realm, &client, &query_params(&jwt))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn fapi_request_object_binds_outer_parameters_and_ignores_unsigned_only_state() {
+        let (state, mut realm) = test_state_and_realm().await;
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "message-signing".to_string(),
+        );
+        let crypto = issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig {
+            default_alg: issuerd_core::Algorithm::EdDsa,
+            rsa_key_size: 2048,
+        })
+        .unwrap();
+        let jwks = serde_json::to_value(crypto.get_public_keys().await.unwrap()).unwrap();
+        let kid = jwks["keys"][0]["kid"].as_str().unwrap().to_string();
+        let mut client = make_client();
+        client.client_authenticator_type = ClientAuthenticatorType::ClientJwt;
+        client.attributes.insert("use.jwks.string".to_string(), "true".to_string());
+        client
+            .attributes
+            .insert("jwks.string".to_string(), serde_json::to_string(&jwks).unwrap());
+        let mut claims = object_claims();
+        claims["client_id"] = serde_json::json!(CLIENT_ID);
+        claims["exp"] = serde_json::json!(now() + 60);
+        claims["nbf"] = serde_json::json!(now());
+        let sign = |claims: serde_json::Value| {
+            let crypto = &crypto;
+            let kid = kid.clone();
+            async move {
+                crypto
+                    .sign(
+                        &serde_json::to_string(&claims).unwrap(),
+                        issuerd_core::Algorithm::EdDsa,
+                        &issuerd_core::KeyId::new(kid).unwrap(),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let jwt = sign(claims.clone()).await;
+        let mut query = query_params(&jwt);
+        query.insert("state".to_string(), "different-state".to_string());
+        assert!(extract_request_object_params(&state, &realm, &client, &query).await.is_err());
+
+        claims.as_object_mut().unwrap().remove("state");
+        let jwt = sign(claims.clone()).await;
+        let mut query = query_params(&jwt);
+        query.insert("state".to_string(), "unsigned-state".to_string());
+        let params = extract_request_object_params(&state, &realm, &client, &query).await.unwrap();
+        assert!(!params.contains_key("state"));
+        assert_eq!(params.get("nonce").map(String::as_str), Some("nonce-1"));
+
+        claims.as_object_mut().unwrap().remove("client_id");
+        let jwt = sign(claims).await;
         assert!(extract_request_object_params(&state, &realm, &client, &query_params(&jwt))
             .await
             .is_err());

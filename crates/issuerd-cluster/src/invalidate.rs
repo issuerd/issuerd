@@ -62,7 +62,7 @@ pub async fn invalidate_user_claims(
 /// (`client-scopes:{realm}:{uuid}`), and the uuid→identifier reverse map
 /// (`client-uuid:{realm}:{uuid}`), plus a bump of the client's
 /// claims-content generation (`clientgen:{realm}:{client_id}`) for the
-/// rendered userinfo response cache. Client update/delete, client-local
+/// rendered userinfo response cache. Client create/update/delete, client-local
 /// mapper CRUD, scope-assignment changes.
 pub async fn invalidate_client_claims(
     cache: &dyn DistributedCache,

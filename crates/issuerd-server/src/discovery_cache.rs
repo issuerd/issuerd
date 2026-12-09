@@ -5,19 +5,19 @@
 
 //! The discovery document is a pure function of the realm row (name, PAR
 //! policy, registration toggle, authorization-details types), the active
-//! signing-key set, and the node's SPIFFE capability, yet was rebuilt — a dozen URL
-//! parses plus a full struct serialization — on every one of the hottest
+//! signing-key set, and the node's SPIFFE/mTLS capabilities, yet was rebuilt — a
+//! dozen URL parses plus a full struct serialization — on every one of the hottest
 //! requests an OIDC provider serves.
 //!
 //! Entries live under `discovery-resp:{realm_name}` in the shared
 //! `DistributedCache` as `8-byte realm hash | 8-byte keyset generation |
-//! 1-byte SPIFFE capability | body`. The realm hash is SHA-256 (truncated)
-//! over the serialized realm row the handler just resolved, so any realm
-//! mutation (which precise-deletes the `realm-by-name` entry) yields a
+//! 8-byte node-capability fingerprint | body`. The realm hash is SHA-256
+//! (truncated) over the serialized realm row the handler just resolved, so any
+//! realm mutation (which precise-deletes the `realm-by-name` entry) yields a
 //! different hash on the very next request; key rotation/disable bumps the
-//! keyset generation on reload (`ServerState.keyset_generation`). The SPIFFE
-//! bit prevents mixed-flag nodes from sharing an incorrect document. Any
-//! mismatch, including a legacy header without the bit, is a rebuild.
+//! keyset generation on reload (`ServerState.keyset_generation`). The node
+//! fingerprint prevents mixed-capability nodes from sharing an incorrect
+//! document. Any mismatch, including a legacy header, is a rebuild.
 //!
 //! Degradation mirrors the other read-model caches:
 //! `[cache] read_cache_ttl_secs = 0` disables the layer; cache errors are a
@@ -32,14 +32,23 @@ use tracing::warn;
 
 use crate::state::ServerState;
 
-const HEADER_LEN: usize = 17; // realm hash | keyset generation | SPIFFE capability
+const HEADER_LEN: usize = 24; // realm hash | keyset generation | node capabilities
+
+fn truncated_sha256(bytes: &[u8]) -> u64 {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(bytes);
+    u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8]))
+}
 
 /// SHA-256 over the serialized realm row, truncated to 8 bytes.
 fn realm_hash(realm: &Realm) -> u64 {
-    use sha2::Digest;
-    let bytes = serde_json::to_vec(realm).unwrap_or_default();
-    let digest = sha2::Sha256::digest(&bytes);
-    u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8]))
+    truncated_sha256(&serde_json::to_vec(realm).unwrap_or_default())
+}
+
+fn capability_fingerprint(state: &ServerState) -> u64 {
+    let mut bytes = vec![u8::from(state.config.spiffe.enabled)];
+    bytes.extend_from_slice(&serde_json::to_vec(&state.config.tls).unwrap_or_default());
+    truncated_sha256(&bytes)
 }
 
 /// The cached discovery body when its (realm hash, keyset generation)
@@ -64,9 +73,10 @@ pub async fn read(state: &Arc<ServerState>, realm: &Realm, keyset_gen: u64) -> O
     }
     let stored_hash = u64::from_be_bytes(bytes[0..8].try_into().ok()?);
     let stored_gen = u64::from_be_bytes(bytes[8..16].try_into().ok()?);
+    let stored_capabilities = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
     if stored_hash != realm_hash(realm)
         || stored_gen != keyset_gen
-        || bytes[16] != u8::from(state.config.spiffe.enabled)
+        || stored_capabilities != capability_fingerprint(state)
     {
         return None;
     }
@@ -84,7 +94,7 @@ pub async fn write(state: &Arc<ServerState>, realm: &Realm, keyset_gen: u64, bod
     let mut bytes = Vec::with_capacity(HEADER_LEN + body.len());
     bytes.extend_from_slice(&realm_hash(realm).to_be_bytes());
     bytes.extend_from_slice(&keyset_gen.to_be_bytes());
-    bytes.push(u8::from(state.config.spiffe.enabled));
+    bytes.extend_from_slice(&capability_fingerprint(state).to_be_bytes());
     bytes.extend_from_slice(body);
     if let Err(e) = state.cache.set(&key, bytes, Some(Duration::from_secs(ttl))).await {
         warn!(realm = %realm.id, error = %e, "discovery cache write failed");
@@ -167,12 +177,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_header_without_spiffe_capability_is_rejected() {
+    async fn mtls_configuration_change_invalidates_shared_entries() {
+        let (state, realm) = setup().await;
+        write(&state, &realm, 0, b"no mtls").await;
+        let mut enabled = state.as_ref().clone();
+        enabled.config.tls = Some(crate::config::TlsConfig {
+            cert_path: "server.pem".to_string(),
+            key_path: "server.key".to_string(),
+            mtls: Some(crate::config::MtlsConfig {
+                client_ca_path: "clients.pem".to_string(),
+                mode: crate::config::MtlsMode::Optional,
+                allow_self_signed: true,
+            }),
+            mtls_alias: Some(crate::config::MtlsAliasConfig {
+                port: 8444,
+                client_ca_path: "clients.pem".to_string(),
+                mode: crate::config::MtlsMode::Required,
+                allow_self_signed: true,
+            }),
+        });
+        let enabled = Arc::new(enabled);
+        assert!(read(&enabled, &realm, 0).await.is_none());
+        write(&enabled, &realm, 0, b"mtls").await;
+        assert!(read(&state, &realm, 0).await.is_none());
+        assert_eq!(read(&enabled, &realm, 0).await.unwrap(), b"mtls");
+
+        let mut different_port = enabled.as_ref().clone();
+        different_port.config.tls.as_mut().unwrap().mtls_alias.as_mut().unwrap().port = 9444;
+        assert!(read(&Arc::new(different_port), &realm, 0).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_header_without_capability_fingerprint_is_rejected() {
         let (state, realm) = setup().await;
         write(&state, &realm, 0, b"{}").await;
         let key = cache_keys::discovery_response(realm.name.as_str());
         let mut legacy = state.cache.get(&key).await.unwrap().unwrap();
-        assert_eq!(legacy.remove(HEADER_LEN - 1), 0);
+        legacy.truncate(HEADER_LEN - 8);
         state.cache.set(&key, legacy, None).await.unwrap();
         assert!(read(&state, &realm, 0).await.is_none());
     }

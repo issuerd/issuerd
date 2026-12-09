@@ -192,7 +192,10 @@ pub fn app_router(state: Arc<ServerState>) -> Router {
             "/realms/{realm}/protocol/openid-connect/ext/ciba/approval",
             get(crate::ciba_approval::get_handler).post(crate::ciba_approval::post_handler),
         )
-        .route("/realms/{realm}/protocol/openid-connect/ext/par", post(par::par_handler))
+        .route(
+            "/realms/{realm}/protocol/openid-connect/ext/par",
+            post(par::par_handler_with_certificate),
+        )
         .route(
             "/realms/{realm}/clients-registrations/default",
             post(client_registration::register_open_handler),
@@ -207,10 +210,14 @@ pub fn app_router(state: Arc<ServerState>) -> Router {
                 .put(client_registration::update_registered_client_handler)
                 .delete(client_registration::delete_registered_client_handler),
         )
-        .route("/realms/{realm}/protocol/openid-connect/token", post(oidc::token_handler))
+        .route(
+            "/realms/{realm}/protocol/openid-connect/token",
+            post(oidc::token_handler_with_certificate),
+        )
         .route(
             "/realms/{realm}/protocol/openid-connect/userinfo",
-            get(oidc::userinfo_handler_get).post(oidc::userinfo_handler_post),
+            get(oidc::userinfo_handler_get_with_certificate)
+                .post(oidc::userinfo_handler_post_with_certificate),
         )
         .route(
             "/realms/{realm}/protocol/openid-connect/logout",
@@ -221,10 +228,13 @@ pub fn app_router(state: Arc<ServerState>) -> Router {
             "/realms/{realm}/protocol/openid-connect/check_session_iframe",
             get(oidc::check_session_iframe_handler),
         )
-        .route("/realms/{realm}/protocol/openid-connect/revoke", post(oidc::revoke_handler))
+        .route(
+            "/realms/{realm}/protocol/openid-connect/revoke",
+            post(oidc::revoke_handler_with_certificate),
+        )
         .route(
             "/realms/{realm}/protocol/openid-connect/token/introspect",
-            post(oidc::introspect_handler),
+            post(oidc::introspect_handler_with_certificate),
         )
         .route("/realms/{realm}/kerberos", get(kerberos::handle_spnego_with_resource_count))
         .route("/realms/{realm}/broker/{alias}/login", get(broker::broker_login_handler))

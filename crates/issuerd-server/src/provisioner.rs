@@ -108,9 +108,9 @@ impl Provisioner {
 
         info!(marker = %marker, "applying provision config");
         let result = async {
-            self.apply_realms(storage, base_url).await?;
+            self.apply_realms(storage, base_url, cache).await?;
             self.apply_roles(storage).await?;
-            self.apply_clients(storage, mcp_enabled).await?;
+            self.apply_clients(storage, mcp_enabled, cache).await?;
             // Groups after clients: group client-role mappings resolve clients.
             self.apply_groups(storage).await?;
             self.apply_users(storage).await?;
@@ -167,6 +167,7 @@ impl Provisioner {
         &self,
         storage: &dyn Storage,
         base_url: &str,
+        cache: Option<&dyn issuerd_core::DistributedCache>,
     ) -> Result<(), issuerd_core::IssuerdError> {
         for p in &self.config.realms {
             let name = RealmName::new(&p.name).map_err(|e| {
@@ -278,6 +279,9 @@ impl Provisioner {
             let admin_cli = issuerd_admin_api::realms::build_admin_cli_client(&realm.id, base_url)?;
             if let Err(e) = storage.create_client(&realm.id, &admin_cli).await {
                 warn!(realm = %p.name, client = "admin-cli", error = %e, "failed to create built-in client");
+            }
+            if let Some(cache) = cache {
+                issuerd_cluster::invalidate::bump_claims_epoch(cache, &realm.id).await;
             }
 
             info!(realm = %p.name, "provisioned realm");
@@ -412,6 +416,7 @@ impl Provisioner {
         &self,
         storage: &dyn Storage,
         mcp_enabled: bool,
+        cache: Option<&dyn issuerd_core::DistributedCache>,
     ) -> Result<(), issuerd_core::IssuerdError> {
         // Clients whose service account gets role assignments. Applied after
         // the create loop so `service_account_client_roles` may reference
@@ -504,7 +509,17 @@ impl Provisioner {
                 attributes: p.attributes.clone(),
             };
 
+            client.validate_mtls_metadata()?;
             storage.create_client(&client.realm_id, &client).await?;
+            if let Some(cache) = cache {
+                issuerd_cluster::invalidate::invalidate_client_claims(
+                    cache,
+                    &client.realm_id,
+                    &client.id,
+                    client.client_id.as_ref(),
+                )
+                .await;
+            }
             info!(realm = %p.realm, client = %client.log_label(), "provisioned client");
 
             if wants_service_account_roles {

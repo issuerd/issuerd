@@ -206,8 +206,6 @@ fn normalize_htu(raw: &str) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
     {
         return None;
     }
@@ -282,6 +280,22 @@ pub fn validate_dpop_proof(
     proof: &str,
     requirements: &DpopProofRequirements<'_>,
 ) -> Result<VerifiedDpopProof, IssuerdError> {
+    validate_dpop_proof_inner(proof, requirements, false)
+}
+
+/// Validate a proof against the FAPI-approved algorithms implemented by Issuerd.
+pub fn validate_fapi_dpop_proof(
+    proof: &str,
+    requirements: &DpopProofRequirements<'_>,
+) -> Result<VerifiedDpopProof, IssuerdError> {
+    validate_dpop_proof_inner(proof, requirements, true)
+}
+
+fn validate_dpop_proof_inner(
+    proof: &str,
+    requirements: &DpopProofRequirements<'_>,
+    fapi: bool,
+) -> Result<VerifiedDpopProof, IssuerdError> {
     // Exactly three compact-JWS segments.
     if proof.split('.').count() != 3 {
         return Err(IssuerdError::InvalidDpopProof);
@@ -298,6 +312,9 @@ pub fn validate_dpop_proof(
     }
     // Asymmetric allowlist only (same accept set as external ID tokens).
     let alg = map_alg(&header.alg).map_err(|_| IssuerdError::InvalidDpopProof)?;
+    if fapi && !matches!(alg, jsonwebtoken::Algorithm::ES256 | jsonwebtoken::Algorithm::EdDSA) {
+        return Err(IssuerdError::InvalidDpopProof);
+    }
 
     let jwk_value = header.jwk.ok_or(IssuerdError::InvalidDpopProof)?;
     let jwk = parse_public_jwk(&jwk_value)?;
@@ -675,6 +692,16 @@ mod tests {
     }
 
     #[test]
+    fn fapi_rejects_rs256_proof_without_changing_legacy_acceptance() {
+        let proof = gen_rsa().proof(valid_claims());
+        assert!(validate_dpop_proof(&proof, &requirements()).is_ok());
+        assert!(matches!(
+            validate_fapi_dpop_proof(&proof, &requirements()),
+            Err(IssuerdError::InvalidDpopProof)
+        ));
+    }
+
+    #[test]
     fn tampered_signature_rejected() {
         let key = gen_ec();
         let proof = key.proof(valid_claims());
@@ -723,6 +750,7 @@ mod tests {
             "https://idp.example:443/realms/demo/mcp",
             "https://idp.example/realms/demo/%6Dcp",
             "https://idp.example/realms/demo/../demo/mcp",
+            "https://idp.example/realms/demo/mcp?code=secret#fragment",
         ] {
             let mut claims = valid_claims();
             claims["htu"] = serde_json::json!(htu);
@@ -731,8 +759,6 @@ mod tests {
         }
 
         for htu in [
-            "https://idp.example/realms/demo/mcp?code=secret",
-            "https://idp.example/realms/demo/mcp#fragment",
             "https://user@idp.example/realms/demo/mcp",
             "https://other.example/realms/demo/mcp",
             "https://idp.example/realms/other/mcp",

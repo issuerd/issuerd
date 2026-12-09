@@ -123,7 +123,7 @@ pub async fn discovery_handler(
     match state.resolve_realm(&realm_name).await {
         Ok(Some(realm)) => {
             // Pre-rendered body cache: the document is a pure function of
-            // the realm row, active signing-key set, and SPIFFE capability
+            // the realm row, active signing-key set, and SPIFFE/mTLS capabilities
             // (see `discovery_cache`); validated per request, so realm edits,
             // key rotations, and capability changes take effect immediately.
             let keyset_gen = state.keyset_generation.load(std::sync::atomic::Ordering::Relaxed);
@@ -133,9 +133,65 @@ pub async fn discovery_handler(
             let mut discovery =
                 DiscoveryResponse::for_realm(&state.config.issuer_url, realm.name.as_str())
                     .with_spiffe_client_auth(state.config.spiffe.enabled);
+            if let Some(tls) = state.config.tls.as_ref() {
+                let pki = tls.mtls.as_ref().is_some_and(|m| !m.allow_self_signed)
+                    || tls.mtls_alias.as_ref().is_some_and(|m| !m.allow_self_signed);
+                let self_signed = tls.mtls.as_ref().is_some_and(|m| m.allow_self_signed)
+                    || tls.mtls_alias.as_ref().is_some_and(|m| m.allow_self_signed);
+                discovery = discovery.with_mtls_client_auth(pki, self_signed);
+                if let Some(alias) = tls.mtls_alias.as_ref() {
+                    discovery = discovery.with_mtls_endpoint_aliases(
+                        &state.config.issuer_url,
+                        realm.name.as_str(),
+                        alias.port,
+                    );
+                }
+            }
             // RFC 9126 §5: advertise the realm's PAR policy (default false).
             discovery.require_pushed_authorization_requests =
                 crate::routes::par::realm_requires_par(&realm);
+            let fapi_profile = crate::fapi::profile(&realm);
+            if fapi_profile != crate::fapi::FapiProfile::Disabled {
+                discovery.response_types_supported =
+                    vec![issuerd_protocol::authorization::ResponseType::Code];
+                discovery.grant_types_supported = vec![
+                    GrantType::AuthorizationCode,
+                    GrantType::RefreshToken,
+                    GrantType::ClientCredentials,
+                ];
+                discovery.request_object_signing_alg_values_supported = vec![
+                    issuerd_core::Algorithm::Es256,
+                    issuerd_core::Algorithm::EdDsa,
+                ];
+                discovery.token_endpoint_auth_signing_alg_values_supported = vec![
+                    issuerd_core::Algorithm::Es256,
+                    issuerd_core::Algorithm::EdDsa,
+                ];
+                discovery.dpop_signing_alg_values_supported = vec![
+                    issuerd_core::Algorithm::Es256,
+                    issuerd_core::Algorithm::EdDsa,
+                ];
+                for methods in [
+                    &mut discovery.token_endpoint_auth_methods_supported,
+                    &mut discovery.revocation_endpoint_auth_methods_supported,
+                    &mut discovery.introspection_endpoint_auth_methods_supported,
+                ] {
+                    methods.retain(|method| {
+                        matches!(
+                            method,
+                            issuerd_protocol::discovery::TokenEndpointAuthMethod::PrivateKeyJwt
+                                | issuerd_protocol::discovery::TokenEndpointAuthMethod::TlsClientAuth
+                                | issuerd_protocol::discovery::TokenEndpointAuthMethod::SelfSignedTlsClientAuth
+                        )
+                    });
+                }
+                if fapi_profile == crate::fapi::FapiProfile::MessageSigning {
+                    discovery.require_signed_request_object = Some(true);
+                    discovery
+                        .response_modes_supported
+                        .retain(issuerd_protocol::authorization::ResponseMode::is_jwt_secured);
+                }
+            }
             // RFC 9396 §10: advertise the realm's supported
             // authorization-details types when the deployment pins them via
             // the `authorization_details_types` attribute. Unset = generic
@@ -161,6 +217,18 @@ pub async fn discovery_handler(
             // tokens depending on its `default_signature_algorithm` attribute.
             match state.crypto.active_signing_algorithms().await {
                 Ok(algs) if !algs.is_empty() => {
+                    let algs = if crate::fapi::enabled(&realm) {
+                        algs.into_iter()
+                            .filter(|alg| {
+                                matches!(
+                                    alg,
+                                    issuerd_core::Algorithm::Es256 | issuerd_core::Algorithm::EdDsa
+                                )
+                            })
+                            .collect()
+                    } else {
+                        algs
+                    };
                     discovery.id_token_signing_alg_values_supported = algs.clone();
                     // JARM responses sign with the same key set.
                     discovery.authorization_signing_alg_values_supported = algs.clone();
@@ -464,6 +532,12 @@ pub struct PendingAuthData {
     /// authorization code.
     #[serde(default)]
     pub resource: Option<String>,
+    /// DPoP authorization-code binding from the authorization request (RFC 9449 §10).
+    #[serde(default)]
+    pub dpop_jkt: Option<String>,
+    /// PAR reference to consume when this flow successfully issues a code.
+    #[serde(default)]
+    pub par_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -491,6 +565,8 @@ pub struct AuthCodeData {
     /// for the same rolling-upgrade window as `authorization_details`.
     #[serde(default)]
     pub resource: Option<String>,
+    #[serde(default)]
+    pub dpop_jkt: Option<String>,
 }
 
 impl AuthCodeData {
@@ -517,6 +593,7 @@ impl AuthCodeData {
             claims: pending.claims.clone(),
             authorization_details: pending.authorization_details.clone(),
             resource: pending.resource.clone(),
+            dpop_jkt: pending.dpop_jkt.clone(),
         }
     }
 }
@@ -706,7 +783,7 @@ pub(crate) fn build_redirect_url(
 /// the Form Post OP conformance module (`oidcc-response-type-missing`) requires
 /// exactly that. JARM works here too: the realm and the client's redirect_uri
 /// are both validated by this point.
-async fn try_auth_error_redirect(
+pub(crate) async fn try_auth_error_redirect(
     state: &Arc<ServerState>,
     realm_name: &str,
     params: &HashMap<String, String>,
@@ -830,6 +907,17 @@ pub(crate) async fn resolve_session_from_cookie(
     Some(session)
 }
 
+fn no_store_auth_response(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+        .headers_mut()
+        .insert(axum::http::header::PRAGMA, axum::http::HeaderValue::from_static("no-cache"));
+    response
+}
+
 pub async fn auth_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
@@ -837,7 +925,7 @@ pub async fn auth_handler(
     headers: axum::http::HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    handle_auth_request(state, realm, ip, headers, params, 1).await
+    no_store_auth_response(handle_auth_request(state, realm, ip, headers, params, 1).await)
 }
 
 /// Production GET wrapper that retains raw-query multiplicity before `Query`
@@ -862,7 +950,9 @@ pub async fn auth_handler_with_resource_count(
         )
         .await;
     }
-    handle_auth_request(state, realm, ip, headers, params, resource_count).await
+    no_store_auth_response(
+        handle_auth_request(state, realm, ip, headers, params, resource_count).await,
+    )
 }
 
 pub async fn auth_handler_post(
@@ -887,7 +977,7 @@ pub async fn auth_handler_post(
     for (k, v) in query_params {
         params.entry(k).or_insert(v);
     }
-    handle_auth_request(state, realm, ip, headers, params, 1).await
+    no_store_auth_response(handle_auth_request(state, realm, ip, headers, params, 1).await)
 }
 
 /// Production POST wrapper covering duplicates across both query and body.
@@ -927,7 +1017,9 @@ pub async fn auth_handler_post_with_resource_count(
     for (k, v) in query_params {
         params.entry(k).or_insert(v);
     }
-    handle_auth_request(state, realm, ip, headers, params, resource_count).await
+    no_store_auth_response(
+        handle_auth_request(state, realm, ip, headers, params, resource_count).await,
+    )
 }
 
 #[instrument(skip(state, headers, params, ip), fields(realm = ?realm))]
@@ -970,6 +1062,10 @@ async fn handle_auth_request(
     // PAR (RFC 9126): a `request_uri` reference resolves into the
     // stored pushed authorization request before normal parsing; the realm's
     // require-PAR policy is enforced when no `request_uri` is present.
+    let par_request_id = params
+        .get("request_uri")
+        .and_then(|uri| uri.strip_prefix(crate::routes::par::PAR_REQUEST_URI_PREFIX))
+        .map(str::to_string);
     let (params, used_par) = match crate::routes::par::resolve_par_params(
         &state,
         &realm,
@@ -983,6 +1079,7 @@ async fn handle_auth_request(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let par_request_id = used_par.then_some(par_request_id).flatten();
 
     // JAR (RFC 9101): a signed Request Object carries the
     // authorization request — inline via `request`, or by reference via a
@@ -1134,18 +1231,18 @@ async fn handle_auth_request(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response(),
     };
 
-    if let Err(e) =
-        auth_req
-            .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
-            .and_then(|()| {
-                // RFC 8707 §2.1: a present `resource` must be on the server's
-                // allowlist (fail-closed; gated on `[mcp] enabled`).
-                crate::routes::protected_resource::validate_resource_param(
-                    &state.config,
-                    realm.name.as_str(),
-                    auth_req.resource.as_deref(),
-                )
-            })
+    if let Err(e) = auth_req
+        .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
+        .and_then(|()| crate::fapi::validate_authorization_request(&realm, &client, &auth_req))
+        .and_then(|()| {
+            // RFC 8707 §2.1: a present `resource` must be on the server's
+            // allowlist (fail-closed; gated on `[mcp] enabled`).
+            crate::routes::protected_resource::validate_resource_param(
+                &state.config,
+                realm.name.as_str(),
+                auth_req.resource.as_deref(),
+            )
+        })
     {
         warn!(realm = %realm_id, client_id = %crate::spiffe_client::pseudonymous_client_id(&auth_req.client_id), error = %e, "authorization request validation failed");
         let mut details = std::collections::HashMap::new();
@@ -1552,6 +1649,8 @@ async fn handle_auth_request(
             // into the required-action continuation before issuing anything.
             if !result.required_actions.is_empty() {
                 let pending = PendingAuthData {
+                    dpop_jkt: params.get("dpop_jkt").cloned(),
+                    par_request_id: par_request_id.clone(),
                     realm_id: realm_id.0.clone(),
                     client_id: auth_req.client_id.to_string(),
                     redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1619,6 +1718,8 @@ async fn handle_auth_request(
             // any session/code issuance — until the user grants the scopes.
             let prompt_consent = auth_req.prompt.contains(&Prompt::Consent);
             let pending = PendingAuthData {
+                dpop_jkt: params.get("dpop_jkt").cloned(),
+                par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
                 redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1727,6 +1828,8 @@ async fn handle_auth_request(
             // stays inside the stored entry as the resume position only.
             let flow_id = issuerd_core::utils::generate_id();
             let pending = PendingAuthData {
+                dpop_jkt: params.get("dpop_jkt").cloned(),
+                par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
                 redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1824,6 +1927,8 @@ async fn handle_auth_request(
                 .unwrap_or_else(|| FlowStageId::new("username-password").unwrap());
             let flow_id = issuerd_core::utils::generate_id();
             let pending = PendingAuthData {
+                dpop_jkt: params.get("dpop_jkt").cloned(),
+                par_request_id: par_request_id.clone(),
                 realm_id: realm_id.0.clone(),
                 client_id: auth_req.client_id.to_string(),
                 redirect_uri: auth_req.redirect_uri.to_string(),
@@ -1910,6 +2015,7 @@ pub(crate) struct AuthorizationArtifacts {
 /// Minting failure with the stage attached, so callers keep their distinct
 /// error surfaces (a failed code persist is `temporarily_unavailable` via
 /// `auth_code_store_failure`; token-issuance failures are a plain 500).
+#[derive(Debug)]
 pub(crate) enum MintFailure {
     CodeStore(IssuerdError),
     Issuance(IssuerdError),
@@ -1950,6 +2056,21 @@ pub(crate) async fn mint_authorization_artifacts(
 
     // The code leg (code-bearing types): persist the authorization code.
     let code = if response_type.has_code() {
+        if let Some(request_id) = pending.par_request_id.as_deref() {
+            match state
+                .cache
+                .get_and_delete(&crate::routes::par::par_cache_key(&realm.id, request_id))
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(MintFailure::CodeStore(IssuerdError::InvalidRequestUri(
+                        "pushed authorization request is expired or already consumed".to_string(),
+                    )));
+                }
+                Err(e) => return Err(MintFailure::CodeStore(e)),
+            }
+        }
         let code = issuerd_core::utils::generate_id();
         let code_data = AuthCodeData::from_pending(pending, &user.id, session_id, auth_time);
         store_auth_code(&state.cache, &code, &code_data, state.config.oauth.auth_code_ttl(realm))
@@ -3289,8 +3410,11 @@ pub(crate) struct TokenResponse {
     pub(crate) access_token: String,
     pub(crate) token_type: String,
     pub(crate) expires_in: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) refresh_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) id_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) scope: Option<String>,
     /// RFC 8693 §2.2 `issued_token_type` — only set by the token-exchange
     /// grant; skipped everywhere else so the other grants'
@@ -3358,6 +3482,27 @@ pub(crate) fn fold_basic_auth(
     Ok(())
 }
 
+#[cfg(test)]
+#[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
+pub async fn token_handler(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    token_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        axum::extract::Extension(ClientIp(ip)),
+        headers,
+        None,
+        None,
+        body,
+    )
+    .await
+}
+
 #[utoipa::path(
     post,
     path = "/realms/{realm}/protocol/openid-connect/token",
@@ -3373,18 +3518,24 @@ pub(crate) fn fold_basic_auth(
     ),
     security(()),
 )]
-#[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
-pub async fn token_handler(
+#[instrument(skip(state, headers, body, ip, tls_info), fields(realm = ?realm))]
+pub async fn token_handler_with_certificate(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
     headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     // RFC 6749 §5.1: the no-store/no-cache directive applies to error
     // responses too — decorate every response that does not already carry it
     // (the success path sets it in `token_response`).
-    let mut resp = token_handler_inner(state, realm, ip, headers, body).await;
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    let mut resp =
+        token_handler_inner_with_certificate(state, realm, ip, headers, body, tls_info, transport)
+            .await;
     let h = resp.headers_mut();
     h.entry(axum::http::header::CACHE_CONTROL)
         .or_insert(axum::http::HeaderValue::from_static("no-store"));
@@ -3402,13 +3553,14 @@ pub(crate) fn spiffe_auth_error_response(error: IssuerdError) -> Response {
     }
 }
 
-#[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
-async fn token_handler_inner(
+async fn token_handler_inner_with_certificate(
     state: Arc<ServerState>,
     realm: Option<String>,
     ip: std::net::IpAddr,
     headers: axum::http::HeaderMap,
     body: String,
+    tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+    transport: Option<crate::mtls::MtlsTransport>,
 ) -> Response {
     let realm_name = match realm {
         Some(r) => r,
@@ -3440,6 +3592,15 @@ async fn token_handler_inner(
     };
     if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
         return spiffe_auth_error_response(e);
+    }
+    if form_pairs.iter().filter(|(name, _)| name == "dpop_jkt").count() > 1 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(error_response(&IssuerdError::InvalidRequest(
+                "dpop_jkt must not be repeated".to_string(),
+            ))),
+        )
+            .into_response();
     }
     let mut body_params: HashMap<String, String> = form_pairs.into_iter().collect();
 
@@ -3518,13 +3679,40 @@ async fn token_handler_inner(
     // `client_authenticator_type`: shared secret (default) or a JWT client
     // assertion (`private_key_jwt` / `client_secret_jwt`). SPIFFE was already
     // resolved and verified above and is never authenticated a second time.
+    if let Err(e) = crate::fapi::validate_client(&realm, &client) {
+        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "client metadata is inconsistent");
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_client"})))
+            .into_response();
+    }
+    let certificate_chain = tls_info
+        .as_deref()
+        .and_then(crate::mtls::peer_certificate_chain_from_tls_info)
+        .map(|chain| chain.with_transport(transport));
+    let certificate_thumbprint = match crate::mtls::required_certificate_thumbprint(
+        &client,
+        certificate_chain.as_ref(),
+    ) {
+        Ok(thumbprint) => thumbprint,
+        Err(e) => {
+            warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "certificate-bound token issuance rejected");
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_client"})))
+                .into_response();
+        }
+    };
+    let bind_certificate_thumbprint =
+        if crate::mtls::certificate_bound_access_tokens(&client).unwrap_or(false) {
+            certificate_thumbprint.clone()
+        } else {
+            None
+        };
     if !client.public_client && !spiffe_authenticated {
-        if let Err(e) = crate::client_assertion::verify_client_auth(
+        if let Err(e) = crate::client_assertion::verify_client_auth_with_certificate(
             &state,
             &realm_id,
             realm.name.as_str(),
             &client,
             &body_params,
+            certificate_chain.as_ref(),
         )
         .await
         {
@@ -3548,7 +3736,7 @@ async fn token_handler_inner(
     // header, verify it (htm/htu/iat/jti single-use, plus the server-nonce
     // gate when `[dpop.nonce]` is enabled) — tokens issued below are
     // then bound to the proof key via `cnf.jkt`. No header: plain Bearer flow.
-    let dpop = match crate::dpop::verify_proof_header(
+    let dpop = match crate::dpop::verify_proof_header_with_policy(
         &state,
         &realm_id,
         Some(realm.name.as_ref()),
@@ -3556,6 +3744,10 @@ async fn token_handler_inner(
         "POST",
         &["protocol/openid-connect/token"],
         None,
+        crate::dpop::DpopRequestPolicy {
+            fapi: crate::fapi::enabled(&realm),
+            alias_port: transport.and_then(|transport| transport.alias_port),
+        },
     )
     .await
     {
@@ -3577,9 +3769,24 @@ async fn token_handler_inner(
     };
     let dpop_jkt: Option<String> = dpop.proof.map(|p| p.jkt);
     let dpop_response_nonce = dpop.response_nonce;
+    if let Err(e) =
+        crate::dpop::verify_jkt_binding(token_req.dpop_jkt.as_deref(), dpop_jkt.as_deref())
+    {
+        return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
+    }
 
     if let Err(e) = token_req.validate_with_mcp(&realm, &client, state.config.mcp.enabled) {
         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "token request validation failed");
+        return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
+    }
+    if let Err(e) = crate::fapi::validate_token_request(
+        &realm,
+        &client,
+        token_req.grant_type,
+        certificate_thumbprint.as_deref(),
+        dpop_jkt.as_deref(),
+    ) {
+        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI token request rejected");
         return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
     }
 
@@ -3723,6 +3930,12 @@ async fn token_handler_inner(
                     Json(serde_json::json!({"error": "invalid_grant"})),
                 )
                     .into_response();
+            }
+
+            if let Err(e) =
+                crate::dpop::verify_jkt_binding(code_data.dpop_jkt.as_deref(), dpop_jkt.as_deref())
+            {
+                return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
             }
 
             // Verify redirect_uri matches
@@ -4005,6 +4218,10 @@ async fn token_handler_inner(
             .unwrap_or_default();
             // Bind the issued tokens to the DPoP proof key.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
             // Attach the granted (or narrowed) RAR authorization
             // details to the access token.
             let overlay = crate::claims::bind_authorization_details_overlay(
@@ -4041,16 +4258,24 @@ async fn token_handler_inner(
                 }
             };
 
+            // Confidential FAPI clients may rotate their DPoP proof key at
+            // refresh. Keep that key on the new access token, not the refresh
+            // token, so an obsolete proof cannot block recovery of the grant.
+            let refresh_confirmation = confirmation_for_refresh(
+                &realm,
+                dpop_jkt.as_deref(),
+                bind_certificate_thumbprint.as_deref(),
+            );
             let refresh_token = match state
                 .token_manager
-                .issue_refresh_token_with_resource(
+                .issue_refresh_token_with_resource_and_confirmation(
                     &user,
                     &client,
                     &realm,
                     &token_session_id,
                     scope.as_slice(),
                     offline,
-                    dpop_jkt.as_deref(),
+                    refresh_confirmation,
                     // The refresh token carries the granted (not narrowed)
                     // details: narrowing at redemption only restricts the
                     // access token (RFC 9396 §6.1).
@@ -4098,6 +4323,11 @@ async fn token_handler_inner(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -4405,6 +4635,10 @@ async fn token_handler_inner(
             .unwrap_or_default();
             // Bind the issued tokens to the DPoP proof key.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
 
             let access_token = match state
                 .token_manager
@@ -4430,14 +4664,18 @@ async fn token_handler_inner(
 
             let refresh_token = match state
                 .token_manager
-                .issue_refresh_token_with_resource(
+                .issue_refresh_token_with_resource_and_confirmation(
                     &user,
                     &client,
                     &realm,
                     &session_id,
                     scope.as_slice(),
                     offline,
-                    dpop_jkt.as_deref(),
+                    confirmation_for_refresh(
+                        &realm,
+                        dpop_jkt.as_deref(),
+                        bind_certificate_thumbprint.as_deref(),
+                    ),
                     None,
                     None,
                 )
@@ -4468,6 +4706,11 @@ async fn token_handler_inner(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -4564,11 +4807,13 @@ async fn token_handler_inner(
             // be redeemed together with a proof from the same key, and the
             // rotated tokens keep the binding ("slide"). An unbound token
             // presented with a valid proof becomes bound going forward.
-            let dpop_jkt: Option<String> = match (
-                validated.claims.cnf.as_ref().map(|c| &c.jkt),
-                dpop_jkt,
-            ) {
-                (Some(bound), Some(proof)) if bound == &proof => Some(proof),
+            // An empty `jkt` is the legacy representation of a
+            // certificate-only confirmation, not a DPoP binding.
+            let bound_jkt = validated.claims.cnf.as_ref().and_then(|confirmation| {
+                (!confirmation.jkt.is_empty()).then_some(confirmation.jkt.as_str())
+            });
+            let dpop_jkt: Option<String> = match (bound_jkt, dpop_jkt) {
+                (Some(bound), Some(proof)) if bound == proof => Some(proof),
                 (Some(_), Some(_)) => {
                     warn!(realm = %realm_id, client_id = %client.log_label(), "DPoP proof key does not match the refresh token binding");
                     return (
@@ -4735,32 +4980,34 @@ async fn token_handler_inner(
                 return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
             }
 
-            // Atomically claim the old token before issuing its successor.
-            // The first increment creates the revocation marker with the
-            // token's remaining lifetime; every concurrent or later attempt
-            // observes an already-claimed token.
-            let now = issuerd_core::utils::now_secs() as i64;
-            let remaining = validated.claims.exp.saturating_sub(now).max(0) as u64;
-            match state
-                .cache
-                .increment(
-                    &format!("revoked_refresh:{refresh_token}"),
-                    Some(std::time::Duration::from_secs(remaining.max(1))),
-                )
-                .await
-            {
-                Ok(1) => {}
-                Ok(_) => {
-                    return refresh_replay_response(
-                        &state,
-                        &realm,
-                        &client,
-                        &ip,
-                        &validated.claims,
+            // FAPI 2.0 Security Profile Final §5.3.2.1-9 prohibits routine
+            // refresh-token rotation. Sender-constrained FAPI refresh tokens
+            // retain their validity; other realms use atomic rotation and
+            // replay-triggered family revocation.
+            if !crate::fapi::enabled(&realm) {
+                let now = issuerd_core::utils::now_secs() as i64;
+                let remaining = validated.claims.exp.saturating_sub(now).max(0) as u64;
+                match state
+                    .cache
+                    .increment(
+                        &format!("revoked_refresh:{refresh_token}"),
+                        Some(std::time::Duration::from_secs(remaining.max(1))),
                     )
-                    .await;
+                    .await
+                {
+                    Ok(1) => {}
+                    Ok(_) => {
+                        return refresh_replay_response(
+                            &state,
+                            &realm,
+                            &client,
+                            &ip,
+                            &validated.claims,
+                        )
+                        .await;
+                    }
+                    Err(e) => return cache_failure_response(&e),
                 }
-                Err(e) => return cache_failure_response(&e),
             }
 
             let mut overlay = crate::claims::build_claims_overlay(
@@ -4784,8 +5031,29 @@ async fn token_handler_inner(
                 );
             }
 
+            let rotated_certificate_thumbprint = match validated
+                .claims
+                .cnf
+                .as_ref()
+                .and_then(|confirmation| confirmation.x5t_s256.as_deref())
+            {
+                Some(expected) if certificate_thumbprint.as_deref() == Some(expected) => {
+                    Some(expected)
+                }
+                Some(_) => {
+                    warn!(realm = %realm_id, client_id = %client.log_label(), "refresh token certificate binding mismatch");
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(error_response(&IssuerdError::InvalidGrant)),
+                    )
+                        .into_response();
+                }
+                None => bind_certificate_thumbprint.as_deref(),
+            };
             // Keep the DPoP binding on the rotated tokens.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay =
+                crate::mtls::bind_certificate_overlay(overlay, rotated_certificate_thumbprint);
             // The (possibly narrowed) RAR authorization details.
             let overlay = crate::claims::bind_authorization_details_overlay(
                 overlay,
@@ -4821,32 +5089,41 @@ async fn token_handler_inner(
                 }
             };
 
-            // Issue new refresh token (rotation); the offline class of the
-            // session is preserved on the rotated token. The
-            // grant's original scope and authorization details are carried
-            // over unchanged (RFC 6749 §6 / RFC 9396 §6.1: narrowing a
-            // refresh request restricts only the new access token — the
-            // rotated refresh token keeps the original grant, so narrowing
-            // does not accumulate across rotations).
-            let new_refresh_token = match state
-                .token_manager
-                .issue_refresh_token_with_resource(
-                    &user,
-                    &client,
-                    &realm,
-                    &session.id,
-                    validated.claims.scope.as_slice(),
-                    session.offline,
-                    dpop_jkt.as_deref(),
-                    granted_details.as_deref(),
-                    resource.as_deref(),
-                )
-                .await
-            {
-                Ok(t) => Some(t.token),
-                Err(e) => {
-                    warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
+            // A FAPI refresh retains the original grant and sender constraint.
+            // Other realms rotate it; narrowing restricts only the new access
+            // token (RFC 6749 §6 / RFC 9396 §6.1).
+            let refresh_confirmation =
+                if dpop_jkt.is_some() || rotated_certificate_thumbprint.is_some() {
+                    Some(issuerd_core::ConfirmationClaim {
+                        jkt: dpop_jkt.clone().unwrap_or_default(),
+                        x5t_s256: rotated_certificate_thumbprint.map(str::to_string),
+                    })
+                } else {
                     None
+                };
+            let new_refresh_token = if crate::fapi::enabled(&realm) {
+                Some(refresh_token.to_string())
+            } else {
+                match state
+                    .token_manager
+                    .issue_refresh_token_with_resource_and_confirmation(
+                        &user,
+                        &client,
+                        &realm,
+                        &session.id,
+                        validated.claims.scope.as_slice(),
+                        session.offline,
+                        refresh_confirmation,
+                        granted_details.as_deref(),
+                        resource.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(t) => Some(t.token),
+                    Err(e) => {
+                        warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "refresh token issuance failed; omitting from response");
+                        None
+                    }
                 }
             };
 
@@ -4868,6 +5145,11 @@ async fn token_handler_inner(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -4996,6 +5278,10 @@ async fn token_handler_inner(
             // Bind the issued token to the DPoP proof key (the
             // synthetic-user arm has no mapper overlay; binding creates one).
             let overlay = crate::dpop::bind_cnf_overlay(overlay, dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
 
             let access_token = match state
                 .token_manager
@@ -5275,6 +5561,10 @@ async fn token_handler_inner(
             .unwrap_or_default();
             // Bind the issued tokens to the DPoP proof key.
             let overlay = crate::dpop::bind_cnf_overlay(Some(overlay), dpop_jkt.as_deref());
+            let overlay = crate::mtls::bind_certificate_overlay(
+                overlay,
+                bind_certificate_thumbprint.as_deref(),
+            );
 
             let access_token = match state
                 .token_manager
@@ -5299,14 +5589,18 @@ async fn token_handler_inner(
 
             let refresh_token = match state
                 .token_manager
-                .issue_refresh_token_with_resource(
+                .issue_refresh_token_with_resource_and_confirmation(
                     &user,
                     &device_client,
                     &realm,
                     &session_id,
                     &scope,
                     offline,
-                    dpop_jkt.as_deref(),
+                    confirmation_for_refresh(
+                        &realm,
+                        dpop_jkt.as_deref(),
+                        bind_certificate_thumbprint.as_deref(),
+                    ),
                     None,
                     None,
                 )
@@ -5337,6 +5631,11 @@ async fn token_handler_inner(
                     .await
                 {
                     Ok(t) => Some(t.token),
+                    Err(e) if crate::fapi::enabled(&realm) => {
+                        error!(realm = %realm_id, client_id = %device_client.log_label(), error = %e, "FAPI ID token issuance failed");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&e)))
+                            .into_response();
+                    }
                     Err(e) => {
                         warn!(realm = %realm_id, client_id = %device_client.log_label(), error = %e, "ID token issuance failed; omitting from response");
                         None
@@ -5368,6 +5667,8 @@ async fn token_handler_inner(
                 &token_req,
                 &ip,
                 dpop_jkt.as_deref(),
+                certificate_thumbprint.as_deref(),
+                bind_certificate_thumbprint.as_deref(),
             )
             .await
         }
@@ -5420,6 +5721,26 @@ async fn refresh_replay_response(
     )
     .await;
     (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid_grant"}))).into_response()
+}
+
+fn confirmation_for_refresh(
+    realm: &Realm,
+    dpop_jkt: Option<&str>,
+    certificate_thumbprint: Option<&str>,
+) -> Option<issuerd_core::ConfirmationClaim> {
+    if certificate_thumbprint.is_some() {
+        Some(issuerd_core::ConfirmationClaim {
+            jkt: dpop_jkt.unwrap_or_default().to_string(),
+            x5t_s256: certificate_thumbprint.map(str::to_string),
+        })
+    } else if crate::fapi::enabled(realm) {
+        None
+    } else {
+        dpop_jkt.map(|jkt| issuerd_core::ConfirmationClaim {
+            jkt: jkt.to_string(),
+            x5t_s256: None,
+        })
+    }
 }
 
 fn verify_pkce(verifier: &str, challenge: &str, method: Option<PkceCodeChallengeMethod>) -> bool {
@@ -5948,6 +6269,8 @@ async fn userinfo_handler_inner(
     headers: axum::http::HeaderMap,
     body: Option<String>,
     method: &'static str,
+    tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+    transport: Option<crate::mtls::MtlsTransport>,
 ) -> Response {
     // The access token arrives as `Authorization: Bearer|DPoP <token>` or
     // (form-body fallback) as `access_token`. Values without a recognized
@@ -6006,7 +6329,7 @@ async fn userinfo_handler_inner(
             // to this very token). The DPoP scheme on an unbound token is
             // equally rejected.
             let mut dpop_response_nonce: Option<String> = None;
-            if dpop_scheme || claims.cnf.is_some() {
+            if dpop_scheme || claims.cnf.as_ref().is_some_and(|cnf| !cnf.jkt.is_empty()) {
                 // Issuers are realm-NAME based: resolve the segment as a
                 // realm name, then use the realm id for the replay cache.
                 let Some(realm) = issuer_realm.as_ref() else {
@@ -6017,7 +6340,7 @@ async fn userinfo_handler_inner(
                     );
                 };
                 let realm_id = realm.id.clone();
-                let dpop = match crate::dpop::verify_proof_header(
+                let dpop = match crate::dpop::verify_proof_header_with_policy(
                     &state,
                     &realm_id,
                     realm_name.as_deref(),
@@ -6025,6 +6348,10 @@ async fn userinfo_handler_inner(
                     method,
                     &["protocol/openid-connect/userinfo"],
                     Some(&token),
+                    crate::dpop::DpopRequestPolicy {
+                        fapi: issuer_realm.as_ref().is_some_and(crate::fapi::enabled),
+                        alias_port: transport.and_then(|transport| transport.alias_port),
+                    },
                 )
                 .await
                 {
@@ -6074,6 +6401,29 @@ async fn userinfo_handler_inner(
                         "the token is not bound to the proof key",
                         dpop_response_nonce.as_deref(),
                     );
+                }
+            }
+
+            if let Some(expected) =
+                claims.cnf.as_ref().and_then(|confirmation| confirmation.x5t_s256.as_deref())
+            {
+                let Some(chain) =
+                    tls_info.as_deref().and_then(crate::mtls::peer_certificate_chain_from_tls_info)
+                else {
+                    warn!("certificate-bound token presented without a TLS certificate");
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({"error": "invalid_token"})),
+                    )
+                        .into_response();
+                };
+                if crate::mtls::certificate_thumbprint_sha256(chain.end_entity()) != expected {
+                    warn!("certificate-bound token presented with a different TLS certificate");
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({"error": "invalid_token"})),
+                    )
+                        .into_response();
                 }
             }
 
@@ -6284,22 +6634,64 @@ async fn userinfo_handler_inner(
 }
 
 #[instrument(skip(state, headers))]
+#[cfg(test)]
 pub async fn userinfo_handler_get(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    userinfo_handler_inner(state, realm, headers, None, "GET").await
+    userinfo_handler_get_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+        None,
+    )
+    .await
+}
+
+pub async fn userinfo_handler_get_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
+) -> Response {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    userinfo_handler_inner(state, realm, headers, None, "GET", tls_info, transport).await
 }
 
 #[instrument(skip(state, headers, body))]
+#[cfg(test)]
 pub async fn userinfo_handler_post(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
     body: String,
 ) -> Response {
-    userinfo_handler_inner(state, realm, headers, Some(body), "POST").await
+    userinfo_handler_post_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+        None,
+        body,
+    )
+    .await
+}
+
+pub async fn userinfo_handler_post_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
+    body: String,
+) -> Response {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    userinfo_handler_inner(state, realm, headers, Some(body), "POST", tls_info, transport).await
 }
 
 // ---------------------------------------------------------------------------
@@ -6764,11 +7156,33 @@ pub async fn check_session_iframe_handler(
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(state, headers, body, ip), fields(realm = ?realm))]
+#[cfg(test)]
 pub async fn revoke_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
     headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    revoke_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        axum::extract::Extension(ClientIp(ip)),
+        headers,
+        None,
+        None,
+        body,
+    )
+    .await
+}
+
+pub async fn revoke_handler_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    axum::extract::Extension(ClientIp(ip)): axum::extract::Extension<ClientIp>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     let realm_name = match realm {
@@ -6812,7 +7226,18 @@ pub async fn revoke_handler(
     }
 
     // RFC 7009 §2.1: the revoking party must authenticate as a client.
-    let client = match authenticate_form_client(&state, &realm, &body_params, basic_present).await {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    let client = match authenticate_form_client_with_certificate(
+        &state,
+        &realm,
+        &body_params,
+        basic_present,
+        tls_info,
+        transport,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -6905,10 +7330,30 @@ pub async fn revoke_handler(
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(state, headers, body))]
+#[cfg(test)]
 pub async fn introspect_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    introspect_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+        None,
+        body,
+    )
+    .await
+}
+
+pub async fn introspect_handler_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     let form_pairs: Vec<(String, String)> = match serde_urlencoded::from_str(&body) {
@@ -6955,7 +7400,18 @@ pub async fn introspect_handler(
     };
 
     // RFC 7662 §2.1: the introspecting party must authenticate as a client.
-    let client = match authenticate_form_client(&state, &realm, &body_params, basic_present).await {
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    let client = match authenticate_form_client_with_certificate(
+        &state,
+        &realm,
+        &body_params,
+        basic_present,
+        tls_info,
+        transport,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -7018,11 +7474,15 @@ pub async fn introspect_handler(
                                 username: None,
                                 // RFC 9449 §6.1: DPoP-bound tokens introspect
                                 // as `DPoP` and disclose their `cnf`.
-                                token_type: Some(if claims.cnf.is_some() {
-                                    issuerd_core::TokenType::Dpop
-                                } else {
-                                    issuerd_core::TokenType::Bearer
-                                }),
+                                token_type: Some(
+                                    if claims.cnf.as_ref().is_some_and(
+                                        issuerd_core::ConfirmationClaim::has_dpop_binding,
+                                    ) {
+                                        issuerd_core::TokenType::Dpop
+                                    } else {
+                                        issuerd_core::TokenType::Bearer
+                                    },
+                                ),
                                 cnf: claims.cnf.clone(),
                                 // RFC 9396 §9.2: reflect the
                                 // granted authorization details.
@@ -7111,11 +7571,13 @@ pub(crate) async fn persist_session(
 /// `WWW-Authenticate` challenge. The status stays 401 either way (Keycloak
 /// parity; the conformance suite pins it).
 #[allow(clippy::result_large_err)]
-pub(crate) async fn authenticate_form_client(
+pub(crate) async fn authenticate_form_client_with_certificate(
     state: &Arc<ServerState>,
     realm: &Realm,
     params: &HashMap<String, String>,
     basic_present: bool,
+    tls_info: Option<Arc<axum_server::tls::TlsInfo>>,
+    transport: Option<crate::mtls::MtlsTransport>,
 ) -> Result<issuerd_core::Client, Response> {
     let invalid_client = || {
         let mut resp =
@@ -7166,13 +7628,22 @@ pub(crate) async fn authenticate_form_client(
             }
         },
     };
+    if let Err(e) = crate::fapi::validate_client(realm, &client) {
+        warn!(realm = %realm.id, client_id = %client.log_label(), error = %e, "client metadata is inconsistent");
+        return Err(invalid_client());
+    }
     if !client.public_client {
-        if let Err(e) = crate::client_assertion::verify_client_auth(
+        let certificate_chain = tls_info
+            .as_deref()
+            .and_then(crate::mtls::peer_certificate_chain_from_tls_info)
+            .map(|chain| chain.with_transport(transport));
+        if let Err(e) = crate::client_assertion::verify_client_auth_with_certificate(
             state,
             &realm.id,
             realm.name.as_str(),
             &client,
             params,
+            certificate_chain.as_ref(),
         )
         .await
         {
@@ -7327,8 +7798,8 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let json = extract_json(resp).await;
         assert!(json["access_token"].as_str().unwrap().len() > 10);
-        assert!(json["refresh_token"].is_null());
-        assert!(json["id_token"].is_null());
+        assert!(json.get("refresh_token").is_none());
+        assert!(json.get("id_token").is_none());
     }
 
     #[tokio::test]
@@ -7485,6 +7956,77 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn discovery_advertises_only_configured_mtls_capabilities() {
+        let state = setup_state().await;
+        let response = discovery_handler(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["tls_client_certificate_bound_access_tokens"], false);
+        assert!(json.get("mtls_endpoint_aliases").is_none());
+        assert!(!json["token_endpoint_auth_methods_supported"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("tls_client_auth")));
+
+        let mut config = crate::config::ServerConfig::default();
+        config.issuer_url = "https://op.example.test:8443/iam".to_string();
+        config.tls = Some(crate::config::TlsConfig {
+            cert_path: "server.pem".to_string(),
+            key_path: "server.key".to_string(),
+            mtls: Some(crate::config::MtlsConfig {
+                client_ca_path: "clients.pem".to_string(),
+                mode: crate::config::MtlsMode::Optional,
+                allow_self_signed: false,
+            }),
+            mtls_alias: Some(crate::config::MtlsAliasConfig {
+                port: 8444,
+                client_ca_path: "clients.pem".to_string(),
+                mode: crate::config::MtlsMode::Required,
+                allow_self_signed: true,
+            }),
+        });
+        let state = Arc::new(ServerState::from_config(&config).await.unwrap());
+        let response = discovery_handler(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["tls_client_certificate_bound_access_tokens"], true);
+        for endpoint in ["token", "revocation", "introspection"] {
+            let methods =
+                json[format!("{endpoint}_endpoint_auth_methods_supported")].as_array().unwrap();
+            assert!(methods.contains(&serde_json::json!("tls_client_auth")));
+            assert!(methods.contains(&serde_json::json!("self_signed_tls_client_auth")));
+        }
+        assert_eq!(
+            json["mtls_endpoint_aliases"]["token_endpoint"],
+            "https://op.example.test:8444/iam/realms/master/protocol/openid-connect/token"
+        );
+        assert!(json["mtls_endpoint_aliases"].get("authorization_endpoint").is_none());
+    }
+
+    #[tokio::test]
+    async fn authorization_responses_disallow_redirect_caching() {
+        let state = setup_state().await;
+        let response = auth_handler(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(None)),
+            axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
+            axum::http::HeaderMap::new(),
+            Query(HashMap::new()),
+        )
+        .await;
+        assert_eq!(response.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+        assert_eq!(response.headers()[axum::http::header::PRAGMA], "no-cache");
     }
 
     #[tokio::test]
@@ -8640,6 +9182,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -8832,6 +9375,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -8912,6 +9456,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -8988,6 +9533,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -9035,6 +9581,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -9958,6 +10505,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -11379,6 +11927,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         }
     }
@@ -12772,6 +13321,7 @@ mod tests {
             acr_values: vec![],
             claims: Some(claims_json),
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -12927,6 +13477,7 @@ mod tests {
                 acr_values: vec![],
                 claims: Some(claims_json),
                 authorization_details: None,
+                dpop_jkt: None,
                 resource: None,
             };
             state
@@ -13179,6 +13730,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -13231,6 +13783,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -13278,6 +13831,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -13868,6 +14422,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -16791,8 +17346,64 @@ mod tests {
             locale: None,
             response_mode: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
+            par_request_id: None,
         }
+    }
+
+    #[test]
+    fn auth_code_from_pending_preserves_dpop_binding() {
+        let mut pending = pending_code_flow();
+        pending.dpop_jkt = Some("proof-thumbprint".to_string());
+        let code = AuthCodeData::from_pending(
+            &pending,
+            &UserId::new("admin").unwrap(),
+            &SessionId::new("session-1").unwrap(),
+            issuerd_core::Timestamp::now(),
+        );
+        assert_eq!(code.dpop_jkt.as_deref(), Some("proof-thumbprint"));
+    }
+
+    #[tokio::test]
+    async fn par_reference_is_consumed_when_the_authorization_code_is_stored() {
+        let state = setup_state().await;
+        let (realm, client, user) = sso_login_fixtures(&state).await;
+        let request_id = "par-pending-code";
+        let data = crate::routes::par::ParData {
+            client_id: client.client_id.to_string(),
+            params: HashMap::new(),
+        };
+        state
+            .cache
+            .set(
+                &crate::routes::par::par_cache_key(&realm.id, request_id),
+                serde_json::to_vec(&data).unwrap(),
+                Some(std::time::Duration::from_secs(90)),
+            )
+            .await
+            .unwrap();
+        let mut pending = pending_code_flow();
+        pending.par_request_id = Some(request_id.to_string());
+        let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
+        let artifacts = mint_authorization_artifacts(
+            &state,
+            &realm,
+            &client,
+            &user,
+            &pending,
+            &session_id,
+            issuerd_core::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+        assert!(artifacts.code.is_some());
+        assert!(state
+            .cache
+            .get(&crate::routes::par::par_cache_key(&realm.id, request_id))
+            .await
+            .unwrap()
+            .is_none());
     }
 
     fn make_session(
@@ -17383,6 +17994,7 @@ mod tests {
             acr_values: vec![],
             claims: None,
             authorization_details: None,
+            dpop_jkt: None,
             resource: None,
         };
         state
@@ -17831,6 +18443,64 @@ mod tests {
         json
     }
 
+    async fn redeem_dpop_bound_code(
+        state: &Arc<ServerState>,
+        key: &TestDpopKey,
+        request_jkt: Option<&str>,
+    ) -> Response {
+        let code = issuerd_core::utils::generate_id();
+        let mut code_data = sample_auth_code_data();
+        code_data.user_id = "admin".to_string();
+        code_data.client_id = "admin-cli".to_string();
+        code_data.dpop_jkt = Some(issuerd_token::jwk_thumbprint(&key.jwk).unwrap());
+        state
+            .cache
+            .set(
+                &auth_code_cache_key("master", &code),
+                serde_json::to_vec(&code_data).unwrap(),
+                Some(std::time::Duration::from_secs(600)),
+            )
+            .await
+            .unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("dpop", key.proof("POST", &dpop_htu(state, "token"), None).parse().unwrap());
+        let request_jkt = request_jkt.map(|jkt| format!("&dpop_jkt={jkt}")).unwrap_or_default();
+        token_request_with_headers(
+            state,
+            headers,
+            &format!("grant_type=authorization_code&code={code}&redirect_uri=http://localhost:8080/cb&client_id=admin-cli&code_verifier=xyz{request_jkt}"),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn token_authorization_code_dpop_binding_requires_matching_proof() {
+        let state = setup_state().await;
+        let key = dpop_key();
+        let thumbprint = issuerd_token::jwk_thumbprint(&key.jwk).unwrap();
+
+        let mismatch = redeem_dpop_bound_code(&state, &key, Some("other-key")).await;
+        assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(extract_json(mismatch).await["error"], "invalid_request");
+
+        let valid = redeem_dpop_bound_code(&state, &key, Some(&thumbprint)).await;
+        assert_eq!(valid.status(), StatusCode::OK);
+        assert_eq!(extract_json(valid).await["token_type"], "DPoP");
+
+        let omitted = redeem_dpop_bound_code(&state, &key, None).await;
+        assert_eq!(omitted.status(), StatusCode::OK);
+
+        let duplicate = token_request_with_headers(
+            &state,
+            axum::http::HeaderMap::new(),
+            "grant_type=authorization_code&code=not-consumed&client_id=admin-cli&dpop_jkt=one&dpop_jkt=two",
+        )
+        .await;
+        assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(extract_json(duplicate).await["error"], "invalid_request");
+        assert!(state.cache.get("auth_code:master:not-consumed").await.unwrap().is_none());
+    }
+
     async fn userinfo_get(state: &Arc<ServerState>, headers: axum::http::HeaderMap) -> Response {
         userinfo_handler_get(
             State(state.clone()),
@@ -17885,6 +18555,79 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert_eq!(extract_json(resp).await["error"], "invalid_grant");
+    }
+
+    #[tokio::test]
+    async fn userinfo_certificate_bound_token_requires_matching_tls_certificate() {
+        let state = setup_state().await;
+        let (_, refresh) = password_grant_pair(&state).await;
+        let refresh = state.token_service.validate_refresh_token(&refresh).unwrap();
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let client = state
+            .storage
+            .get_client_by_client_id(&realm.id, &ClientIdentifier::new("admin-cli").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let user = state.storage.get_user_by_username(&realm.id, "admin").await.unwrap().unwrap();
+        let certificate = b"certificate";
+        let thumbprint = crate::mtls::certificate_thumbprint_sha256(
+            &rustls_pki_types::CertificateDer::from(certificate.to_vec()),
+        );
+        let overlay = serde_json::Map::from_iter([(
+            "cnf".to_string(),
+            serde_json::json!({"x5t#S256": thumbprint}),
+        )]);
+        let token = state
+            .token_manager
+            .issue_access_token_with_roles(
+                &user,
+                &client,
+                &realm,
+                &["openid".to_string()],
+                &refresh.claims.sid,
+                None,
+                None,
+                Some(overlay),
+            )
+            .await
+            .unwrap()
+            .token;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let missing = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![b"different".to_vec()];
+        let wrong = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            Some(axum::extract::Extension(Arc::new(info))),
+            None,
+        )
+        .await;
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.to_vec()];
+        let accepted = userinfo_handler_get_with_certificate(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers,
+            Some(axum::extract::Extension(Arc::new(info))),
+            None,
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
     }
 
     /// The `DPoP` authorization scheme on an UNBOUND token makes the proof
@@ -17952,6 +18695,358 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let json = extract_json(resp).await;
         assert_eq!(json["sub"], "admin");
+    }
+
+    fn certificate_client(
+        id: &str,
+        identifier: &str,
+    ) -> (issuerd_core::Client, rcgen::Certificate) {
+        use base64::Engine as _;
+
+        let (_ca, issuer) = crate::tls::tests::certificate_authority();
+        let (certificate, _certificate_key) = crate::tls::tests::client_certificate(&issuer, false);
+        let mut client = confidential_client(id, identifier, "unused");
+        client.client_authenticator_type = ClientAuthenticatorType::ClientX509;
+        client.secret = None;
+        client.service_accounts_enabled = true;
+        let (_, parsed_certificate) =
+            x509_parser::parse_x509_certificate(certificate.der().as_ref()).unwrap();
+        let public_key = parsed_certificate.public_key().subject_public_key.data.as_ref();
+        let jwk = serde_json::json!({
+            "kty": "EC", "crv": "P-256",
+            "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&public_key[1..33]),
+            "y": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&public_key[33..65]),
+            "x5c": [base64::engine::general_purpose::STANDARD.encode(certificate.der().as_ref())],
+        });
+        client.attributes = HashMap::from([
+            (
+                crate::client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD.to_string(),
+                "self_signed_tls_client_auth".to_string(),
+            ),
+            (
+                crate::mtls::ATTR_TLS_CLIENT_CERTIFICATE_BOUND_ACCESS_TOKENS.to_string(),
+                "true".to_string(),
+            ),
+            ("use.jwks.string".to_string(), "true".to_string()),
+            ("jwks.string".to_string(), serde_json::json!({"keys": [jwk]}).to_string()),
+        ]);
+        (client, certificate)
+    }
+
+    async fn token_request_with_certificate(
+        state: &Arc<ServerState>,
+        headers: axum::http::HeaderMap,
+        info: Arc<axum_server::tls::TlsInfo>,
+        body: &str,
+    ) -> Response {
+        token_handler_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
+            headers,
+            Some(axum::extract::Extension(info)),
+            None,
+            body.to_string(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn public_x509_client_cannot_bypass_certificate_authentication() {
+        let state = setup_state().await;
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = confidential_client("public-x509-uuid", "public-x509", "unused");
+        client.public_client = true;
+        client.client_authenticator_type = ClientAuthenticatorType::ClientX509;
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let params = HashMap::from([("client_id".to_string(), client.client_id.to_string())]);
+        assert!(authenticate_form_client_with_certificate(
+            &state, &realm, &params, false, None, None,
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn fapi_id_token_signing_failure_fails_refresh_instead_of_omitting_id_token() {
+        let state = setup_state().await;
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let (mut client, certificate) =
+            certificate_client("fapi-id-token-uuid", "fapi-id-token-client");
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let info = Arc::new(info);
+        let issued = token_request_with_certificate(
+            &state,
+            axum::http::HeaderMap::new(),
+            info.clone(),
+            "grant_type=password&username=admin&password=admin&client_id=fapi-id-token-client&scope=openid",
+        )
+        .await;
+        assert_eq!(issued.status(), StatusCode::OK);
+        let issued = extract_json(issued).await;
+        let refresh_token = issued["refresh_token"].as_str().unwrap();
+
+        client.attributes.insert(
+            issuerd_core::Client::ID_TOKEN_SIGNED_RESPONSE_ALG_ATTRIBUTE.to_string(),
+            "RS256".to_string(),
+        );
+        state.storage.update_client(&realm.id, &client).await.unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state
+            .cache
+            .delete(&issuerd_cluster::cache_keys::realm_by_name("master"))
+            .await
+            .unwrap();
+
+        let response = token_request_with_certificate(
+            &state,
+            axum::http::HeaderMap::new(),
+            info,
+            &format!(
+                "grant_type=refresh_token&client_id=fapi-id-token-client&refresh_token={refresh_token}"
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let json = extract_json(response).await;
+        assert_eq!(json["error"], "server_error");
+        assert!(json.get("access_token").is_none());
+        assert!(json.get("id_token").is_none());
+    }
+
+    #[tokio::test]
+    async fn mtls_client_auth_and_dpop_can_bind_the_same_token() {
+        let state = setup_state().await;
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state.cache.delete("realm-by-name:master").await.unwrap();
+
+        let (client, certificate) = certificate_client("mixed-client-uuid", "mixed-client");
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let key = dpop_key();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let info = Arc::new(info);
+        let mut headers = axum::http::HeaderMap::new();
+        headers
+            .insert("dpop", key.proof("POST", &dpop_htu(&state, "token"), None).parse().unwrap());
+        let response = token_handler_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            axum::extract::Extension(ClientIp("127.0.0.1".parse().unwrap())),
+            headers,
+            Some(axum::extract::Extension(info.clone())),
+            None,
+            "grant_type=client_credentials&client_id=mixed-client&scope=openid".to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let tokens = extract_json(response).await;
+        assert_eq!(tokens["token_type"], "DPoP");
+        let access_token = tokens["access_token"].as_str().unwrap();
+        let validated = state.token_service.validate_access_token(access_token).unwrap();
+        let confirmation = validated.claims.cnf.as_ref().unwrap();
+        assert_eq!(confirmation.jkt, issuerd_token::jwk_thumbprint(&key.jwk).unwrap());
+        assert_eq!(
+            confirmation.x5t_s256.as_deref(),
+            Some(crate::mtls::certificate_thumbprint_sha256(certificate.der()).as_str())
+        );
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("authorization", format!("DPoP {access_token}").parse().unwrap());
+        let missing_proof = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            Some(axum::extract::Extension(info.clone())),
+            None,
+        )
+        .await;
+        assert_eq!(missing_proof.status(), StatusCode::UNAUTHORIZED);
+        headers.insert(
+            "dpop",
+            key.proof("GET", &dpop_htu(&state, "userinfo"), Some(access_token))
+                .parse()
+                .unwrap(),
+        );
+        let missing_certificate = userinfo_handler_get_with_certificate(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers.clone(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(missing_certificate.status(), StatusCode::UNAUTHORIZED);
+        headers.insert(
+            "dpop",
+            key.proof("GET", &dpop_htu(&state, "userinfo"), Some(access_token))
+                .parse()
+                .unwrap(),
+        );
+        let accepted = userinfo_handler_get_with_certificate(
+            State(state),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers,
+            Some(axum::extract::Extension(info)),
+            None,
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn token_exchange_preserves_both_sender_constraints() {
+        let state = setup_state().await;
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let (mut client, certificate) =
+            certificate_client("exchange-client-uuid", "exchange-client");
+        client.attributes.insert(
+            crate::routes::token_exchange::CLIENT_TOKEN_EXCHANGE_ATTRIBUTE.to_string(),
+            "true".to_string(),
+        );
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+
+        let key = dpop_key();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let info = Arc::new(info);
+        let mut headers = axum::http::HeaderMap::new();
+        headers
+            .insert("dpop", key.proof("POST", &dpop_htu(&state, "token"), None).parse().unwrap());
+        let issued = token_request_with_certificate(
+            &state,
+            headers,
+            info,
+            "grant_type=client_credentials&client_id=exchange-client&scope=openid",
+        )
+        .await;
+        assert_eq!(issued.status(), StatusCode::OK);
+        let issued = extract_json(issued).await;
+        let subject_token = issued["access_token"].as_str().unwrap();
+        let thumbprint = crate::mtls::certificate_thumbprint_sha256(certificate.der());
+        let jkt = issuerd_token::jwk_thumbprint(&key.jwk).unwrap();
+        let request = TokenRequest::parse(&HashMap::from([
+            ("grant_type".to_string(), GrantType::TokenExchange.as_str().to_string()),
+            ("subject_token".to_string(), subject_token.to_string()),
+            (
+                "subject_token_type".to_string(),
+                issuerd_protocol::token::TOKEN_TYPE_ACCESS_TOKEN.to_string(),
+            ),
+        ]))
+        .unwrap();
+
+        let rejected = crate::routes::token_exchange::token_exchange_grant(
+            &state,
+            &realm,
+            &client,
+            &request,
+            &"127.0.0.1".parse().unwrap(),
+            Some(&jkt),
+            Some("different-certificate"),
+            None,
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(extract_json(rejected).await["error"], "invalid_grant");
+
+        let accepted = crate::routes::token_exchange::token_exchange_grant(
+            &state,
+            &realm,
+            &client,
+            &request,
+            &"127.0.0.1".parse().unwrap(),
+            Some(&jkt),
+            Some(&thumbprint),
+            None,
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let accepted = extract_json(accepted).await;
+        let exchanged = state
+            .token_service
+            .validate_access_token(accepted["access_token"].as_str().unwrap())
+            .unwrap();
+        let confirmation = exchanged.claims.cnf.unwrap();
+        assert_eq!(confirmation.jkt, jkt);
+        assert_eq!(confirmation.x5t_s256.as_deref(), Some(thumbprint.as_str()));
+    }
+
+    #[tokio::test]
+    async fn mtls_only_refresh_does_not_require_a_dpop_proof() {
+        let state = setup_state().await;
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state.cache.delete("realm-by-name:master").await.unwrap();
+        let (client, certificate) = certificate_client("mtls-refresh-uuid", "mtls-refresh-client");
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let user = issuerd_core::service_account::ensure_service_account_user(
+            state.storage.as_ref(),
+            &realm.id,
+            &client,
+        )
+        .await
+        .unwrap();
+        let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
+        let session = make_session(&realm.id, &session_id, &user, false, Vec::new());
+        state.storage.create_user_session(&realm.id, &session).await.unwrap();
+        let thumbprint = crate::mtls::certificate_thumbprint_sha256(certificate.der());
+        let confirmation = confirmation_for_refresh(&realm, None, Some(&thumbprint));
+        let refresh = state
+            .token_manager
+            .issue_refresh_token_with_resource_and_confirmation(
+                &user,
+                &client,
+                &realm,
+                &session_id,
+                &["openid".to_string()],
+                false,
+                confirmation,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(refresh.claims.cnf.as_ref().unwrap().jkt.is_empty());
+
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![certificate.der().to_vec()];
+        let response = token_request_with_certificate(
+            &state,
+            axum::http::HeaderMap::new(),
+            Arc::new(info),
+            &format!(
+                "grant_type=refresh_token&refresh_token={}&client_id=mtls-refresh-client",
+                refresh.token
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let tokens = extract_json(response).await;
+        assert_eq!(tokens["token_type"], "Bearer");
+        let validated = state
+            .token_service
+            .validate_access_token(tokens["access_token"].as_str().unwrap())
+            .unwrap();
+        let confirmation = validated.claims.cnf.unwrap();
+        assert!(confirmation.jkt.is_empty());
+        assert_eq!(confirmation.x5t_s256.as_deref(), Some(thumbprint.as_str()));
     }
 
     // -- Consumed-entry revalidation (read/consume race) --------------------
@@ -18845,6 +19940,160 @@ mod tests {
         )
         .await;
         assert_eq!(userinfo.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn refresh_confirmation_keeps_legacy_dpop_and_certificate_bindings_distinct() {
+        let legacy = confirmation_for_refresh(&Realm::default(), Some("dpop-key"), None).unwrap();
+        assert_eq!(legacy.jkt, "dpop-key");
+        assert_eq!(legacy.x5t_s256, None);
+        let mtls = confirmation_for_refresh(&Realm::default(), None, Some("certificate")).unwrap();
+        assert!(mtls.jkt.is_empty());
+        assert_eq!(mtls.x5t_s256.as_deref(), Some("certificate"));
+        let both =
+            confirmation_for_refresh(&Realm::default(), Some("dpop-key"), Some("certificate"))
+                .unwrap();
+        assert_eq!(both.jkt, "dpop-key");
+        assert_eq!(both.x5t_s256.as_deref(), Some("certificate"));
+        let mut fapi_realm = Realm::default();
+        fapi_realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        assert!(confirmation_for_refresh(&fapi_realm, Some("old-dpop-key"), None).is_none());
+        assert!(confirmation_for_refresh(&fapi_realm, None, Some("certificate")).is_some());
+    }
+
+    #[tokio::test]
+    async fn fapi_refresh_retains_sender_constrained_token_without_family_revocation() {
+        use issuerd_core::CryptoProvider as _;
+
+        let state = setup_state().await;
+        let (mut realm, mut client, user) = sso_login_fixtures(&state).await;
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        state.storage.update_realm(&realm).await.unwrap();
+        state
+            .cache
+            .delete(&issuerd_cluster::cache_keys::realm_by_name("master"))
+            .await
+            .unwrap();
+        client.public_client = false;
+        client.client_authenticator_type = ClientAuthenticatorType::ClientJwt;
+        let signer = issuerd_token::RingCryptoProvider::new(issuerd_token::CryptoConfig {
+            default_alg: issuerd_core::Algorithm::EdDsa,
+            rsa_key_size: 2048,
+        })
+        .unwrap();
+        let jwks = serde_json::to_value(signer.get_public_keys().await.unwrap()).unwrap();
+        let kid = jwks["keys"][0]["kid"].as_str().unwrap().to_string();
+        client.attributes.insert("use.jwks.string".to_string(), "true".to_string());
+        client
+            .attributes
+            .insert("jwks.string".to_string(), serde_json::to_string(&jwks).unwrap());
+        state.storage.update_client(&realm.id, &client).await.unwrap();
+
+        let mut dpop = dpop_key();
+        let session_id = SessionId::new(issuerd_core::utils::generate_id()).unwrap();
+        let now = issuerd_core::Timestamp::now();
+        state
+            .storage
+            .create_user_session(
+                &realm.id,
+                &issuerd_core::UserSession {
+                    id: session_id.clone(),
+                    realm_id: realm.id.clone(),
+                    user_id: user.id.clone(),
+                    login_username: user.username.clone(),
+                    auth_method: AuthMethod::Password,
+                    remember_me: false,
+                    offline: false,
+                    ip_address: "127.0.0.1".parse().unwrap(),
+                    started: now,
+                    last_session_refresh: now,
+                    auth_time: now,
+                    impersonator: None,
+                    clients: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        let original = state
+            .token_manager
+            .issue_refresh_token_with_resource_and_confirmation(
+                &user,
+                &client,
+                &realm,
+                &session_id,
+                &["openid".to_string()],
+                false,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .token;
+
+        for refresh_index in 0..2 {
+            if refresh_index > 0 {
+                dpop = dpop_key();
+            }
+            let assertion = signer
+                .sign(
+                    &serde_json::json!({
+                        "iss": client.client_id.as_str(),
+                        "sub": client.client_id.as_str(),
+                        "aud": "http://localhost:8080/realms/master",
+                        "exp": issuerd_core::utils::now_secs() + 240,
+                        "iat": issuerd_core::utils::now_secs(),
+                        "jti": issuerd_core::utils::generate_id(),
+                    })
+                    .to_string(),
+                    issuerd_core::Algorithm::EdDsa,
+                    &issuerd_core::KeyId::new(kid.clone()).unwrap(),
+                )
+                .await
+                .unwrap();
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                "dpop",
+                dpop.proof("POST", &dpop_htu(&state, "token"), None).parse().unwrap(),
+            );
+            let response = token_request_with_headers(
+                &state,
+                headers,
+                &format!(
+                    "grant_type=refresh_token&refresh_token={original}&client_id=admin-cli&client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&client_assertion={assertion}"
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let json = extract_json(response).await;
+            assert_eq!(json["refresh_token"], original);
+            let access = state
+                .token_service
+                .validate_access_token(json["access_token"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(
+                access.claims.cnf.unwrap().jkt,
+                issuerd_token::jwk_thumbprint(&dpop.jwk).unwrap()
+            );
+            assert!(state
+                .cache
+                .get(&format!("revoked_refresh:{original}"))
+                .await
+                .unwrap()
+                .is_none());
+            assert!(state
+                .storage
+                .get_user_session(&realm.id, &session_id)
+                .await
+                .unwrap()
+                .is_some());
+        }
     }
 
     // -- Client authentication for RFC 7009/7662 endpoints -------------------

@@ -1942,6 +1942,14 @@ impl Default for Realm {
 }
 
 impl Realm {
+    pub const FAPI_PROFILE_ATTRIBUTE: &'static str = "fapi_profile";
+
+    pub fn fapi_enabled(&self) -> bool {
+        self.attributes
+            .get(Self::FAPI_PROFILE_ATTRIBUTE)
+            .is_some_and(|profile| profile != "disabled")
+    }
+
     /// Realm attribute naming the JWS algorithm used to sign this realm's
     /// tokens. Signing keys are server-global (the `signing_keys`
     /// table); the attribute selects which active global key signs
@@ -2425,6 +2433,103 @@ impl Client {
                     .attributes
                     .get(Self::ADMIN_API_ACCESS_ATTRIBUTE)
                     .is_some_and(|v| v == "true"))
+    }
+
+    /// Validate mTLS client-authentication metadata without weakening the
+    /// certificate and public-key checks performed during authentication.
+    pub fn validate_mtls_metadata(&self) -> Result<(), IssuerdError> {
+        if self.client_authenticator_type != ClientAuthenticatorType::ClientX509 {
+            if matches!(
+                self.attributes.get("token_endpoint_auth_method").map(String::as_str),
+                Some("tls_client_auth" | "self_signed_tls_client_auth")
+            ) {
+                return Err(IssuerdError::InvalidRequest(
+                    "certificate authentication methods require client-x509".into(),
+                ));
+            }
+            return Ok(());
+        }
+        if self.public_client {
+            return Err(IssuerdError::InvalidRequest(
+                "mTLS requires a confidential client".to_string(),
+            ));
+        }
+        for key in [
+            "tls_client_certificate_bound_access_tokens",
+            "use_mtls_endpoint_aliases",
+        ] {
+            if self
+                .attributes
+                .get(key)
+                .is_some_and(|value| value != "true" && value != "false")
+            {
+                return Err(IssuerdError::InvalidRequest(format!("{key} must be true or false")));
+            }
+        }
+        let method = self
+            .attributes
+            .get("token_endpoint_auth_method")
+            .map(String::as_str)
+            .unwrap_or("tls_client_auth");
+        match method {
+            "tls_client_auth" => {
+                let identities = [
+                    "tls_client_auth_subject_dn",
+                    "tls_client_auth_san_dns",
+                    "tls_client_auth_san_ip",
+                    "tls_client_auth_san_email",
+                    "tls_client_auth_san_uri",
+                ]
+                .into_iter()
+                .filter(|key| {
+                    self.attributes.get(*key).is_some_and(|value| !value.trim().is_empty())
+                })
+                .count();
+                if identities != 1 {
+                    return Err(IssuerdError::InvalidRequest(
+                        "PKI mTLS requires exactly one subject DN or SAN value".to_string(),
+                    ));
+                }
+            }
+            "self_signed_tls_client_auth" => {
+                if self.attributes.get("use.jwks.string").map(String::as_str) != Some("true") {
+                    return Err(IssuerdError::InvalidRequest(
+                        "self-signed mTLS requires an inline JWKS with x5c".to_string(),
+                    ));
+                }
+                let raw = self.attributes.get("jwks.string").ok_or_else(|| {
+                    IssuerdError::InvalidRequest(
+                        "self-signed mTLS requires jwks.string".to_string(),
+                    )
+                })?;
+                let jwks: serde_json::Value = serde_json::from_str(raw).map_err(|_| {
+                    IssuerdError::InvalidRequest("jwks.string must be a valid JWKS document".into())
+                })?;
+                let has_certificate =
+                    jwks.get("keys").and_then(serde_json::Value::as_array).is_some_and(|keys| {
+                        keys.iter().any(|key| {
+                            key.get("x5c").and_then(serde_json::Value::as_array).is_some_and(
+                                |certificates| {
+                                    certificates.iter().any(|certificate| {
+                                        certificate.as_str().is_some_and(|value| !value.is_empty())
+                                    })
+                                },
+                            )
+                        })
+                    });
+                if !has_certificate {
+                    return Err(IssuerdError::InvalidRequest(
+                        "self-signed mTLS requires at least one JWK with an x5c certificate".into(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(IssuerdError::InvalidRequest(
+                    "client-x509 requires tls_client_auth or self_signed_tls_client_auth".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Client attribute carrying the per-client response-type allowlist
@@ -2928,7 +3033,7 @@ pub struct IntrospectionResponse {
     pub username: Option<Username>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_type: Option<TokenType>,
-    /// DPoP confirmation claim passthrough (RFC 9449 §6.1).
+    /// Sender-constraining confirmation (DPoP or RFC 8705 certificate thumbprint).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cnf: Option<ConfirmationClaim>,
     /// RAR authorization details assigned to the token (RFC 9396 §9.2).
@@ -2972,13 +3077,21 @@ pub struct LogoutTokenClaims {
 }
 
 /// RFC 7800 `cnf` (confirmation) claim — the sender-constraining material of
-/// a token. Currently only the DPoP JWK thumbprint method (`jkt`, RFC 9449
-/// §6.1) is produced; the struct leaves room for further members (e.g.
-/// `x5t#S256` for mTLS, RFC 8705).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// a token. Supports DPoP JWK thumbprints and RFC 8705 certificate thumbprints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfirmationClaim {
     /// RFC 7638 SHA-256 thumbprint of the DPoP public key the token is bound to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub jkt: String,
+    /// SHA-256 thumbprint of the X.509 certificate the token is bound to.
+    #[serde(rename = "x5t#S256", default, skip_serializing_if = "Option::is_none")]
+    pub x5t_s256: Option<String>,
+}
+
+impl ConfirmationClaim {
+    pub fn has_dpop_binding(&self) -> bool {
+        !self.jkt.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3958,6 +4071,66 @@ mod tests {
         assert_eq!(client_with_attribute(Some("")).allowed_response_types(), Some(vec![]));
     }
 
+    #[test]
+    fn mtls_metadata_requires_complete_matching_configuration() {
+        let mut client = Client {
+            id: ClientId::new("client-1").unwrap(),
+            realm_id: RealmId::new("realm-1").unwrap(),
+            client_id: ClientIdentifier::new("my-app").unwrap(),
+            name: None,
+            description: None,
+            enabled: true,
+            protocol: ClientProtocol::OpenIdConnect,
+            public_client: false,
+            bearer_only: false,
+            client_authenticator_type: ClientAuthenticatorType::ClientX509,
+            secret: None,
+            redirect_uris: vec![],
+            web_origins: vec![],
+            default_scopes: Scope::empty(),
+            optional_scopes: Scope::empty(),
+            consent_required: false,
+            full_scope_allowed: true,
+            service_accounts_enabled: false,
+            protocol_mappers: Vec::new(),
+            scope_mappings: Default::default(),
+            attributes: HashMap::new(),
+        };
+        assert!(client.validate_mtls_metadata().is_err());
+        client
+            .attributes
+            .insert("tls_client_auth_subject_dn".into(), "CN=my-app".into());
+        assert!(client.validate_mtls_metadata().is_ok());
+        client
+            .attributes
+            .insert("tls_client_auth_san_dns".into(), "app.example.com".into());
+        assert!(client.validate_mtls_metadata().is_err());
+        client
+            .attributes
+            .insert("tls_client_certificate_bound_access_tokens".into(), "yes".into());
+        assert!(client.validate_mtls_metadata().is_err());
+
+        let mut self_signed = Client {
+            attributes: HashMap::from([
+                ("token_endpoint_auth_method".into(), "self_signed_tls_client_auth".into()),
+                ("use.jwks.string".into(), "true".into()),
+                ("jwks.string".into(), "{\"keys\":[{\"x5c\":[\"certificate\"]}]}".into()),
+            ]),
+            ..client.clone()
+        };
+        self_signed.attributes.remove("tls_client_certificate_bound_access_tokens");
+        assert!(self_signed.validate_mtls_metadata().is_ok());
+        self_signed.attributes.insert("jwks.string".into(), "{\"keys\":[]}".into());
+        assert!(self_signed.validate_mtls_metadata().is_err());
+        self_signed.attributes.insert("jwks.string".into(), "not-json".into());
+        assert!(self_signed.validate_mtls_metadata().is_err());
+        self_signed.public_client = true;
+        assert!(self_signed.validate_mtls_metadata().is_err());
+
+        client.client_authenticator_type = ClientAuthenticatorType::ClientJwt;
+        assert!(client.validate_mtls_metadata().is_ok());
+    }
+
     // ------------------------------------------------------------------
     // Role
     // ------------------------------------------------------------------
@@ -4219,6 +4392,7 @@ mod tests {
             token_type: Some(TokenType::Bearer),
             cnf: Some(ConfirmationClaim {
                 jkt: "dpop-thumbprint".to_string(),
+                x5t_s256: None,
             }),
             exp: Some(1234567890),
             iat: Some(1234567800),
@@ -4318,6 +4492,7 @@ mod tests {
             claims: None,
             cnf: Some(ConfirmationClaim {
                 jkt: "dpop-thumbprint".to_string(),
+                x5t_s256: None,
             }),
             authorization_details: Some(vec![serde_json::json!({
                 "type": "account_information",
@@ -5828,6 +6003,7 @@ mod tests {
             scope: Scope::parse("openid"),
             cnf: Some(ConfirmationClaim {
                 jkt: "dpop-thumbprint".to_string(),
+                x5t_s256: None,
             }),
             authorization_details: Some(vec![serde_json::json!({"type": "payment_initiation"})]),
             resource: Some("https://issuer.example.com/realms/master/mcp".to_string()),

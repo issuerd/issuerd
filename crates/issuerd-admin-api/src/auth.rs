@@ -1306,6 +1306,7 @@ mod tests {
         let mut claims = tenant_claims();
         claims.cnf = Some(issuerd_core::ConfirmationClaim {
             jkt: "thumbprint".to_string(),
+            x5t_s256: None,
         });
         let state = lifecycle_state(claims).await;
         assert_eq!(call_tenant_users(state).await, StatusCode::UNAUTHORIZED);

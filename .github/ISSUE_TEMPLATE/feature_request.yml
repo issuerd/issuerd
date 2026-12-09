@@ -6,8 +6,8 @@ body:
     attributes:
       value: |
         **Scope note:** SAML 2.0, UMA/Authorization Services, fine-grained
-        admin permissions (FGAP), Organizations, FAPI 2.0 message signing, and
-        CIBA ping/push modes are deliberately out of scope for now (see the
+        admin permissions (FGAP), Organizations, and CIBA ping/push modes are
+        deliberately out of scope for now (see the
         [project scope](https://github.com/issuerd/issuerd#project-scope)).
   - type: textarea
     id: problem

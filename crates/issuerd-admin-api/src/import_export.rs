@@ -412,12 +412,20 @@ async fn import_client(
             // the realm default-scope tables: import stores the document
             // verbatim.
             let mut client: issuerd_core::Client = rep.try_into()?;
+            client.validate_mtls_metadata()?;
             issuerd_core::validate_no_default_mcp_scopes(
                 client.default_scopes.as_slice(),
                 state.mcp_enabled,
             )?;
             client.realm_id = realm_id.clone();
             state.storage.create_client(realm_id, &client).await?;
+            issuerd_cluster::invalidate::invalidate_client_claims(
+                state.cache.as_ref(),
+                realm_id,
+                &client.id,
+                client.client_id.as_ref(),
+            )
+            .await;
             crate::spiffe::invalidate_subject(state, realm_id, &client).await?;
             record(summary, ResourceType::Client, name, ImportAction::Added);
         }
@@ -429,6 +437,7 @@ async fn import_client(
             // Same preserve rules as `PUT /clients/{id}`: an omitted secret
             // and the scope mappings survive the overwrite.
             let mut updated: issuerd_core::Client = rep.try_into()?;
+            updated.validate_mtls_metadata()?;
             issuerd_core::validate_no_default_mcp_scopes(
                 updated.default_scopes.as_slice(),
                 state.mcp_enabled,

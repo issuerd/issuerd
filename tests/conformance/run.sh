@@ -17,6 +17,8 @@ if [[ ! -d "$SCRIPT_DIR/conformance-suite/scripts" ]]; then
     exit 1
 fi
 
+"$SCRIPT_DIR/scripts/check-suite-version.sh" "$SCRIPT_DIR/conformance-suite"
+
 cd "$SCRIPT_DIR"
 mkdir -p results pki
 

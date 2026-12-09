@@ -182,6 +182,9 @@ pub async fn create_realm(
     if let Err(e) = state.storage.create_client(&realm.id, &admin_cli).await {
         warn!(realm = %realm.name, client = "admin-cli", error = %e, "failed to create built-in client");
     }
+    // A recreated realm may reuse its identifier. Retire all claims entries
+    // written for an earlier realm with that identifier.
+    issuerd_cluster::invalidate::bump_claims_epoch(state.cache.as_ref(), &realm.id).await;
 
     crate::audit::emit_admin_event(
         &state,
@@ -326,6 +329,7 @@ pub async fn delete_realm(
     require_roles(&auth, &["manage-realm"])?;
     let existing = state.storage.get_realm_by_name(&realm).await?.ok_or(AdminApiError::NotFound)?;
     state.storage.delete_realm(&existing.id).await?;
+    issuerd_cluster::invalidate::bump_claims_epoch(state.cache.as_ref(), &existing.id).await;
     // Invalidate the cached realm-by-name entry: with the realm gone the
     // issuer must stop resolving so its tokens are immediately invalidated.
     if let Err(e) = state
@@ -1178,6 +1182,49 @@ mod tests {
             state.cache.get(&key).await.unwrap().is_none(),
             "realm delete invalidated the realm-by-name cache entry"
         );
+    }
+
+    #[tokio::test]
+    async fn delete_and_recreate_realm_advances_claims_epoch() {
+        let state = test_state(vec![issuerd_core::RoleName::new("manage-realm").unwrap()]);
+        let app = admin_routes(state.clone());
+        let realm = issuerd_core::Realm {
+            id: issuerd_core::RealmId::new("test").unwrap(),
+            name: issuerd_core::RealmName::new("test").unwrap(),
+            ..Default::default()
+        };
+        state.storage.create_realm(&realm).await.unwrap();
+        let epoch_key = issuerd_cluster::cache_keys::claims_epoch("test");
+        state.cache.set(&epoch_key, b"0".to_vec(), None).await.unwrap();
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/admin/realms/test")
+                    .header("Authorization", "Bearer valid-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/realms")
+                    .header("Authorization", "Bearer valid-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"id":"test","realm":"test"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let epoch = state.cache.get(&epoch_key).await.unwrap().unwrap();
+        assert_eq!(std::str::from_utf8(&epoch).unwrap(), "2");
     }
 
     #[tokio::test]
