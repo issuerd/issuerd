@@ -958,6 +958,7 @@ mod tests {
                 claims: None,
                 cnf: Some(ConfirmationClaim {
                     jkt: "builder-jkt".into(),
+                    x5t_s256: None,
                 }),
                 authorization_details: None,
                 resource: Some("http://localhost/realms/master/mcp".into()),

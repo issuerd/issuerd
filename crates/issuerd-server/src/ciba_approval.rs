@@ -375,6 +375,8 @@ async fn begin_login(
 ) -> Response {
     let flow_id = secure_id();
     let pending = PendingAuthData {
+        dpop_jkt: None,
+        par_request_id: None,
         realm_id: realm.id.to_string(),
         client_id: req_data.client_id.clone(),
         redirect_uri: approval_url(state, realm.name.as_str(), approval_id),

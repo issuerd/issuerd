@@ -6,10 +6,10 @@
 //! Pushed Authorization Requests (RFC 9126) integration tests
 //! (Issuerd-only).
 //!
-//! Covered: PAR push (client auth, push-time validation), single-use +
-//! client-bound `request_uri` consumption at the authorization endpoint, full
-//! roundtrip to an authorization code, the realm-wide and per-client
-//! require-PAR policy flags, and discovery advertisement.
+//! Covered: PAR push (client auth, push-time validation), single-use after
+//! code issuance + client-bound `request_uri` resolution at the authorization
+//! endpoint, full roundtrip to an authorization code, the realm-wide and
+//! per-client require-PAR policy flags, and discovery advertisement.
 
 use axum::http::StatusCode;
 
@@ -66,7 +66,7 @@ async fn par_roundtrip_full_code_flow() {
     // 1. Push the authorization request.
     let request_uri = push_par_ok(&harness, "par-roundtrip", &client).await;
 
-    // 2. The authorization endpoint consumes it and starts the normal login
+    // 2. The authorization endpoint resolves it and starts the normal login
     //    flow (redirect to the login page with a fresh execution id).
     let resp = authorize(
         &harness,
@@ -119,10 +119,11 @@ async fn par_roundtrip_full_code_flow() {
 }
 
 #[tokio::test]
-async fn par_request_uri_is_single_use() {
+async fn par_request_uri_is_single_use_after_code_issuance() {
     let harness = TestHarness::new().await;
     harness.create_realm("par-single-use").await;
     let client = harness.create_client("par-single-use", false).await;
+    harness.create_user("par-single-use", "anna", "Password123!").await;
 
     let request_uri = push_par_ok(&harness, "par-single-use", &client).await;
     let query = format!(
@@ -133,11 +134,34 @@ async fn par_request_uri_is_single_use() {
 
     let first = authorize(&harness, "par-single-use", &query).await;
     assert_eq!(first.status(), StatusCode::SEE_OTHER);
+    let location = first.headers()["location"].to_str().unwrap();
+    let execution_id = TestHarness::extract_query_param(location, "execution_id").unwrap();
 
     let second = authorize(&harness, "par-single-use", &query).await;
-    assert_eq!(second.status(), StatusCode::BAD_REQUEST);
-    let json = json_body(second).await;
-    assert_eq!(json["error"], "invalid_request");
+    assert_eq!(
+        second.status(),
+        StatusCode::SEE_OTHER,
+        "a pending browser login may revisit the PAR reference"
+    );
+
+    let login = harness
+        .post_json_with_cookie(
+            "/api/v1/auth/login?realm=par-single-use",
+            serde_json::json!({
+                "execution_id": execution_id,
+                "username": "anna",
+                "password": "Password123!",
+            }),
+            &TestHarness::flow_cookie(&execution_id),
+        )
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    assert!(json_body(login).await["code"].as_str().is_some());
+
+    let consumed = authorize(&harness, "par-single-use", &query).await;
+    assert_eq!(consumed.status(), StatusCode::BAD_REQUEST);
+    let json = json_body(consumed).await;
+    assert_eq!(json["error"], "invalid_request_uri");
 }
 
 #[tokio::test]
@@ -157,7 +181,7 @@ async fn par_unknown_request_uri_rejected() {
     .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let json = json_body(resp).await;
-    assert_eq!(json["error"], "invalid_request");
+    assert_eq!(json["error"], "invalid_request_uri");
 
     let events = harness
         .storage
@@ -227,8 +251,8 @@ async fn par_extra_query_params_rejected() {
     let client = harness.create_client("par-extra", false).await;
 
     let request_uri = push_par_ok(&harness, "par-extra", &client).await;
-    // `state` was already pushed; repeating it at the authorization endpoint
-    // is rejected — only client_id may accompany request_uri.
+    // A value contradicting the pushed state is rejected through the already
+    // validated redirect URI; identical repeated parameters are allowed.
     let resp = authorize(
         &harness,
         "par-extra",
@@ -239,9 +263,12 @@ async fn par_extra_query_params_rejected() {
         ),
     )
     .await;
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let json = json_body(resp).await;
-    assert_eq!(json["error"], "invalid_request");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let location = resp.headers()["location"].to_str().unwrap();
+    assert!(location.starts_with("http://localhost:8080/cb?"), "got: {location}");
+    assert!(location.contains("error=invalid_request"), "got: {location}");
+    assert!(location.contains("state=xyz"), "got: {location}");
+    assert!(!location.contains("state=abc"), "got: {location}");
 }
 
 #[tokio::test]
@@ -516,7 +543,7 @@ async fn par_realm_require_pushed_authorization_requests() {
         .insert("require_pushed_authorization_requests".to_string(), "true".to_string());
     harness.storage.update_realm(&realm).await.unwrap();
 
-    // Plain authorization requests are refused with invalid_request.
+    // Plain authorization requests are refused through the validated redirect.
     let resp = authorize(
         &harness,
         "par-required",
@@ -526,9 +553,10 @@ async fn par_realm_require_pushed_authorization_requests() {
         ),
     )
     .await;
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let json = json_body(resp).await;
-    assert_eq!(json["error"], "invalid_request");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let location = resp.headers()["location"].to_str().unwrap();
+    assert!(location.starts_with("http://localhost:8080/cb?"), "got: {location}");
+    assert!(location.contains("error=invalid_request"), "got: {location}");
 
     // Discovery advertises the policy for this realm.
     let resp = harness.get("/realms/par-required/.well-known/openid-configuration").await;

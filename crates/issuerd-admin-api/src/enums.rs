@@ -294,6 +294,37 @@ fn provider_ids(spiffe_enabled: bool) -> Vec<EnumValueRepresentation> {
         .collect()
 }
 
+fn token_endpoint_auth_methods(spiffe_enabled: bool) -> Vec<EnumValueRepresentation> {
+    let mut values = vec![
+        ("client_secret_basic", "Client Secret Basic", "HTTP Basic client authentication"),
+        ("client_secret_post", "Client Secret Post", "Client secret in the request form"),
+        ("client_secret_jwt", "Client Secret JWT", "HMAC-signed client assertion"),
+        ("private_key_jwt", "Private Key JWT", "Asymmetrically signed client assertion"),
+        (
+            "tls_client_auth",
+            "PKI TLS Client Auth",
+            "CA-validated certificate with one registered subject or SAN",
+        ),
+        (
+            "self_signed_tls_client_auth",
+            "Self-Signed TLS Client Auth",
+            "Exact registered x5c certificate and matching JWK public key",
+        ),
+        ("none", "None", "Public client without client authentication"),
+    ];
+    if spiffe_enabled {
+        values.push(("spiffe_jwt", "SPIFFE JWT", "Externally issued JWT-SVID (SPIFFE preview)"));
+    }
+    values
+        .into_iter()
+        .map(|(id, name, description)| EnumValueRepresentation {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: Some(description.to_string()),
+        })
+        .collect()
+}
+
 fn client_authenticator_types(spiffe_enabled: bool) -> Vec<EnumValueRepresentation> {
     let mut values = vec![
         ("client-secret", "Client Secret", "Authenticate with client ID and secret"),
@@ -742,6 +773,7 @@ pub async fn build_server_info(state: &AdminApiState) -> ServerInfoRepresentatio
         authenticators: authenticators(state).await,
         provider_ids: provider_ids(state.spiffe_enabled),
         client_authenticator_types: client_authenticator_types(state.spiffe_enabled),
+        token_endpoint_auth_methods: token_endpoint_auth_methods(state.spiffe_enabled),
         operation_types: operation_types(),
         prompts: prompts(),
         resource_types: resource_types(),
@@ -1266,6 +1298,7 @@ mod tests {
             requirements(),
             provider_ids(false),
             client_authenticator_types(false),
+            token_endpoint_auth_methods(false),
             operation_types(),
             prompts(),
             resource_types(),

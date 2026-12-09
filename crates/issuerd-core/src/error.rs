@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 pub enum OAuth2ErrorCode {
     /// RFC 6749 Section 5.2
     InvalidRequest,
+    /// RFC 9126 Section 4 — the pushed request URI is unknown, expired, or consumed.
+    InvalidRequestUri,
+    /// RFC 9101 Section 7 — the request parameter contains an invalid Request Object.
+    InvalidRequestObject,
     /// RFC 6749 Section 5.2
     UnauthorizedClient,
     /// RFC 6749 Section 5.2
@@ -72,6 +76,8 @@ impl AsRef<str> for OAuth2ErrorCode {
     fn as_ref(&self) -> &str {
         match self {
             OAuth2ErrorCode::InvalidRequest => "invalid_request",
+            OAuth2ErrorCode::InvalidRequestUri => "invalid_request_uri",
+            OAuth2ErrorCode::InvalidRequestObject => "invalid_request_object",
             OAuth2ErrorCode::UnauthorizedClient => "unauthorized_client",
             OAuth2ErrorCode::AccessDenied => "access_denied",
             OAuth2ErrorCode::UnsupportedResponseType => "unsupported_response_type",
@@ -133,6 +139,7 @@ impl OAuth2Error {
 /// | OAuth2 error code        | `IssuerdError` variant(s)                 |
 /// |--------------------------|---------------------------------------|
 /// | `invalid_request`        | `InvalidRequest`                      |
+/// | `invalid_request_object` | `InvalidRequestObject`                |
 /// | `unauthorized_client`    | `UnauthorizedClient`                  |
 /// | `access_denied`          | `AccessDenied`                        |
 /// | `unsupported_response_type` | `UnsupportedResponseType`        |
@@ -160,6 +167,10 @@ impl OAuth2Error {
 pub enum IssuerdError {
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+    #[error("invalid request URI: {0}")]
+    InvalidRequestUri(String),
+    #[error("invalid request object: {0}")]
+    InvalidRequestObject(String),
     #[error("unauthorized client")]
     UnauthorizedClient,
     #[error("access denied")]
@@ -207,6 +218,8 @@ impl IssuerdError {
     pub fn oauth_error_code(&self) -> OAuth2ErrorCode {
         match self {
             IssuerdError::InvalidRequest(_) => OAuth2ErrorCode::InvalidRequest,
+            IssuerdError::InvalidRequestUri(_) => OAuth2ErrorCode::InvalidRequestUri,
+            IssuerdError::InvalidRequestObject(_) => OAuth2ErrorCode::InvalidRequestObject,
             IssuerdError::UnauthorizedClient => OAuth2ErrorCode::UnauthorizedClient,
             IssuerdError::AccessDenied => OAuth2ErrorCode::AccessDenied,
             IssuerdError::UnsupportedResponseType => OAuth2ErrorCode::UnsupportedResponseType,
@@ -236,6 +249,8 @@ impl IssuerdError {
     pub fn http_status(&self) -> u16 {
         match self {
             IssuerdError::InvalidRequest(_) => 400,
+            IssuerdError::InvalidRequestUri(_) => 400,
+            IssuerdError::InvalidRequestObject(_) => 400,
             IssuerdError::UnauthorizedClient => 400,
             IssuerdError::AccessDenied => 403,
             IssuerdError::UnsupportedResponseType => 400,
@@ -272,6 +287,8 @@ mod tests {
 
     #[rstest]
     #[case(IssuerdError::InvalidRequest("bad scope".into()), OAuth2ErrorCode::InvalidRequest, 400)]
+    #[case(IssuerdError::InvalidRequestUri("consumed".into()), OAuth2ErrorCode::InvalidRequestUri, 400)]
+    #[case(IssuerdError::InvalidRequestObject("bad signature".into()), OAuth2ErrorCode::InvalidRequestObject, 400)]
     #[case(
         IssuerdError::UnauthorizedClient,
         OAuth2ErrorCode::UnauthorizedClient,

@@ -4,7 +4,7 @@
 // JWT client authentication (private_key_jwt / client_secret_jwt) per RFC 7523 and OIDC Core.
 
 //! JWT client authentication (`private_key_jwt` / `client_secret_jwt`) per
-//! RFC 7523 §2.2 and OIDC Core §9.
+//! RFC 7523 §2.2 and OIDC Core §9, and X.509 client authentication per RFC 8705.
 //!
 //! [`verify_client_auth`] is the single client-credential check for every
 //! client-authenticated form endpoint (token, PAR, revoke, introspect). It
@@ -189,6 +189,22 @@ pub(crate) async fn verify_client_auth(
     client: &Client,
     params: &HashMap<String, String>,
 ) -> Result<(), IssuerdError> {
+    verify_client_auth_with_certificate(state, realm_id, realm_name, client, params, None).await
+}
+
+pub(crate) async fn verify_client_auth_with_certificate(
+    state: &ServerState,
+    realm_id: &RealmId,
+    realm_name: &str,
+    client: &Client,
+    params: &HashMap<String, String>,
+    certificate_chain: Option<&crate::mtls::ClientCertificateChain>,
+) -> Result<(), IssuerdError> {
+    let realm = state
+        .resolve_realm(realm_name)
+        .await?
+        .ok_or_else(|| IssuerdError::InvalidRequest("unknown realm".to_string()))?;
+    crate::fapi::validate_client(&realm, client)?;
     // RFC 6749 §2.3: the client MUST NOT use more than one authentication
     // method in each request.
     let has_secret = params.get("client_secret").is_some_and(|s| !s.is_empty());
@@ -199,7 +215,7 @@ pub(crate) async fn verify_client_auth(
 
     match client.client_authenticator_type {
         ClientAuthenticatorType::ClientJwt | ClientAuthenticatorType::ClientSecretJwt => {
-            let claims = validate_assertion(state, realm_id, realm_name, client, params).await?;
+            let claims = validate_assertion(state, realm_id, &realm, client, params).await?;
             enforce_jti_single_use(state, realm_id, &client.id, &claims).await
         }
         ClientAuthenticatorType::FederatedJwt => {
@@ -213,11 +229,38 @@ pub(crate) async fn verify_client_auth(
                 .await
                 .map(|_| ())
         }
-        // `client-x509` is not implemented; it keeps the pre-24.2 behavior of
-        // falling back to the shared-secret check.
-        ClientAuthenticatorType::ClientSecret | ClientAuthenticatorType::ClientX509 => {
-            verify_client_secret(client, params)
+        ClientAuthenticatorType::ClientX509 => {
+            let chain = certificate_chain
+                .ok_or_else(|| unauthorized("client certificate is required for client-x509"))?;
+            match crate::mtls::certificate_client_auth_method(client)? {
+                Some(crate::mtls::CertificateClientAuthMethod::Pki) => {
+                    if !chain.pki_allowed() {
+                        return Err(unauthorized(
+                            "PKI client authentication is not allowed on a self-signed listener",
+                        ));
+                    }
+                    crate::mtls_pki::verify_pki_certificate(
+                        client,
+                        chain.end_entity(),
+                        issuerd_core::Timestamp::now().timestamp(),
+                    )
+                }
+                Some(crate::mtls::CertificateClientAuthMethod::SelfSigned) => {
+                    if !chain.self_signed_allowed() {
+                        return Err(unauthorized(
+                            "self-signed client authentication is not allowed on a PKI listener",
+                        ));
+                    }
+                    crate::mtls::verify_self_signed_certificate(
+                        client,
+                        chain.end_entity(),
+                        issuerd_core::Timestamp::now().timestamp(),
+                    )
+                }
+                None => Err(unauthorized("invalid X.509 client metadata")),
+            }
         }
+        ClientAuthenticatorType::ClientSecret => verify_client_secret(client, params),
     }
 }
 
@@ -242,7 +285,7 @@ fn verify_client_secret(
 async fn validate_assertion(
     state: &ServerState,
     realm_id: &RealmId,
-    realm_name: &str,
+    realm: &issuerd_core::Realm,
     client: &Client,
     params: &HashMap<String, String>,
 ) -> Result<issuerd_token::ClientAssertionClaims, IssuerdError> {
@@ -258,13 +301,20 @@ async fn validate_assertion(
     // RFC 7523 §3 + RFC 9126 §2: aud must name the authorization server —
     // the realm issuer (realm-NAME based) or one of the assertion-accepting
     // endpoint URLs.
-    let urls = issuerd_core::urls::RealmUrlBuilder::new(&state.config.issuer_url, realm_name)
-        .map_err(|_| unauthorized("invalid realm URL"))?;
-    let accepted = vec![
-        urls.issuer().to_string(),
-        urls.path(&["protocol", "openid-connect", "token"]).to_string(),
-        urls.path(&["protocol", "openid-connect", "ext", "par"]).to_string(),
-    ];
+    let urls =
+        issuerd_core::urls::RealmUrlBuilder::new(&state.config.issuer_url, realm.name.as_str())
+            .map_err(|_| unauthorized("invalid realm URL"))?;
+    crate::fapi::validate_signed_jws(realm, assertion)?;
+    crate::fapi::validate_assertion_audience(realm, assertion, urls.issuer().as_str())?;
+    let accepted = if crate::fapi::enabled(realm) {
+        vec![urls.issuer().to_string()]
+    } else {
+        vec![
+            urls.issuer().to_string(),
+            urls.path(&["protocol", "openid-connect", "token"]).to_string(),
+            urls.path(&["protocol", "openid-connect", "ext", "par"]).to_string(),
+        ]
+    };
     let requirements = issuerd_token::ClientAssertionRequirements {
         expected_client_id: client.client_id.as_str(),
         accepted_audiences: &accepted,
@@ -703,6 +753,81 @@ mod tests {
         let assertion = sign_hs256(claims, SECRET);
         let params = assertion_params(&assertion);
         assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn x509_client_never_falls_back_to_shared_secret() {
+        let state = test_state().await;
+        let realm_id = RealmId::new("master").unwrap();
+        let mut client = make_client(ClientAuthenticatorType::ClientX509);
+        client.secret = Some(SECRET.to_string());
+        let params = HashMap::from([("client_secret".to_string(), SECRET.to_string())]);
+        assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn certificate_auth_method_cannot_use_shared_secret_authenticator() {
+        let state = test_state().await;
+        let realm_id = RealmId::new("master").unwrap();
+        let mut client = make_client(ClientAuthenticatorType::ClientSecret);
+        client.attributes.insert(
+            crate::client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD.to_string(),
+            "tls_client_auth".to_string(),
+        );
+        let params = HashMap::from([("client_secret".to_string(), SECRET.to_string())]);
+        assert!(verify_client_auth(&state, &realm_id, "master", &client, &params).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn certificate_auth_methods_cannot_cross_listener_trust_models() {
+        let state = test_state().await;
+        let realm_id = RealmId::new("master").unwrap();
+        let params = HashMap::new();
+        let mut info = axum_server::tls::TlsInfo::default();
+        info.peer_certificates = vec![b"certificate".to_vec()];
+        let chain = crate::mtls::peer_certificate_chain_from_tls_info(&info).unwrap();
+
+        let mut pki = make_client(ClientAuthenticatorType::ClientX509);
+        pki.attributes.insert(
+            crate::mtls::ATTR_TLS_CLIENT_AUTH_SUBJECT_DN.to_string(),
+            "CN=pki-client".to_string(),
+        );
+        let self_signed_transport = crate::mtls::MtlsTransport {
+            allow_self_signed: true,
+            alias_port: None,
+        };
+        let self_signed_chain = chain.clone().with_transport(Some(self_signed_transport));
+        assert!(verify_client_auth_with_certificate(
+            &state,
+            &realm_id,
+            "master",
+            &pki,
+            &params,
+            Some(&self_signed_chain),
+        )
+        .await
+        .is_err());
+
+        let mut self_signed = make_client(ClientAuthenticatorType::ClientX509);
+        self_signed.attributes.insert(
+            crate::client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD.to_string(),
+            "self_signed_tls_client_auth".to_string(),
+        );
+        let pki_transport = crate::mtls::MtlsTransport {
+            allow_self_signed: false,
+            alias_port: None,
+        };
+        let pki_chain = chain.with_transport(Some(pki_transport));
+        assert!(verify_client_auth_with_certificate(
+            &state,
+            &realm_id,
+            "master",
+            &self_signed,
+            &params,
+            Some(&pki_chain),
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]

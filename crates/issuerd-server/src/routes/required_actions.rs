@@ -1891,6 +1891,8 @@ pub async fn execute_actions_handler(
     // `redirect_uri`), and the browser lands on the admin-chosen redirect (or
     // the account console, Keycloak's default) once the actions clear.
     let pending = PendingAuthData {
+        dpop_jkt: None,
+        par_request_id: None,
         realm_id: realm_id.0.clone(),
         client_id: "account-console".to_string(),
         redirect_uri: String::new(),
@@ -2055,6 +2057,8 @@ mod tests {
 
     fn test_pending(realm_id: &RealmId) -> PendingAuthData {
         PendingAuthData {
+            dpop_jkt: None,
+            par_request_id: None,
             realm_id: realm_id.0.clone(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost/callback".to_string(),

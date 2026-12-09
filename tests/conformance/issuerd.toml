@@ -9,6 +9,19 @@ bootstrap_admin_password = "admin"
 cert_path = "/pki/op.crt"
 key_path = "/pki/op.key"
 
+[tls.mtls]
+client_ca_path = "/pki/ca.crt"
+mode = "optional"
+allow_self_signed = true
+
+[tls.mtls_alias]
+port = 8444
+client_ca_path = "/pki/ca.crt"
+# Anonymous TLS probes can negotiate permitted ciphers; OAuth endpoints still
+# require the matching certificate for client authentication and token use.
+mode = "optional"
+allow_self_signed = true
+
 [logging]
 format = "json"
 level = "info"

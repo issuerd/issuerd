@@ -84,6 +84,15 @@ impl McpTransportConfig {
         allowed_origins: Vec<String>,
         cancellation_token: CancellationToken,
     ) -> Result<Self, McpError> {
+        Self::for_issuer_with_alias(issuer_url, None, allowed_origins, cancellation_token)
+    }
+
+    pub fn for_issuer_with_alias(
+        issuer_url: &str,
+        alias_port: Option<u16>,
+        allowed_origins: Vec<String>,
+        cancellation_token: CancellationToken,
+    ) -> Result<Self, McpError> {
         let url = url::Url::parse(issuer_url)
             .map_err(|_| McpError::TransportConfig("issuer_url is invalid".into()))?;
         if !matches!(url.scheme(), "http" | "https")
@@ -93,6 +102,9 @@ impl McpTransportConfig {
             return Err(McpError::TransportConfig(
                 "issuer_url must be an HTTP(S) URL without userinfo".into(),
             ));
+        }
+        if alias_port == Some(0) {
+            return Err(McpError::TransportConfig("mTLS alias port must be nonzero".into()));
         }
         let host = match url.host() {
             Some(url::Host::Domain(domain)) => domain.to_string(),
@@ -108,8 +120,14 @@ impl McpTransportConfig {
             McpError::TransportConfig("issuer_url must have a known HTTP(S) port".into())
         })?;
         let scheme_default_port = if url.scheme() == "http" { 80 } else { 443 };
-        let authority = format!("{host}:{port}");
-        let mut config = Self::new(vec![authority], allowed_origins, cancellation_token)?;
+        let mut allowed_hosts = vec![format!("{host}:{port}")];
+        if let Some(alias_port) = alias_port {
+            let alias = format!("{host}:{alias_port}");
+            if !allowed_hosts.contains(&alias) {
+                allowed_hosts.push(alias);
+            }
+        }
+        let mut config = Self::new(allowed_hosts, allowed_origins, cancellation_token)?;
         config.scheme_default_port = Some(scheme_default_port);
         Ok(config)
     }
@@ -610,6 +628,27 @@ mod tests {
             validate_host_and_origin(&config, &uri, &headers).unwrap_err().status(),
             http::StatusCode::FORBIDDEN
         );
+    }
+
+    #[test]
+    fn alias_host_preserves_the_main_authority_and_default_port() {
+        let config = McpTransportConfig::for_issuer_with_alias(
+            "https://issuer.example/iam",
+            Some(8444),
+            Vec::new(),
+            CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(config.allowed_hosts, ["issuer.example:443", "issuer.example:8444"]);
+        let main_uri: http::Uri = "https://issuer.example/realms/demo/mcp".parse().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::HOST, "issuer.example".parse().unwrap());
+        validate_host_and_origin(&config, &main_uri, &headers).unwrap();
+        let alias_uri: http::Uri = "https://issuer.example:8444/realms/demo/mcp".parse().unwrap();
+        headers.insert(http::header::HOST, "issuer.example:8444".parse().unwrap());
+        validate_host_and_origin(&config, &alias_uri, &headers).unwrap();
+        headers.insert(http::header::HOST, "issuer.example:8445".parse().unwrap());
+        assert!(validate_host_and_origin(&config, &alias_uri, &headers).is_err());
     }
 
     #[test]

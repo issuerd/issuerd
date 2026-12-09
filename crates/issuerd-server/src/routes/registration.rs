@@ -849,6 +849,8 @@ mod tests {
     /// A paused browser-login entry as the authorize endpoint stores it.
     fn pending_login(realm_id: &RealmId, execution_id: &str) -> PendingAuthData {
         PendingAuthData {
+            dpop_jkt: None,
+            par_request_id: None,
             realm_id: realm_id.0.clone(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost:8080/cb".to_string(),

@@ -87,6 +87,8 @@ mod tests {
 
     fn sample_pending() -> PendingAuthData {
         PendingAuthData {
+            dpop_jkt: None,
+            par_request_id: None,
             realm_id: "master".to_string(),
             client_id: "admin-cli".to_string(),
             redirect_uri: "http://localhost/cb".to_string(),

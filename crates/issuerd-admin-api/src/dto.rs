@@ -81,6 +81,8 @@ pub struct ServerInfoRepresentation {
     pub provider_ids: Vec<EnumValueRepresentation>,
     /// Supported client authenticator types.
     pub client_authenticator_types: Vec<EnumValueRepresentation>,
+    /// OAuth/OIDC token-endpoint client authentication methods.
+    pub token_endpoint_auth_methods: Vec<EnumValueRepresentation>,
     /// Admin event operation types.
     pub operation_types: Vec<EnumValueRepresentation>,
     /// OIDC prompt values.

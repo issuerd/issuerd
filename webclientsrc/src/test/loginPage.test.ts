@@ -168,6 +168,17 @@ describe('login page initialization', () => {
 })
 
 describe('login form submission', () => {
+  it('offers cancellation through the existing protected login form', async () => {
+    await loadLoginPage()
+
+    const cancel = document.getElementById('login-cancel') as HTMLButtonElement
+    expect(cancel.type).toBe('submit')
+    expect(cancel.name).toBe('cancel')
+    expect(cancel.value).toBe('true')
+    expect(cancel.formNoValidate).toBe(true)
+    expect(cancel.form?.action).toBe('http://localhost:3000/api/v1/auth/login?realm=test')
+  })
+
   it('disables the button and rejects duplicate submissions while pending', async () => {
     await loadLoginPage()
     const form = document.getElementById('login-form') as HTMLFormElement

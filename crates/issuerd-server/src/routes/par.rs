@@ -54,7 +54,8 @@ pub(crate) fn par_cache_key(realm_id: &RealmId, request_id: &str) -> String {
 
 /// Whether the realm refuses non-PAR authorization requests (default false).
 pub(crate) fn realm_requires_par(realm: &Realm) -> bool {
-    realm.attributes.get(REALM_REQUIRE_PAR_ATTRIBUTE).is_some_and(|v| v == "true")
+    crate::fapi::enabled(realm)
+        || realm.attributes.get(REALM_REQUIRE_PAR_ATTRIBUTE).is_some_and(|v| v == "true")
 }
 
 /// Whether the client is pinned to PAR (default false).
@@ -79,11 +80,31 @@ pub(crate) fn is_par_request_uri(request_uri: &str) -> bool {
 /// pushed payload as an authorization request (§2.1 rule 3), stores it in the
 /// distributed cache (90 s, single-use), and answers `201` with the
 /// `request_uri` reference.
-#[instrument(skip(state, headers, body), fields(realm = ?realm))]
+#[cfg(test)]
 pub async fn par_handler(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
     headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    par_handler_with_certificate(
+        State(state),
+        axum::extract::Extension(ResolvedRealm(realm)),
+        headers,
+        None,
+        None,
+        body,
+    )
+    .await
+}
+
+#[instrument(skip(state, headers, body, tls_info), fields(realm = ?realm))]
+pub async fn par_handler_with_certificate(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(ResolvedRealm(realm)): axum::extract::Extension<ResolvedRealm>,
+    headers: axum::http::HeaderMap,
+    tls_info: Option<axum::extract::Extension<Arc<axum_server::tls::TlsInfo>>>,
+    transport: Option<axum::extract::Extension<crate::mtls::MtlsTransport>>,
     body: String,
 ) -> Response {
     let realm_name = match realm {
@@ -117,6 +138,11 @@ pub async fn par_handler(
     if let Err(e) = crate::spiffe_client::validate_spiffe_form_pairs(&form_pairs) {
         return oidc::spiffe_auth_error_response(e);
     }
+    if form_pairs.iter().filter(|(name, _)| name == "dpop_jkt").count() > 1 {
+        return par_endpoint_error(&IssuerdError::InvalidRequest(
+            "dpop_jkt must not be repeated".to_string(),
+        ));
+    }
     let mut params: HashMap<String, String> = form_pairs.into_iter().collect();
 
     if let Err(e) = issuerd_protocol::resource::validate_resource_parameter_count(
@@ -135,11 +161,29 @@ pub async fn par_handler(
     }
 
     // RFC 9126 §2.1 rule 1: authenticate the client as at the token endpoint.
-    let client = match oidc::authenticate_form_client(&state, &realm, &params, basic_present).await
+    let tls_info = tls_info.map(|axum::extract::Extension(info)| info);
+    let transport = transport.map(|axum::extract::Extension(transport)| transport);
+    let client = match oidc::authenticate_form_client_with_certificate(
+        &state,
+        &realm,
+        &params,
+        basic_present,
+        tls_info,
+        transport,
+    )
+    .await
     {
         Ok(c) => c,
         Err(resp) => return resp,
     };
+
+    if crate::fapi::profile(&realm) == crate::fapi::FapiProfile::MessageSigning
+        && !params.contains_key("request")
+    {
+        return par_endpoint_error(&IssuerdError::InvalidRequest(
+            "FAPI Message Signing requires a signed request object".into(),
+        ));
+    }
 
     // RFC 9126 §2.1 rule 2: a pushed request MUST NOT contain request_uri.
     if params.contains_key("request_uri") {
@@ -152,6 +196,14 @@ pub async fn par_handler(
     // the client is authenticated and its verification material is at hand —
     // and its claims are stored instead of the JWT, so the authorize endpoint
     // consumes a plain parameter map either way.
+    if params.contains_key("request") {
+        // PAR has an authenticated client even when the form does not repeat
+        // its identifier. JAR validation still binds the signed iss/client_id
+        // to this identity; browser authorization retains its own requirement.
+        params
+            .entry("client_id".to_string())
+            .or_insert_with(|| client.client_id.as_str().to_string());
+    }
     let mut params = if params.contains_key("request") {
         match crate::routes::jar::extract_request_object_params(&state, &realm, &client, &params)
             .await
@@ -159,7 +211,7 @@ pub async fn par_handler(
             Ok(p) => p,
             Err(e) => {
                 warn!(realm = %realm_id, error = %e, "pushed request object validation failed");
-                return par_endpoint_error(&IssuerdError::InvalidRequest(
+                return par_endpoint_error(&IssuerdError::InvalidRequestObject(
                     "invalid request object".into(),
                 ));
             }
@@ -168,6 +220,48 @@ pub async fn par_handler(
         params
     };
 
+    let dpop = match crate::dpop::verify_proof_header_with_policy(
+        &state,
+        &realm_id,
+        Some(realm.name.as_ref()),
+        &headers,
+        "POST",
+        &["protocol/openid-connect/ext/par"],
+        None,
+        crate::dpop::DpopRequestPolicy {
+            fapi: crate::fapi::enabled(&realm),
+            alias_port: transport.and_then(|transport| transport.alias_port),
+        },
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(crate::dpop::DpopRejection::UseDpopNonce(nonce)) => {
+            return crate::dpop::use_dpop_nonce_response(&nonce);
+        }
+        Err(crate::dpop::DpopRejection::TemporarilyUnavailable) => {
+            return oidc::cache_failure_response(&IssuerdError::TemporarilyUnavailable);
+        }
+        Err(crate::dpop::DpopRejection::InvalidProof(nonce)) => {
+            let response = par_endpoint_error(&IssuerdError::InvalidDpopProof);
+            return crate::dpop::with_nonce_header(response, nonce.as_deref());
+        }
+    };
+    let dpop_jkt = dpop.proof.map(|proof| proof.jkt);
+    let dpop_response_nonce = dpop.response_nonce;
+    if let Some(proof_jkt) = dpop_jkt.as_deref() {
+        if let Err(e) = crate::dpop::verify_jkt_binding(
+            params.get("dpop_jkt").map(String::as_str),
+            Some(proof_jkt),
+        ) {
+            return par_endpoint_error(&e);
+        }
+    }
+    // RFC 9449 §10: a PAR proof alone also binds the authorization code.
+    if let Some(jkt) = dpop_jkt {
+        params.entry("dpop_jkt".to_string()).or_insert(jkt);
+    }
+
     // RFC 9126 §2.1 rule 3: validate the pushed request as an authorization
     // request. It is validated again when consumed (§7.4), so a policy change
     // in the 90 s window cannot smuggle anything through.
@@ -175,19 +269,19 @@ pub async fn par_handler(
         Ok(r) => r,
         Err(e) => return par_endpoint_error(&e),
     };
-    if let Err(e) =
-        auth_req
-            .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
-            .and_then(|()| {
-                // RFC 8707 §2.1: a pushed `resource` faces the same fail-closed
-                // allowlist as at the authorization endpoint (gated on
-                // `[mcp] enabled`); it is re-checked when the request is consumed.
-                crate::routes::protected_resource::validate_resource_param(
-                    &state.config,
-                    realm.name.as_str(),
-                    auth_req.resource.as_deref(),
-                )
-            })
+    if let Err(e) = auth_req
+        .validate_with_mcp(&realm, &client, state.config.mcp.enabled)
+        .and_then(|()| crate::fapi::validate_authorization_request(&realm, &client, &auth_req))
+        .and_then(|()| {
+            // RFC 8707 §2.1: a pushed `resource` faces the same fail-closed
+            // allowlist as at the authorization endpoint (gated on
+            // `[mcp] enabled`); it is re-checked when the request is consumed.
+            crate::routes::protected_resource::validate_resource_param(
+                &state.config,
+                realm.name.as_str(),
+                auth_req.resource.as_deref(),
+            )
+        })
     {
         return par_endpoint_error(&e);
     }
@@ -256,7 +350,7 @@ pub async fn par_handler(
     let headers = response.headers_mut();
     headers.insert(axum::http::header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(axum::http::header::PRAGMA, "no-cache".parse().unwrap());
-    response
+    crate::dpop::with_nonce_header(response, dpop_response_nonce.as_deref())
 }
 
 /// Token-endpoint-style error body (RFC 9126 §2.3 → RFC 6749 §5.2).
@@ -301,6 +395,11 @@ pub(crate) async fn resolve_par_params(
             let e = IssuerdError::InvalidRequest(
                 "pushed authorization request required (request_uri missing)".into(),
             );
+            if let Some(response) =
+                oidc::try_auth_error_redirect(state, realm_name, &params, &e).await
+            {
+                return Err(response);
+            }
             return Err(
                 par_resolution_error(state, realm, realm_name, ip, headers, &params, e).await
             );
@@ -333,12 +432,9 @@ pub(crate) async fn resolve_par_params(
         }
         return Ok((params, false));
     }
-    // Only client_id may accompany a PAR reference; the stored request is the
-    // complete authorization request (stricter than Keycloak, which merges —
-    // recorded in tests/KEYCLOAK_DIFFS.md).
-    if params.keys().any(|k| k != "client_id" && k != "request_uri") {
-        reject!(IssuerdError::InvalidRequest("only client_id may accompany request_uri".into()));
-    }
+    // OIDC Core requires selected request parameters to be repeated alongside
+    // a request object reference. Repeated values must be identical to the
+    // pushed request; no query parameter may extend or replace it.
     let client_id = match params.get("client_id") {
         Some(c) if !c.is_empty() => c,
         _ => reject!(IssuerdError::InvalidRequest("client_id is required with request_uri".into())),
@@ -348,15 +444,14 @@ pub(crate) async fn resolve_par_params(
         reject!(IssuerdError::InvalidRequest("malformed request_uri".into()));
     }
 
-    // Atomic consume: a request_uri is single-use (RFC 9126 §7.3; stricter
-    // than the RFC's browser-reload allowance — FAPI requires reuse
-    // rejection). Unknown, expired, and already-used references are
-    // indistinguishable: all are invalid (an expired request_uri MUST be
-    // rejected, §4).
-    let entry = match state.cache.get_and_delete(&par_cache_key(&realm.id, request_id)).await {
+    // Browser preloads may revisit the authorization endpoint before login.
+    // Consume the reference only when the flow issues an authorization code,
+    // as recommended by FAPI 2.0 Security Profile Final §5.3.2.2 Note 3.
+    // Unknown, expired, and already-consumed references are indistinguishable.
+    let entry = match state.cache.get(&par_cache_key(&realm.id, request_id)).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
-            reject!(IssuerdError::InvalidRequest(
+            reject!(IssuerdError::InvalidRequestUri(
                 "request_uri is unknown, expired, or already used".into(),
             ));
         }
@@ -379,13 +474,28 @@ pub(crate) async fn resolve_par_params(
         reject!(IssuerdError::InvalidRequest("request_uri was not issued to this client".into()));
     }
 
+    if params.iter().any(|(key, value)| {
+        key != "client_id" && key != "request_uri" && data.params.get(key) != Some(value)
+    }) {
+        let error = IssuerdError::InvalidRequest(
+            "parameters accompanying request_uri must match the pushed authorization request"
+                .into(),
+        );
+        if let Some(response) =
+            oidc::try_auth_error_redirect(state, realm_name, &data.params, &error).await
+        {
+            return Err(response);
+        }
+        reject!(error);
+    }
+
     debug!(realm = %realm.id, client_id = %crate::spiffe_client::pseudonymous_client_id(client_id), "pushed authorization request consumed");
     Ok((data.params, true))
 }
 
-/// Render a PAR resolution failure like the other pre-validation
-/// authorization-endpoint errors: an error-page redirect for browsers, a JSON
-/// OAuth2 error otherwise. Also records a login-error event.
+/// Render a PAR resolution failure for which no validated stored redirect
+/// exists: an error-page redirect for browsers, a JSON OAuth2 error otherwise.
+/// Also records a login-error event.
 async fn par_resolution_error(
     state: &Arc<ServerState>,
     realm: &Realm,
@@ -416,6 +526,9 @@ async fn par_resolution_error(
         details,
     )
     .await;
+    if let Some(response) = oidc::try_auth_error_redirect(state, realm_name, params, &error).await {
+        return response;
+    }
     if oidc::wants_html(headers) {
         let mut redirect = url::form_urlencoded::Serializer::new(String::new());
         redirect.append_pair("error", error.oauth_error_code().as_ref());
@@ -503,6 +616,156 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn jar_validation_failure_uses_invalid_request_object() {
+        let response = par_endpoint_error(&IssuerdError::InvalidRequestObject(
+            "invalid request object".into(),
+        ));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["error"], "invalid_request_object");
+    }
+
+    fn dpop_proof(state: &ServerState) -> (String, String) {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+
+        let rng = ring::rand::SystemRandom::new();
+        let document = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let jwk = serde_json::json!({
+            "kty": "OKP", "crv": "Ed25519", "x": b64(pair.public_key().as_ref()),
+        });
+        let thumbprint = issuerd_token::jwk_thumbprint(&jwk).unwrap();
+        let header = serde_json::json!({"alg": "EdDSA", "typ": "dpop+jwt", "jwk": jwk});
+        let claims = serde_json::json!({
+            "jti": issuerd_core::utils::generate_id(),
+            "htm": "POST",
+            "htu": format!("{}/realms/master/protocol/openid-connect/ext/par", state.config.issuer_url),
+            "iat": issuerd_core::Timestamp::now().timestamp(),
+        });
+        let input = format!(
+            "{}.{}",
+            b64(&serde_json::to_vec(&header).unwrap()),
+            b64(&serde_json::to_vec(&claims).unwrap()),
+        );
+        let proof = format!("{input}.{}", b64(pair.sign(input.as_bytes()).as_ref()));
+        (proof, thumbprint)
+    }
+
+    #[tokio::test]
+    async fn par_dpop_proof_and_jkt_binding_are_verified() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = state
+            .storage
+            .get_client_by_client_id(
+                &realm.id,
+                &issuerd_core::ClientIdentifier::new("admin-cli").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("http://localhost:8080/cb").unwrap()];
+        state.storage.update_client(&realm.id, &client).await.unwrap();
+        let base = format!(
+            "client_id=admin-cli&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fcb&response_type=code&scope=openid&code_challenge={}&code_challenge_method=S256",
+            "a".repeat(43),
+        );
+        let params = serde_urlencoded::from_str(&format!("{base}&dpop_jkt=thumbprint")).unwrap();
+        let auth_request = AuthorizationRequest::parse(&params).unwrap();
+        auth_request.validate_with_mcp(&realm, &client, false).unwrap();
+        let request = |requested_jkt: Option<&str>, include_proof: bool, duplicate: bool| {
+            let state = state.clone();
+            let base = base.clone();
+            let requested_jkt = requested_jkt.map(str::to_string);
+            async move {
+                let (proof, thumbprint) = dpop_proof(&state);
+                let requested_jkt = requested_jkt.unwrap_or(thumbprint);
+                let mut body = format!("{base}&dpop_jkt={requested_jkt}");
+                if duplicate {
+                    body.push_str(&format!("&dpop_jkt={requested_jkt}"));
+                }
+                let mut headers = axum::http::HeaderMap::new();
+                if include_proof {
+                    headers.insert("dpop", proof.parse().unwrap());
+                }
+                par_handler(
+                    State(state),
+                    axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+                    headers,
+                    body,
+                )
+                .await
+            }
+        };
+
+        let mismatch = request(Some("other-key"), true, false).await;
+        assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+        let json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(mismatch.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["error"], "invalid_request");
+
+        let without_proof = request(None, false, false).await;
+        assert_eq!(
+            without_proof.status(),
+            StatusCode::CREATED,
+            "an explicit binding without a PAR proof is checked at token redemption"
+        );
+
+        let duplicate = request(None, true, true).await;
+        assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+
+        let accepted = request(None, true, false).await;
+        if accepted.status() != StatusCode::CREATED {
+            let body = axum::body::to_bytes(accepted.into_body(), usize::MAX).await.unwrap();
+            panic!("matching DPoP PAR rejected: {}", String::from_utf8_lossy(&body));
+        }
+    }
+
+    #[tokio::test]
+    async fn par_proof_without_explicit_jkt_binds_the_stored_request() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.public_client = true;
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("http://localhost:8080/cb").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let (proof, thumbprint) = dpop_proof(&state);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("dpop", proof.parse().unwrap());
+        let body = format!(
+            "client_id=client1&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fcb&response_type=code&scope=openid&code_challenge={}&code_challenge_method=S256",
+            "a".repeat(43),
+        );
+        let response = par_handler(
+            State(state.clone()),
+            axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
+            headers,
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let request_uri = body["request_uri"].as_str().unwrap();
+        let request_id = request_uri.strip_prefix(PAR_REQUEST_URI_PREFIX).unwrap();
+        let stored = state.cache.get(&par_cache_key(&realm.id, request_id)).await.unwrap().unwrap();
+        let stored: ParData = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(stored.params.get("dpop_jkt"), Some(&thumbprint));
+    }
+
+    #[tokio::test]
     async fn oversized_pushed_request_is_rejected_before_cache_write() {
         let cfg = ServerConfig::default();
         let state = Arc::new(ServerState::from_config(&cfg).await.unwrap());
@@ -566,7 +829,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"], "invalid_request");
+        assert_eq!(json["error"], "invalid_request_uri");
     }
 
     #[tokio::test]
@@ -614,7 +877,155 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn consume_is_single_use() {
+    async fn fapi_plain_request_returns_invalid_request_to_registered_redirect() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let mut realm = state.resolve_realm("master").await.unwrap().unwrap();
+        realm.attributes.insert(
+            crate::fapi::REALM_PROFILE_ATTRIBUTE.to_string(),
+            "security-profile".to_string(),
+        );
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("https://client.example/callback").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let params = HashMap::from([
+            ("client_id".to_string(), client.client_id.to_string()),
+            ("redirect_uri".to_string(), "https://client.example/callback".to_string()),
+            ("response_type".to_string(), "code".to_string()),
+            ("state".to_string(), "expected-state".to_string()),
+        ]);
+        let response = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &axum::http::HeaderMap::new(),
+            params,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response.headers().get(axum::http::header::LOCATION).unwrap();
+        let location = url::Url::parse(location.to_str().unwrap()).unwrap();
+        let query: HashMap<_, _> = location.query_pairs().into_owned().collect();
+        assert_eq!(query.get("error").map(String::as_str), Some("invalid_request"));
+        assert_eq!(query.get("state").map(String::as_str), Some("expected-state"));
+        assert_eq!(
+            query.get("iss").map(String::as_str),
+            Some("http://localhost:8080/realms/master")
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_parameters_must_match_the_pushed_request() {
+        let cfg = ServerConfig::default();
+        let state = Arc::new(ServerState::from_config(&cfg).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let stored = HashMap::from([
+            ("response_type".to_string(), "code".to_string()),
+            ("scope".to_string(), "openid".to_string()),
+            ("redirect_uri".to_string(), "http://localhost:8080/".to_string()),
+            ("state".to_string(), "expected-state".to_string()),
+        ]);
+        let request_id = "matching-repeated-parameters";
+        let data = ParData {
+            client_id: "admin-cli".to_string(),
+            params: stored.clone(),
+        };
+        state
+            .cache
+            .set(
+                &par_cache_key(&realm.id, request_id),
+                serde_json::to_vec(&data).unwrap(),
+                Some(std::time::Duration::from_secs(PAR_TTL_SECS)),
+            )
+            .await
+            .unwrap();
+        let mut params = stored.clone();
+        params.insert("client_id".to_string(), "admin-cli".to_string());
+        params.insert("request_uri".to_string(), format!("{PAR_REQUEST_URI_PREFIX}{request_id}"));
+        let (resolved, used_par) = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &axum::http::HeaderMap::new(),
+            params,
+        )
+        .await
+        .unwrap();
+        assert!(used_par);
+        assert_eq!(resolved, stored);
+
+        for (key, value) in [
+            ("state", "different-state"),
+            ("redirect_uri", "https://attacker.example/callback"),
+            ("unknown", "value"),
+        ] {
+            let request_id = format!("mismatched-{key}");
+            state
+                .cache
+                .set(
+                    &par_cache_key(&realm.id, &request_id),
+                    serde_json::to_vec(&data).unwrap(),
+                    Some(std::time::Duration::from_secs(PAR_TTL_SECS)),
+                )
+                .await
+                .unwrap();
+            let mut params = stored.clone();
+            params.insert("client_id".to_string(), "admin-cli".to_string());
+            params
+                .insert("request_uri".to_string(), format!("{PAR_REQUEST_URI_PREFIX}{request_id}"));
+            params.insert(key.to_string(), value.to_string());
+            let result = resolve_par_params(
+                &state,
+                &realm,
+                "master",
+                &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                &axum::http::HeaderMap::new(),
+                params,
+            )
+            .await;
+            assert!(result.is_err(), "{key} mismatch must be rejected");
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_request_uri_returns_protocol_error_to_registered_redirect() {
+        let state = Arc::new(ServerState::from_config(&ServerConfig::default()).await.unwrap());
+        let realm = state.resolve_realm("master").await.unwrap().unwrap();
+        let mut client = make_client();
+        client.realm_id = realm.id.clone();
+        client.redirect_uris =
+            vec![issuerd_core::RedirectUri::new("https://client.example/callback").unwrap()];
+        state.storage.create_client(&realm.id, &client).await.unwrap();
+        let params = HashMap::from([
+            ("client_id".to_string(), client.client_id.to_string()),
+            ("request_uri".to_string(), format!("{PAR_REQUEST_URI_PREFIX}missing")),
+            ("redirect_uri".to_string(), "https://client.example/callback".to_string()),
+            ("state".to_string(), "expected-state".to_string()),
+        ]);
+        let response = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &axum::http::HeaderMap::new(),
+            params,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response.headers().get(axum::http::header::LOCATION).unwrap();
+        let location = url::Url::parse(location.to_str().unwrap()).unwrap();
+        let query: HashMap<_, _> = location.query_pairs().into_owned().collect();
+        assert_eq!(query.get("error").map(String::as_str), Some("invalid_request_uri"));
+        assert_eq!(query.get("state").map(String::as_str), Some("expected-state"));
+    }
+
+    #[tokio::test]
+    async fn reuse_before_code_issuance_preserves_reference() {
         let cfg = ServerConfig::default();
         let state = Arc::new(ServerState::from_config(&cfg).await.unwrap());
         let realm = state.resolve_realm("master").await.unwrap().unwrap();
@@ -665,7 +1076,23 @@ mod tests {
             make_params(),
         )
         .await;
-        assert!(second.is_err());
+        assert!(second.is_ok(), "the same PAR must survive a browser preload");
+        state
+            .cache
+            .get_and_delete(&par_cache_key(&realm.id, request_id))
+            .await
+            .unwrap()
+            .expect("completion consumes the PAR reference");
+        let after_completion = resolve_par_params(
+            &state,
+            &realm,
+            "master",
+            &ip,
+            &axum::http::HeaderMap::new(),
+            make_params(),
+        )
+        .await;
+        assert!(after_completion.is_err());
     }
 
     #[tokio::test]

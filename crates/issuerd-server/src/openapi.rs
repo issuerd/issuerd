@@ -76,7 +76,7 @@ pub struct TokenEndpointForm {
         crate::routes::account::account_unlink_identity_handler,
         crate::routes::login_api::login_context_handler,
         crate::routes::login_api::logout_api_handler,
-        crate::routes::oidc::token_handler,
+        crate::routes::oidc::token_handler_with_certificate,
     ),
     components(schemas(
         AccountErrorResponse,

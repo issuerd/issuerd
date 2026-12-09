@@ -14,11 +14,13 @@ pub fn introspect(claims: Option<&AccessTokenClaims>) -> IntrospectionResponse {
             client_id: c.azp.as_deref().and_then(|s| ClientIdentifier::new(s).ok()),
             username: None,
             // RFC 9449 §6.1: DPoP-bound tokens introspect as `DPoP` + `cnf`.
-            token_type: Some(if c.cnf.is_some() {
-                issuerd_core::TokenType::Dpop
-            } else {
-                issuerd_core::TokenType::Bearer
-            }),
+            token_type: Some(
+                if c.cnf.as_ref().is_some_and(issuerd_core::ConfirmationClaim::has_dpop_binding) {
+                    issuerd_core::TokenType::Dpop
+                } else {
+                    issuerd_core::TokenType::Bearer
+                },
+            ),
             cnf: c.cnf.clone(),
             authorization_details: c.authorization_details.clone(),
             exp: Some(c.exp),
@@ -92,6 +94,21 @@ mod tests {
         assert_eq!(resp.iss, Some(Issuer::new("https://issuer").unwrap()));
         assert_eq!(resp.jti, Some(JwtId::new("jti-1").unwrap()));
         assert_eq!(resp.username, None);
+    }
+
+    #[test]
+    fn certificate_only_confirmation_stays_bearer() {
+        let mut claims = sample_claims();
+        claims.cnf = Some(issuerd_core::ConfirmationClaim {
+            jkt: String::new(),
+            x5t_s256: Some("certificate-thumbprint".to_string()),
+        });
+        let response = introspect(Some(&claims));
+        assert_eq!(response.token_type, Some(issuerd_core::TokenType::Bearer));
+        assert_eq!(
+            response.cnf.and_then(|confirmation| confirmation.x5t_s256).as_deref(),
+            Some("certificate-thumbprint")
+        );
     }
 
     #[test]

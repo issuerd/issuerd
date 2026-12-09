@@ -514,7 +514,7 @@ async fn jar_par_push_rejects_invalid_object() {
         .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let json = json_body(resp).await;
-    assert_eq!(json["error"], "invalid_request");
+    assert_eq!(json["error"], "invalid_request_object");
 }
 
 // ---------------------------------------------------------------------------

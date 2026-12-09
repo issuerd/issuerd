@@ -874,7 +874,10 @@ mod tests {
                 resource_access: None,
                 sid: None,
                 claims: None,
-                cnf: Some(ConfirmationClaim { jkt: jkt.into() }),
+                cnf: Some(ConfirmationClaim {
+                    jkt: jkt.into(),
+                    x5t_s256: None,
+                }),
                 authorization_details: None,
                 resource: Some(fixture.resource.clone()),
             },

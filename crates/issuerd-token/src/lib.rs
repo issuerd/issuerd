@@ -26,8 +26,8 @@ pub use client_assertion::{
 };
 pub use crypto_provider::{CryptoConfig, KeyStore, RingCryptoProvider, SigningKey};
 pub use dpop::{
-    access_token_hash, jwk_thumbprint, validate_dpop_proof, DpopProofRequirements,
-    VerifiedDpopProof, DPOP_PROOF_TYP,
+    access_token_hash, jwk_thumbprint, validate_dpop_proof, validate_fapi_dpop_proof,
+    DpopProofRequirements, VerifiedDpopProof, DPOP_PROOF_TYP,
 };
 pub use external::{validate_external_id_token, ExternalIdTokenRequirements};
 pub use hash::{compute_at_hash, compute_c_hash};

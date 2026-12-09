@@ -244,12 +244,19 @@ fn parse_client_representation(body: &serde_json::Value) -> Result<ClientReprese
 /// RFC 7591 request field names the translation layer consumes. A body
 /// carrying none of them takes the pre-existing (Keycloak-shaped) path
 /// bit-for-bit.
-const RFC7591_REQUEST_FIELDS: [&str; 24] = [
+const RFC7591_REQUEST_FIELDS: [&str; 31] = [
     "client_name",
     "grant_types",
     "backchannel_authentication_delivery_mode",
     "response_types",
     "token_endpoint_auth_method",
+    "tls_client_auth_subject_dn",
+    "tls_client_auth_san_dns",
+    "tls_client_auth_san_ip",
+    "tls_client_auth_san_email",
+    "tls_client_auth_san_uri",
+    "tls_client_certificate_bound_access_tokens",
+    "use_mtls_endpoint_aliases",
     "scope",
     "subject_type",
     "sector_identifier_uri",
@@ -286,11 +293,13 @@ const RFC7591_GRANT_TYPES: [&str; 8] = [
 ];
 
 /// RFC 7591 `token_endpoint_auth_method` values Issuerd implements.
-const RFC7591_TOKEN_ENDPOINT_AUTH_METHODS: [&str; 5] = [
+const RFC7591_TOKEN_ENDPOINT_AUTH_METHODS: [&str; 7] = [
     "client_secret_basic",
     "client_secret_post",
     "client_secret_jwt",
     "private_key_jwt",
+    "tls_client_auth",
+    "self_signed_tls_client_auth",
     "none",
 ];
 
@@ -534,6 +543,7 @@ fn translate_rfc7591_request(mut body: serde_json::Value) -> Result<serde_json::
             "client_secret_basic" | "client_secret_post" => Some("client-secret"),
             "client_secret_jwt" => Some("client-secret-jwt"),
             "private_key_jwt" => Some("client-jwt"),
+            "tls_client_auth" | "self_signed_tls_client_auth" => Some("client-x509"),
             _ => None,
         };
         match authenticator {
@@ -755,6 +765,32 @@ fn translate_rfc7591_request(mut body: serde_json::Value) -> Result<serde_json::
         }
     }
 
+    for field in [
+        "tls_client_auth_subject_dn",
+        "tls_client_auth_san_dns",
+        "tls_client_auth_san_ip",
+        "tls_client_auth_san_email",
+        "tls_client_auth_san_uri",
+    ] {
+        if let Some(value) = obj.remove(field) {
+            let Some(identity) = value.as_str() else {
+                return Err(invalid_metadata(format!("{field} must be a string")));
+            };
+            insert_body_attribute(obj, field, serde_json::Value::String(identity.to_string()))?;
+        }
+    }
+    for field in [
+        "tls_client_certificate_bound_access_tokens",
+        "use_mtls_endpoint_aliases",
+    ] {
+        if let Some(value) = obj.remove(field) {
+            let Some(enabled) = value.as_bool() else {
+                return Err(invalid_metadata(format!("{field} must be a boolean")));
+            };
+            insert_body_attribute(obj, field, serde_json::Value::String(enabled.to_string()))?;
+        }
+    }
+
     // request_uris (OIDC registration; JAR-by-reference): the URIs the
     // authorization endpoint may fetch a request object from. https-only
     // (the SSRF-guarded fetch never dials anything else), stored as JSON.
@@ -895,6 +931,17 @@ fn enforce_open_registration_policy(
             StatusCode::BAD_REQUEST,
             "invalid_client_metadata",
             "MCP scopes require explicit administrator assignment and are not allowed on open registration",
+        ));
+    }
+    if rep
+        .attributes
+        .as_ref()
+        .and_then(|attributes| attributes.get(client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD))
+        .map(String::as_str)
+        == Some("self_signed_tls_client_auth")
+    {
+        return Err(invalid_metadata(
+            "self-signed certificate registration requires administrator provisioning".to_string(),
         ));
     }
     if let Some(attributes) = &mut rep.attributes {
@@ -1174,6 +1221,9 @@ async fn register_client(
     if !client.public_client && client.secret.is_none() {
         client.secret = Some(issuerd_core::utils::generate_id());
     }
+    if let Err(e) = client.validate_mtls_metadata() {
+        return invalid_metadata(e.to_string());
+    }
     if let Err(e) = state.storage.create_client(&realm.id, &client).await {
         error!(realm = %realm.id, error = %e, "client registration failed");
         return registration_error(
@@ -1182,6 +1232,13 @@ async fn register_client(
             "client creation failed",
         );
     }
+    issuerd_cluster::invalidate::invalidate_client_claims(
+        state.cache.as_ref(),
+        &realm.id,
+        &client.id,
+        client.client_id.as_ref(),
+    )
+    .await;
     audit_registration_event(state, realm, OperationType::Create, &client).await;
     let registration_access_token =
         match mint_registration_access_token(state, &realm.id, &client).await {
@@ -1689,6 +1746,9 @@ pub async fn update_registered_client_handler(
                 "client lookup failed",
             );
         }
+    }
+    if let Err(e) = updated.validate_mtls_metadata() {
+        return invalid_metadata(e.to_string());
     }
     if let Err(e) = state.storage.update_client(&realm.id, &updated).await {
         error!(realm = %realm.id, error = %e, "registered client update failed");
@@ -2916,17 +2976,89 @@ mod tests {
             assert_eq!(client.client_authenticator_type, expected, "{method}");
         }
 
+        let (client, _token) = register_test_client_with_policy(
+            &state,
+            &realm,
+            serde_json::json!({
+                "client_id": "dcr-auth-pki",
+                "token_endpoint_auth_method": "tls_client_auth",
+                "tls_client_auth_subject_dn": "CN=dcr-auth-pki"
+            }),
+            RegistrationPolicy::Trusted,
+        )
+        .await;
+        assert_eq!(
+            client.client_authenticator_type,
+            issuerd_core::ClientAuthenticatorType::ClientX509
+        );
+        assert_eq!(
+            client.attributes.get("tls_client_auth_subject_dn").map(String::as_str),
+            Some("CN=dcr-auth-pki")
+        );
+
         // An unknown method is rejected.
         let resp = register_client(
             &state,
             &realm,
-            serde_json::json!({"token_endpoint_auth_method": "tls_client_auth"}),
+            serde_json::json!({"token_endpoint_auth_method": "client_x509"}),
             RegistrationPolicy::Trusted,
         )
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         let json = response_json(resp).await;
         assert_eq!(json["error"], "invalid_client_metadata");
+    }
+
+    #[tokio::test]
+    async fn registration_invalidates_previous_claims_entry() {
+        let (state, realm) = registration_state().await;
+        let mut stale = state
+            .storage
+            .get_client_by_client_id(
+                &realm.id,
+                &issuerd_core::ClientIdentifier::new("admin-cli").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        stale.client_id = issuerd_core::ClientIdentifier::new("recreated").unwrap();
+        let key = issuerd_cluster::cache_keys::client(realm.id.as_ref(), "recreated");
+        state
+            .cache
+            .set(
+                &key,
+                serde_json::to_vec(&serde_json::json!({"client": stale, "epoch": 0})).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let response = register_client(
+            &state,
+            &realm,
+            serde_json::json!({"client_id": "recreated"}),
+            RegistrationPolicy::Open,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(state.cache.get(&key).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn open_registration_rejects_untrusted_self_signed_certificate_identity() {
+        let (state, realm) = registration_state().await;
+        let response = register_client(
+            &state,
+            &realm,
+            serde_json::json!({
+                "client_id": "dcr-open-self-signed",
+                "token_endpoint_auth_method": "self_signed_tls_client_auth"
+            }),
+            RegistrationPolicy::Open,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["error"], "invalid_client_metadata");
     }
 
     #[tokio::test]

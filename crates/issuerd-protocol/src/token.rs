@@ -35,6 +35,8 @@ pub struct TokenRequest {
     pub client_id: Option<ClientIdentifier>,
     pub client_secret: Option<ClientSecret>,
     pub code_verifier: Option<String>,
+    /// DPoP authorization-code binding (RFC 9449 §10).
+    pub dpop_jkt: Option<String>,
     pub refresh_token: Option<RefreshToken>,
     pub scope: Scope,
     pub username: Option<String>,
@@ -99,6 +101,7 @@ impl TokenRequest {
                 .map(|s| ClientSecret::new(s.clone()))
                 .transpose()?,
             code_verifier: body.get("code_verifier").cloned(),
+            dpop_jkt: body.get("dpop_jkt").cloned(),
             refresh_token: body
                 .get("refresh_token")
                 .filter(|s| !s.is_empty())
@@ -354,6 +357,7 @@ mod tests {
         body.insert("redirect_uri".to_string(), "https://example.com/cb".to_string());
         body.insert("client_id".to_string(), "client1".to_string());
         body.insert("code_verifier".to_string(), "verifier".to_string());
+        body.insert("dpop_jkt".to_string(), "client-key-thumbprint".to_string());
         body.insert("scope".to_string(), "openid profile".to_string());
 
         let req = TokenRequest::parse(&body).unwrap();
@@ -361,6 +365,7 @@ mod tests {
         assert_eq!(req.code, Some(AuthorizationCode::new("abc").unwrap()));
         assert_eq!(req.redirect_uri, Some("https://example.com/cb".parse().unwrap()));
         assert_eq!(req.scope, Scope::parse("openid profile"));
+        assert_eq!(req.dpop_jkt.as_deref(), Some("client-key-thumbprint"));
     }
 
     #[test]
@@ -448,6 +453,7 @@ mod tests {
             client_id: None,
             client_secret: None,
             code_verifier: Some("verifier_123".to_string()),
+            dpop_jkt: None,
             refresh_token: None,
             scope: Scope::empty(),
             username: None,
@@ -479,6 +485,7 @@ mod tests {
             client_id: None,
             client_secret: None,
             code_verifier: None,
+            dpop_jkt: None,
             refresh_token: None,
             scope: Scope::empty(),
             username: None,
@@ -510,6 +517,7 @@ mod tests {
             client_id: None,
             client_secret: None,
             code_verifier: None,
+            dpop_jkt: None,
             refresh_token: None,
             scope: Scope::empty(),
             username: None,
@@ -540,6 +548,7 @@ mod tests {
             client_id: None,
             client_secret: None,
             code_verifier: None,
+            dpop_jkt: None,
             refresh_token: None,
             scope: Scope::empty(),
             username: None,
@@ -570,6 +579,7 @@ mod tests {
             client_id: None,
             client_secret: None,
             code_verifier: None,
+            dpop_jkt: None,
             refresh_token: None,
             scope: Scope::empty(),
             username: None,
@@ -680,6 +690,7 @@ mod tests {
             client_id: None,
             client_secret: None,
             code_verifier: None,
+            dpop_jkt: None,
             refresh_token: None,
             scope: Scope::empty(),
             username: None,
@@ -779,6 +790,7 @@ mod tests {
             client_id: None,
             client_secret: None,
             code_verifier: None,
+            dpop_jkt: None,
             refresh_token: None,
             scope: Scope::empty(),
             username: None,
