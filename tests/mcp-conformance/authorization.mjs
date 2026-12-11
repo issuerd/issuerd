@@ -43,7 +43,7 @@ async function authorizeInBrowser(authorizationUrl) {
     await page.locator('input[name="password"]').fill(password);
     await Promise.all([
       page.waitForURL((url) => url.pathname === '/callback', { timeout: callbackTimeoutMs }),
-      page.locator('button[type="submit"]').click(),
+      page.locator('#login-submit').click(),
     ]);
     console.error('authorization form submitted');
   } catch (error) {
