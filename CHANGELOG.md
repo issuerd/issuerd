@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **PAR request references.** Accept OIDC-required authorization parameters repeated alongside `request_uri` only when every value exactly matches the pushed request. Unknown or differing values remain rejected instead of overriding the stored request. Keep the pushed reference available for browser preloads until the flow issues its authorization code, then consume it, matching FAPI 2.0 Security Profile Final §5.3.2.2 Note 3. Unknown, expired, or consumed references now return `invalid_request_uri` through the validated OAuth redirect. Authorization responses use `Cache-Control: no-store` to prevent redirect reuse. Self-signed mTLS mode no longer sends CA-only issuer hints that can suppress the client certificate; exact registered certificate/JWK identity is still required.
 - **TLS listener failure handling.** A failed normal or mTLS listener shuts down its peer through the shared handle and returns the original error without polling a completed task again.
 
+### Security
+
+- **SMTP and P-521 dependency advisories.** Update the locked `lettre` dependency to 0.11.26 to resolve RUSTSEC-2026-0665 through RUSTSEC-2026-0669, and `p521` to 0.14.1 to resolve RUSTSEC-2026-0662. No API or configuration changes are required.
+
 ## [0.3.1] - 2026-12-08
 
 ### Changed
