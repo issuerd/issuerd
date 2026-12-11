@@ -166,7 +166,7 @@ test('interrupting browser login reaps the harness and Chromium', { timeout: 20_
   const server = createServer((request, response) => {
     if (request.url === '/authorize') {
       response.writeHead(200, { 'content-type': 'text/html' });
-      response.end('<form method="post" action="/login"><input name="username"><input name="password" type="password"><button type="submit">Sign in</button></form>');
+      response.end('<form method="post" action="/login"><input name="username"><input name="password" type="password"><button type="submit" id="login-submit">Sign in</button><button type="submit" id="login-cancel" name="cancel" value="true">Cancel</button></form>');
       return;
     }
     if (request.url === '/login' && request.method === 'POST') {
