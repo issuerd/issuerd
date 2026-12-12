@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Added
 
 - **Agent Skill for OIDC integration.** Add `add-issuerd-oidc` for supported coding agents through the open `skills` ecosystem, with a disposable Docker smoke test for readiness, discovery, token issuance, and UserInfo, plus integration and production-safety checklists.
