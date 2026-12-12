@@ -18,7 +18,7 @@ struct RecordedRequest {
 }
 
 async fn start_receiver() -> (String, reqwest::Certificate, Arc<Mutex<Vec<RecordedRequest>>>) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca_params.key_usages = vec![

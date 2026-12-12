@@ -48,9 +48,9 @@ async fn main() -> Result<(), anyhow::Error> {
 
     // rustls 0.23 requires an explicit crypto provider when more than one
     // provider feature is available in the dependency graph (e.g. both ring
-    // and aws-lc-rs pulled in transitively). Install ring to match the
-    // Issuerd `RingCryptoProvider` used everywhere else.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // and aws-lc-rs pulled in transitively). Use the supported aws-lc-rs
+    // provider, which includes post-quantum key exchange.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     match cli.command {
         cli::Commands::Daemon { .. } => {

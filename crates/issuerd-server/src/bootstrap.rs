@@ -190,7 +190,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_with_valid_tls_binds() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let tmp_dir = std::env::temp_dir()
             .join(format!("issuerd_server_tls_bootstrap_{}", issuerd_core::utils::generate_id()));
@@ -224,7 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_with_invalid_tls_config_fails() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         for mtls_alias in [
             None,
@@ -292,7 +292,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_tls_shutdown_completes_gracefully() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let tmp_dir = std::env::temp_dir()
             .join(format!("issuerd_server_tls_shutdown_{}", issuerd_core::utils::generate_id()));
@@ -321,7 +321,7 @@ mod tests {
     }
 
     async fn verify_mtls_alias_handshake(mode: crate::config::MtlsMode) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (ca, issuer) = crate::tls::tests::certificate_authority();
         let (client_certificate, client_key) =
             crate::tls::tests::client_certificate(&issuer, false);
@@ -475,7 +475,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_tls_with_port_already_in_use_fails() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let tmp_dir = std::env::temp_dir().join(format!(
             "issuerd_server_tls_bind_conflict_{}",

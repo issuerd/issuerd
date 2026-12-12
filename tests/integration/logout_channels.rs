@@ -74,7 +74,7 @@ impl Drop for LogoutReceiver {
 }
 
 async fn start_receiver() -> LogoutReceiver {
-    crate::harness::ensure_ring_crypto_provider();
+    crate::harness::ensure_rustls_crypto_provider();
     let temp_dir = std::env::temp_dir()
         .join(format!("issuerd-logout-receiver-{}", issuerd_core::utils::generate_id()));
     std::fs::create_dir(&temp_dir).unwrap();
