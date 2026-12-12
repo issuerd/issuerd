@@ -1173,7 +1173,7 @@ mod tests {
     /// `localhost` server certificate) serving a JSON document; returns the
     /// base URL and the CA certificate the client must trust.
     async fn start_loopback_tls_json() -> (String, reqwest::Certificate) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);

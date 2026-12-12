@@ -28,7 +28,7 @@ fn samba_available() -> bool {
 }
 
 fn samba_ldap_config() -> LdapConfig {
-    crate::harness::ensure_ring_crypto_provider();
+    crate::harness::ensure_rustls_crypto_provider();
     let mut config = HashMap::new();
     config.insert("connectionUrl".to_string(), "ldap://localhost:389".to_string());
     config.insert(

@@ -20,7 +20,7 @@
 #
 # Build (from tests/perf/):
 #   docker compose -f docker-compose.perf.yml build keycloak
-# (needs the local keycloak/keycloak:26.8.2-3 base image; no network at runtime)
+# (needs the local keycloak/keycloak:26.8.2-4 base image; no network at runtime)
 FROM keycloak/keycloak:26.8.2-4@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43 AS builder
 
 ENV KC_DB=postgres \

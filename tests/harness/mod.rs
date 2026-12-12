@@ -22,14 +22,14 @@ pub fn init_test_tracing() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
 }
 
-/// Install `ring` as the process-level rustls `CryptoProvider`. The workspace
+/// Install `aws-lc-rs` as the process-level rustls `CryptoProvider`. The workspace
 /// dependency graph enables both `ring` and `aws-lc-rs` rustls features
 /// (the latter via `metrics-exporter-prometheus` → `hyper-rustls`), so
 /// `rustls::ClientConfig::builder()` cannot auto-detect a provider and panics.
-/// The daemon installs `ring` at startup; test binaries that open LDAPS
+/// The daemon installs `aws-lc-rs` at startup; test binaries that open LDAPS
 /// connections without booting a server must do it themselves. Idempotent.
-pub fn ensure_ring_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+pub fn ensure_rustls_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Poll `done` until it holds, panicking after 5 s. For work that completes
@@ -512,7 +512,7 @@ pub struct AdLab {
 #[allow(dead_code)]
 impl AdLab {
     pub fn from_env() -> Option<Self> {
-        ensure_ring_crypto_provider();
+        ensure_rustls_crypto_provider();
         let host = std::env::var("ISSUERD_TEST_AD_HOST").ok()?;
         let base_dn = std::env::var("ISSUERD_TEST_AD_BASE_DN")
             .unwrap_or_else(|_| "DC=test,DC=issuerd,DC=local".to_string());

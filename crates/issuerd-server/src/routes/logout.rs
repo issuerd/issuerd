@@ -855,7 +855,7 @@ mod tests {
     }
 
     async fn start_loopback_tls_logout() -> (String, reqwest::Certificate, LogoutRecorder) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);

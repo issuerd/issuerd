@@ -38,8 +38,9 @@ pub fn load_tls_config_for_server(config: &TlsConfig) -> Result<RustlsServerConf
         Error::General(format!("failed to read private key file '{}': {e}", config.key_path))
     })?;
 
-    let builder = RustlsServerConfig::builder_with_protocol_versions(rustls::DEFAULT_VERSIONS);
-    let provider = builder.crypto_provider().clone();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = RustlsServerConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)?;
     let builder = match config.mtls.as_ref() {
         Some(mtls) => builder.with_client_cert_verifier(client_verifier(mtls, provider)?),
         None => builder.with_no_client_auth(),
@@ -205,7 +206,7 @@ dFcIqMAzpOkimvpP+woP1vaU
 
     #[test]
     fn load_tls_config_success() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let tmp_dir = std::env::temp_dir().join("issuerd_server_tls_test");
         let _ = fs::create_dir_all(&tmp_dir);
@@ -224,7 +225,7 @@ dFcIqMAzpOkimvpP+woP1vaU
     /// This test verifies that our explicit builder call produces a valid config.
     #[test]
     fn load_tls_config_uses_safe_protocol_versions() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let tmp_dir = std::env::temp_dir().join("issuerd_server_tls_test_versions");
         let _ = fs::create_dir_all(&tmp_dir);
@@ -236,7 +237,7 @@ dFcIqMAzpOkimvpP+woP1vaU
         let config =
             load_tls_config(cert_path.to_str().unwrap(), key_path.to_str().unwrap()).unwrap();
         // We cannot inspect `config.versions` directly (it is `pub(super)`),
-        // but `load_tls_config` uses `builder_with_protocol_versions(DEFAULT_VERSIONS)`,
+        // but `load_tls_config` uses `with_protocol_versions(DEFAULT_VERSIONS)`,
         // which in rustls 0.23 is `[TLS13, TLS12]`. TLS 1.0/1.1 are unsupported.
         // The test passing confirms the builder accepted the safe defaults.
         assert!(config.alpn_protocols.is_empty(), "no ALPN protocols configured by default");
@@ -372,11 +373,12 @@ dFcIqMAzpOkimvpP+woP1vaU
         });
         let mut roots = RootCertStore::empty();
         roots.add(ca.der().clone()).unwrap();
-        let builder =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-                .unwrap()
-                .with_root_certificates(roots);
+        let builder = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+        .unwrap()
+        .with_root_certificates(roots);
         let client_config = match client {
             Some((certificate, key)) => builder
                 .with_client_auth_cert(
@@ -465,19 +467,26 @@ dFcIqMAzpOkimvpP+woP1vaU
             &roots,
             &[],
             UnixTime::now(),
-            rustls::crypto::ring::default_provider().signature_verification_algorithms.all,
+            rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms
+                .all,
         )
         .unwrap();
     }
 
     #[tokio::test]
     async fn required_pki_mtls_accepts_valid_client_and_rejects_missing_or_wrong_ca() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let fixture = TlsFixture::new();
         let (certificate, key) = client_certificate(&fixture.issuer, false);
         let mut roots = RootCertStore::empty();
         roots.add(fixture.ca.der().clone()).unwrap();
-        let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build().unwrap();
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .build()
+        .unwrap();
         verifier.verify_client_cert(certificate.der(), &[], UnixTime::now()).unwrap();
         handshake(fixture.config(MtlsMode::Required, false), &fixture.ca, None)
             .await
@@ -497,7 +506,7 @@ dFcIqMAzpOkimvpP+woP1vaU
 
     #[tokio::test]
     async fn optional_and_self_signed_modes_have_distinct_verification() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let fixture = TlsFixture::new();
         handshake(fixture.config(MtlsMode::Optional, false), &fixture.ca, None)
             .await
@@ -524,7 +533,7 @@ dFcIqMAzpOkimvpP+woP1vaU
 
     #[tokio::test]
     async fn pki_mtls_rejects_expired_client_certificate() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let fixture = TlsFixture::new();
         handshake(
             fixture.config(MtlsMode::Required, false),
@@ -537,7 +546,7 @@ dFcIqMAzpOkimvpP+woP1vaU
 
     #[test]
     fn mtls_requires_a_client_ca_file() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let fixture = TlsFixture::new();
         let result = load_tls_config_for_server(&TlsConfig {
             cert_path: fixture.directory.join("server.pem").to_string_lossy().into_owned(),
@@ -554,7 +563,7 @@ dFcIqMAzpOkimvpP+woP1vaU
 
     #[test]
     fn self_signed_verifier_does_not_restrict_client_issuers_to_the_ca_hint() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let fixture = TlsFixture::new();
         let ca_path = fixture.directory.join("ca.pem").to_string_lossy().into_owned();
         let self_signed = client_verifier(
@@ -563,7 +572,7 @@ dFcIqMAzpOkimvpP+woP1vaU
                 mode: MtlsMode::Required,
                 allow_self_signed: true,
             },
-            Arc::new(rustls::crypto::ring::default_provider()),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         )
         .unwrap();
         assert!(self_signed.root_hint_subjects().is_empty());
@@ -573,7 +582,7 @@ dFcIqMAzpOkimvpP+woP1vaU
                 mode: MtlsMode::Required,
                 allow_self_signed: false,
             },
-            Arc::new(rustls::crypto::ring::default_provider()),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         )
         .unwrap();
         assert!(!pki.root_hint_subjects().is_empty());
@@ -581,7 +590,7 @@ dFcIqMAzpOkimvpP+woP1vaU
 
     #[test]
     fn self_signed_verifier_rejects_malformed_certificate() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let verifier = SelfSignedClientCertificateVerifier {
             signature_verifier: WebPkiClientVerifier::no_client_auth(),
             required: true,
