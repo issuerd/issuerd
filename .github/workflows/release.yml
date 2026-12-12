@@ -637,7 +637,8 @@ jobs:
       # cargo-auditable embeds the dependency tree in the binary (same as the
       # Dockerfile) so the SBOM scan sees every crate.
       - if: ${{ env.ACT != 'true' }}
-        uses: taiki-e/install-action@f6d2da492bc023ecc4c78229b5041ff8870ea3bc # cargo-auditable
+        name: Install cargo-auditable
+        run: cargo install cargo-auditable --version 0.7.7 --locked
       - if: ${{ env.ACT != 'true' }}
         name: Build the release binary
         env:
@@ -719,7 +720,8 @@ jobs:
       # cargo-auditable embeds the dependency tree in the binary (same as the
       # Dockerfile) so the SBOM scan sees every crate.
       - if: ${{ env.ACT != 'true' }}
-        uses: taiki-e/install-action@f6d2da492bc023ecc4c78229b5041ff8870ea3bc # cargo-auditable
+        name: Install cargo-auditable
+        run: cargo install cargo-auditable --version 0.7.7 --locked
       - if: ${{ env.ACT != 'true' }}
         name: Build the release binary
         run: cargo auditable build --locked --release --bin issuerd
