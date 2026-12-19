@@ -63,7 +63,7 @@ ENV OPENSSL_DIR=/usr/local/openssl3
 ENV OPENSSL_STATIC=1
 
 # Pinned Rust toolchain and installer checksum (same pins as the canonical Dockerfile).
-ARG RUSTUP_INSTALLER_SHA256=d890e2fef6fa991b19cde2e608199bc1dca4e37f41f884edf8849ff693048de6
+ARG RUSTUP_INSTALLER_SHA256=ebecdaf415e016c8f33721c5f8fddcd6bfb50e35a571113ff581baa9de4283a1
 RUN curl --proto '=https' --tlsv1.2 -sSf -o /tmp/rustup-init.sh https://sh.rustup.rs \
     && echo "${RUSTUP_INSTALLER_SHA256}  /tmp/rustup-init.sh" | sha256sum -c - \
     && sh /tmp/rustup-init.sh -y --default-toolchain 1.100.1 \
