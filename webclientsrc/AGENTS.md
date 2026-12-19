@@ -18,7 +18,7 @@ The **Issuerd Web Client** is a React-based Single Page Application (SPA) that p
   - Forms: **react-hook-form** v7
 - **API Client**: Auto-generated from OpenAPI via `@hey-api/openapi-ts`
 - **Styling**: Tailwind CSS v4 + shadcn/ui black-and-white design system
-- **Testing**: Vitest 4 + `@testing-library/react` + jsdom + MSW
+- **Testing**: Vitest 5 + `@testing-library/react` + jsdom + MSW
 
 ---
 
