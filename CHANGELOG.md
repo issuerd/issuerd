@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-19
+
 ### Changed
 
 - **Dependency maintenance.** Consolidate the open Dependabot updates across Rust (`rmcp` 3.15.0, `aws-lc-rs` 1.20.0, `http` 1.6.0, `rand` 0.10.5, and `tracing-subscriber` 0.3.24), the web client (`framer-motion` 15.0.3, `@tanstack/react-virtual` 3.15.0, `jsdom` 31.3.0, and Vitest 5.1.2), the Python example applications (FastAPI 0.168.1 and Uvicorn 0.57.0), and the Keycloak 26.8.3 benchmark image.
