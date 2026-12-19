@@ -585,7 +585,7 @@ dependencies = [
  "log",
  "num",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -1395,7 +1395,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee93edf3c501f0035bbeffeccfed0b79e14c311f12195ec0e661e114a0f60da4"
 dependencies = [
  "portable-atomic",
- "rand 0.10.4",
+ "rand 0.10.5",
  "web-time",
 ]
 
@@ -2268,7 +2268,7 @@ dependencies = [
  "issuerd-token",
  "jsonwebtoken",
  "ldap3",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_core 0.6.4",
  "rcgen",
  "reqwest 0.12.28",
@@ -2338,7 +2338,7 @@ dependencies = [
  "issuerd-storage",
  "mockall",
  "openssl",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_core 0.6.4",
  "ring",
  "serde",
@@ -2446,7 +2446,7 @@ dependencies = [
  "issuerd-core",
  "mirai-annotations",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rstest",
  "serde",
  "serde_json",
@@ -2489,7 +2489,7 @@ dependencies = [
  "mockall",
  "p256",
  "qrcodegen",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_core 0.6.4",
  "rcgen",
  "reqwest 0.12.28",
@@ -2559,7 +2559,7 @@ dependencies = [
  "p384",
  "p521",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "ring",
  "serde",
  "serde_json",
@@ -2989,7 +2989,7 @@ dependencies = [
  "loom",
  "metrics",
  "quanta",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_xoshiro",
  "rapidhash",
  "sketches-ddsketch",
@@ -3711,7 +3711,7 @@ dependencies = [
  "chacha20",
  "core_detect",
  "num-traits",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_xorshift",
  "regex-syntax",
  "rusty-fork",
@@ -3807,7 +3807,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -3873,9 +3873,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -3994,7 +3994,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "percent-encoding",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rustls",
  "rustls-native-certs",
  "ryu",
@@ -4192,7 +4192,7 @@ dependencies = [
  "pastey 0.2.3",
  "percent-encoding",
  "pin-project-lite",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest 0.13.5",
  "schemars 1.2.3",
  "serde",
@@ -4921,7 +4921,7 @@ dependencies = [
  "log",
  "md-5",
  "memchr",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "sha2",
@@ -5107,7 +5107,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
