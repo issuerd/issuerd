@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Dependency maintenance.** Consolidate the open Dependabot updates across Rust (`rmcp` 3.15.0, `aws-lc-rs` 1.20.0, `http` 1.6.0, `rand` 0.10.5, and `tracing-subscriber` 0.3.24), the web client (`framer-motion` 15.0.3, `@tanstack/react-virtual` 3.15.0, `jsdom` 31.3.0, and Vitest 5.1.2), the Python example applications (FastAPI 0.168.1 and Uvicorn 0.57.0), and the Keycloak 26.8.3 benchmark image.
+
+### Security
+
+- **CodeQL workflow dependency.** Update `github/codeql-action` to 4.39.7 to address GHSA-r4rr-x8p7-qv2x, which could expose registry and external-repository tokens through later job steps, debug artifacts, or the Actions cache under some circumstances. This update affects CI workflows.
+- **Web-client build tooling.** Override `semver` to 7.8.6 to resolve the range-parsing regular-expression denial of service GHSA-rfgr-cjwv-66j6 in the pinned `@hey-api/shared` development dependency. Runtime browser code is unaffected.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
