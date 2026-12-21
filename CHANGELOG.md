@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Outbound SSRF IPv6 filtering.** Reject local-use NAT64, discard-only, dummy, benchmarking, deprecated ORCHID and site-local, SRv6, and additional documentation prefixes. Apply the existing IPv4 policy to SIIT IPv4-translated addresses so embedded private and loopback targets are refused while public translated addresses remain valid.
+
 ## [0.4.1] - 2026-12-19
 
 ### Changed

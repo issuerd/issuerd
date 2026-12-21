@@ -303,13 +303,15 @@ fn blocked_v4_ranges() -> &'static [ipnet::Ipv4Net] {
 }
 
 /// Non-public IPv6 ranges (see [`blocked_v4_ranges`]): unspecified (::/128)
-/// and loopback (::1/128), NAT64 (64:ff9b::/96, RFC 6052 — translator
-/// prefix, the embedded v4 address is not validated), Teredo (2001::/32,
-/// RFC 4380), documentation (2001:db8::/32, RFC 3849), 6to4 (2002::/16,
-/// RFC 3056), unique-local (fc00::/7), link-local (fe80::/10), and multicast
-/// (ff00::/8). v4-mapped addresses (::ffff:0:0/96) are deliberately NOT
-/// listed here: [`is_publicly_routable`] recurses into the v4 rules for
-/// them, so a mapped public address stays fetchable.
+/// and loopback (::1/128), well-known and local-use NAT64 (64:ff9b::/96 and
+/// 64:ff9b:1::/48), discard-only and dummy prefixes (100::/64 and
+/// 100:0:0:1::/64), Teredo (2001::/32), benchmarking (2001:2::/48),
+/// deprecated ORCHID (2001:10::/28), documentation (2001:db8::/32 and
+/// 3fff::/20), 6to4 (2002::/16), SRv6 SIDs (5f00::/16), unique-local
+/// (fc00::/7), link-local (fe80::/10), deprecated site-local (fec0::/10),
+/// and multicast (ff00::/8). v4-mapped and v4-translated addresses are
+/// deliberately NOT listed here: [`is_publicly_routable`] recurses into the
+/// v4 rules for them, so an embedded public address stays fetchable.
 fn blocked_v6_ranges() -> &'static [ipnet::Ipv6Net] {
     static RANGES: std::sync::OnceLock<Vec<ipnet::Ipv6Net>> = std::sync::OnceLock::new();
     RANGES.get_or_init(|| {
@@ -317,11 +319,19 @@ fn blocked_v6_ranges() -> &'static [ipnet::Ipv6Net] {
             "::/128",
             "::1/128",
             "64:ff9b::/96",
+            "64:ff9b:1::/48",
+            "100::/64",
+            "100:0:0:1::/64",
             "2001::/32",
+            "2001:2::/48",
+            "2001:10::/28",
             "2001:db8::/32",
             "2002::/16",
+            "3fff::/20",
+            "5f00::/16",
             "fc00::/7",
             "fe80::/10",
+            "fec0::/10",
             "ff00::/8",
         ]
         .iter()
@@ -335,8 +345,8 @@ fn blocked_v6_ranges() -> &'static [ipnet::Ipv6Net] {
 /// `is_private`/`is_documentation`/... convenience methods, so coverage does
 /// not shift with std implementation details (and ranges std does not model
 /// at all — CGNAT, benchmarking, reserved 240/4, NAT64/Teredo/6to4 — are
-/// covered). v4-mapped IPv6 addresses inherit the v4 rules. Pure function so
-/// the SSRF guard is unit-testable without network access.
+/// covered). v4-mapped and v4-translated IPv6 addresses inherit the v4 rules.
+/// Pure function so the SSRF guard is unit-testable without network access.
 fn is_publicly_routable(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => !blocked_v4_ranges().iter().any(|net| net.contains(v4)),
@@ -344,6 +354,11 @@ fn is_publicly_routable(ip: &std::net::IpAddr) -> bool {
             // v4-mapped addresses (::ffff:a.b.c.d) inherit the v4 rules.
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_publicly_routable(&std::net::IpAddr::V4(mapped));
+            }
+            // SIIT v4-translated addresses (::ffff:0:a.b.c.d) do too.
+            if let [0, 0, 0, 0, 0xffff, 0, high, low] = v6.segments() {
+                let translated = std::net::Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
+                return is_publicly_routable(&std::net::IpAddr::V4(translated));
             }
             !blocked_v6_ranges().iter().any(|net| net.contains(v6))
         }
@@ -1033,6 +1048,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn guarded_url_check_rejects_non_public_special_ipv6_literals() {
+        let client =
+            SsrfGuardedClient::new(&[], false, std::time::Duration::from_secs(10)).unwrap();
+        for ip in [
+            "64:ff9b:1::a00:1",
+            "64:ff9b:1::7f00:1",
+            "::ffff:0:a00:1",
+            "::ffff:0:7f00:1",
+            "fec0::1",
+            "100::1",
+            "100:0:0:1::1",
+            "2001:2::1",
+            "2001:10::1",
+            "3fff::1",
+            "5f00::1",
+        ] {
+            let url = format!("https://[{ip}]/sector.json");
+            assert!(
+                matches!(client.check_url(&url), Err(IssuerdError::InvalidRequest(_))),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://[64:ff9b:2::808:808]/sector.json",
+            "https://[::ffff:0:808:808]/sector.json",
+            "https://[2001:20::1]/sector.json",
+            "https://[2001:4860:4860::8888]/sector.json",
+        ] {
+            client.check_url(url).unwrap();
+        }
+    }
+
     /// Every blocklisted range: at least one address inside (both range
     /// edges where meaningful) must be blocked.
     #[test]
@@ -1055,9 +1103,23 @@ mod tests {
             ("::/128", &["::"]),
             ("::1/128", &["::1"]),
             ("64:ff9b::/96", &["64:ff9b::", "64:ff9b::808:808", "64:ff9b::ffff:ffff"]),
+            (
+                "64:ff9b:1::/48",
+                &[
+                    "64:ff9b:1::a00:1",
+                    "64:ff9b:1::7f00:1",
+                    "64:ff9b:1::808:808",
+                ],
+            ),
+            ("100::/64", &["100::1"]),
+            ("100:0:0:1::/64", &["100:0:0:1::1"]),
             ("2001::/32", &["2001::", "2001::1", "2001:0:ffff:ffff:ffff:ffff:ffff:ffff"]),
+            ("2001:2::/48", &["2001:2::1"]),
+            ("2001:10::/28", &["2001:10::1", "2001:1f::1"]),
             ("2001:db8::/32", &["2001:db8::", "2001:db8::1"]),
             ("2002::/16", &["2002::", "2002::1", "2002:ffff::1"]),
+            ("3fff::/20", &["3fff::1", "3fff:fff::1"]),
+            ("5f00::/16", &["5f00::1"]),
             (
                 "fc00::/7",
                 &[
@@ -1074,6 +1136,7 @@ mod tests {
                     "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
                 ],
             ),
+            ("fec0::/10", &["fec0::1", "feff::1"]),
             (
                 "ff00::/8",
                 &[
@@ -1101,6 +1164,15 @@ mod tests {
                     "::ffff:203.0.113.7",
                     "::ffff:224.0.0.1",
                     "::ffff:240.0.0.1",
+                ],
+            ),
+            (
+                "::ffff:0:0:0/96 (recursed)",
+                &[
+                    "::ffff:0:a00:1",
+                    "::ffff:0:7f00:1",
+                    "::ffff:0:a9fe:a9fe",
+                    "::ffff:0:c0a8:101",
                 ],
             ),
         ];
@@ -1136,14 +1208,24 @@ mod tests {
             ("::/128", &["::2"]),
             ("::1/128", &["::2"]),
             ("64:ff9b::/96", &["64:ff9b:0:0:0:1::", "64:ff9c::1"]),
+            ("64:ff9b:1::/48", &["64:ff9b:2::1"]),
+            ("100::/64", &["100:0:0:2::1"]),
+            ("100:0:0:1::/64", &["100:0:0:2::1"]),
             ("2001::/32", &["2001:1::1"]),
+            ("2001:2::/48", &["2001:3::1"]),
+            ("2001:10::/28", &["2001:20::1"]),
             ("2001:db8::/32", &["2001:db9::1"]),
             ("2002::/16", &["2003::1"]),
+            ("3fff::/20", &["3fff:1000::1"]),
+            ("5f00::/16", &["5f01::1"]),
             ("fc00::/7", &["fe00::1"]),
-            ("fe80::/10", &["fec0::1"]),
-            ("ff00::/8", &["feff::1"]),
+            ("fe80::/10", &["fe7f::1"]),
+            ("fec0::/10", &["2001:4860:4860::8888"]),
+            ("ff00::/8", &["2001:4860:4860::8888"]),
             // v4-mapped recursion: a mapped PUBLIC v4 address stays fetchable.
             ("::ffff:0:0/96 (recursed)", &["::ffff:8.8.8.8", "::ffff:1.0.0.1"]),
+            // v4-translated recursion likewise preserves public addresses.
+            ("::ffff:0:0:0/96 (recursed)", &["::ffff:0:808:808", "::ffff:0:101:101"]),
         ];
         for (range, addrs) in passing {
             for addr in *addrs {
