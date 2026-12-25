@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
 ### Added
 
 - **Prelinked external identities.** Add Admin REST, declarative provisioning, and partial import/export for identity-provider links without exposing stored tokens. Shared ID-JAG policy validates confidential-client/provider bindings and trusted OIDC settings across these onboarding paths.
