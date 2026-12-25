@@ -427,6 +427,7 @@ pub async fn issue(
         scope: Some(scope.join(" ")),
         issued_token_type: None,
         authorization_details: None,
+        resource: None,
     })
 }
 
@@ -719,6 +720,7 @@ async fn issue_legacy(
         scope: Some(scope.join(" ")),
         issued_token_type: None,
         authorization_details: None,
+        resource: None,
     })
 }
 

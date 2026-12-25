@@ -354,6 +354,7 @@ async fn internal_exchange(
         scope: Some(scope.join(" ")),
         issued_token_type: Some(TOKEN_TYPE_ACCESS_TOKEN.to_string()),
         authorization_details: None,
+        resource: None,
     })
 }
 
@@ -579,6 +580,7 @@ async fn impersonation_exchange(
         scope: Some(scope.join(" ")),
         issued_token_type: Some(TOKEN_TYPE_ACCESS_TOKEN.to_string()),
         authorization_details: None,
+        resource: None,
     })
 }
 
