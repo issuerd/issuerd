@@ -45,6 +45,29 @@ assertions:
   password grant fails with "Account is not fully set up". Issuerd has no
   such requirement; `KeycloakTarget::create_user` sets both.
 
+## ID-JAG receiver (26.8.3 experimental feature)
+
+Measured on 2026-12-25 with the exact image digest
+`sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222`,
+runtime Keycloak `26.8.3`, development mode, and
+`--features=identity-assertion-jwt`. Source and sanitized outcomes are produced
+by `tests/id-jag-interop/run.py` for `draft-ietf-oauth-identity-assertion-authz-grant-04`;
+raw tokens and assertions are not retained.
+
+| Scenario | Keycloak 26.8.3 | Issuerd |
+|---|---|---|
+| Valid generic typed vector | `200 Bearer`, local prelinked subject, `expires_in=300`, claim lifetime 300 | `200 Bearer`, local prelinked subject, `expires_in=120`, claim lifetime 120 (the fixture's assertion cap) |
+| Other response members | `id_token` present, no refresh token in this fixture | No ID token and no refresh token |
+| Wrong signature/audience/client, expired, unlinked | `400 invalid_grant` for each | `400 invalid_grant` for each |
+| Replay with `jwtAuthorizationGrantAssertionReuseAllowed=false` | First `200`, replay `400 invalid_grant` | First `200`, replay `400 invalid_grant` |
+| Signed `cnf.jkt` without a DPoP proof | `200` in this exact build | `400 invalid_grant` |
+
+The last row is a measured difference, not an assumption that every Keycloak
+version supports or ignores `cnf.jkt` the same way. Issuerd deliberately refuses
+that downgrade. This run does not establish `-06`, Keycloak 27, generic
+Cross-App Access, or production interoperability. Canonical MCP resource and
+DPoP behavior are covered separately by the official SDK rigs.
+
 ## Unchanged / Acceptable Divergences
 
 The following areas are intentionally not compared because they fall outside
