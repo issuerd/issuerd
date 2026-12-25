@@ -1328,7 +1328,7 @@ async fn formatted_logs_do_not_contain_assertion_subject_replay_or_token_materia
     let buffer = LogBuffer::default();
     let subscriber =
         tracing_subscriber::fmt().with_ansi(false).with_writer(buffer.clone()).finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::subscriber::set_global_default(subscriber).unwrap();
     let rig = rig().await;
     let mut claims = rig.claims();
     claims["jti"] = serde_json::json!("raw-jti-canary");
@@ -1338,6 +1338,28 @@ async fn formatted_logs_do_not_contain_assertion_subject_replay_or_token_materia
     let token = body_json(response).await;
     assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(token.clone()));
     let access_token = token["access_token"].as_str().unwrap();
+    let events = rig
+        .harness
+        .storage
+        .query_events(
+            &rig.realm.id,
+            &issuerd_core::EventQuery {
+                event_type: Some(issuerd_core::EventType::TokenExchange),
+                client_id: None,
+                user_id: None,
+                date_from: None,
+                date_to: None,
+                pagination: issuerd_core::Pagination::default(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    use issuerd_core::EventListener as _;
+    issuerd_server::event_listeners::LoggingEventListener
+        .on_event(&events[0])
+        .await
+        .unwrap();
     let output = String::from_utf8(buffer.bytes.lock().unwrap().clone()).unwrap();
     for forbidden in [
         assertion.as_str(),
@@ -1349,5 +1371,57 @@ async fn formatted_logs_do_not_contain_assertion_subject_replay_or_token_materia
     ] {
         assert!(!output.contains(forbidden), "formatted logs leaked forbidden material");
     }
-    assert!(output.contains("TokenExchange"));
+    assert!(output.contains("event_type=TokenExchange"), "{output}");
+}
+
+async fn audit_error(rig: &Rig, reason: &str) -> String {
+    let events = rig
+        .harness
+        .storage
+        .query_events(
+            &rig.realm.id,
+            &issuerd_core::EventQuery {
+                event_type: Some(issuerd_core::EventType::TokenExchangeError),
+                client_id: None,
+                user_id: None,
+                date_from: None,
+                date_to: None,
+                pagination: issuerd_core::Pagination::default(),
+            },
+        )
+        .await
+        .unwrap();
+    events
+        .iter()
+        .find(|event| event.details.get("reason").map(String::as_str) == Some(reason))
+        .and_then(|event| event.error.clone())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn audit_error_codes_match_scope_target_cache_and_server_failures() {
+    let rig = rig().await;
+    let response = rig.redeem(&rig._idp.sign(rig.claims()), &[("scope", "openid")]).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_scope").await;
+    assert_eq!(audit_error(&rig, "scope").await, "invalid_scope");
+
+    let mut claims = rig.claims();
+    claims["resource"] = serde_json::json!("http://localhost:8080/realms/other/mcp");
+    let response = rig.redeem(&rig._idp.sign(claims), &[]).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_target").await;
+    assert_eq!(audit_error(&rig, "validation").await, "invalid_target");
+
+    let cache_failure = rig_with_replay_failure(true).await;
+    let response = cache_failure
+        .redeem(&cache_failure._idp.sign(cache_failure.claims()), &[])
+        .await;
+    assert_oauth_error(response, StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable").await;
+    assert_eq!(audit_error(&cache_failure, "replay_state").await, "temporarily_unavailable");
+
+    let signing_failure = rig_with_signing_failure().await;
+    let response = signing_failure
+        .redeem(&signing_failure._idp.sign(signing_failure.claims()), &[])
+        .await;
+    assert_oauth_error(response, StatusCode::INTERNAL_SERVER_ERROR, "server_error").await;
+    assert_eq!(audit_error(&signing_failure, "issuance").await, "server_error");
 }

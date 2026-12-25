@@ -33,19 +33,36 @@ struct Audit {
     user_id: Option<UserId>,
     session_id: Option<SessionId>,
     reason: Option<&'static str>,
+    error: Option<&'static str>,
 }
+
+#[derive(Clone, Copy)]
+struct AuditError(&'static str);
 
 fn fail(audit: &mut Audit, reason: &'static str, response: Response) -> Response {
     audit.reason = Some(reason);
+    audit.error = response.extensions().get::<AuditError>().map(|error| error.0).or_else(|| {
+        match response.status() {
+            StatusCode::BAD_REQUEST => Some("invalid_grant"),
+            StatusCode::SERVICE_UNAVAILABLE => Some("temporarily_unavailable"),
+            StatusCode::INTERNAL_SERVER_ERROR => Some("server_error"),
+            _ => None,
+        }
+    });
     response
 }
 
-fn oauth_error(status: StatusCode, error: &str) -> Response {
-    (status, Json(serde_json::json!({"error": error}))).into_response()
+fn oauth_error(status: StatusCode, error: &'static str) -> Response {
+    let mut response = (status, Json(serde_json::json!({"error": error}))).into_response();
+    response.extensions_mut().insert(AuditError(error));
+    response
 }
 
 fn server_error(error: issuerd_core::IssuerdError) -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&error))).into_response()
+    let mut response =
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response(&error))).into_response();
+    response.extensions_mut().insert(AuditError("server_error"));
+    response
 }
 
 fn temporary_error() -> Response {
@@ -105,7 +122,7 @@ pub(crate) async fn jwt_bearer_grant(
         if succeeded {
             None
         } else {
-            Some("invalid_grant".into())
+            audit.error.map(str::to_string)
         },
         details,
     )
