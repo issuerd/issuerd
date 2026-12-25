@@ -97,6 +97,7 @@ jsonwebtoken = { workspace = true }
 testcontainers = { workspace = true }
 rcgen = { workspace = true }
 axum-server = { workspace = true }
+x509-parser = "0.18.1"
 
 [workspace.package]
 version = "0.4.2"

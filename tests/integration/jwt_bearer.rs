@@ -47,6 +47,7 @@ impl TestIdp {
 }
 
 struct Rig {
+    state: std::sync::Arc<issuerd_server::state::ServerState>,
     harness: TestHarness,
     client: issuerd_core::Client,
     user: issuerd_core::User,
@@ -56,17 +57,29 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
-    rig_with_replay_failure(false).await
+    rig_with_options(false, false, false).await
 }
 
 async fn rig_with_replay_failure(fail_replay: bool) -> Rig {
+    rig_with_options(fail_replay, false, false).await
+}
+
+async fn strict_rig() -> Rig {
+    rig_with_options(false, true, false).await
+}
+
+async fn rig_with_signing_failure() -> Rig {
+    rig_with_options(false, false, true).await
+}
+
+async fn rig_with_options(fail_replay: bool, require_dpop: bool, signing_failure: bool) -> Rig {
     let idp = TestIdp::new();
     let mut broker = issuerd_core::MockBrokerClient::new();
     let jwks = idp.jwks();
     broker.expect_get_json().times(1).returning(move |_| Ok(jwks.clone()));
     let mut config = crate::harness::test_config();
     config.mcp.enabled = true;
-    config.mcp.require_dpop = false;
+    config.mcp.require_dpop = require_dpop;
     let mut state = issuerd_server::state::ServerState::from_config(&config).await.unwrap();
     state.broker_client = std::sync::Arc::new(broker);
     if fail_replay {
@@ -74,7 +87,21 @@ async fn rig_with_replay_failure(fail_replay: bool) -> Rig {
             inner: std::sync::Arc::clone(&state.cache),
         });
     }
-    let harness = TestHarness::with_state(std::sync::Arc::new(state));
+    if signing_failure {
+        let jwks = state.crypto.get_public_keys().await.unwrap();
+        let mut crypto = issuerd_core::MockCryptoProvider::new();
+        crypto.expect_sign().times(1).returning(|_, _, _| {
+            Err(issuerd_core::IssuerdError::ServerError("injected signing failure".into()))
+        });
+        state.token_manager = std::sync::Arc::new(issuerd_token::token_manager::TokenManager::new(
+            std::sync::Arc::new(crypto),
+            config.issuer_url.clone(),
+            std::time::Duration::from_secs(60),
+            jwks,
+        ));
+    }
+    let state = std::sync::Arc::new(state);
+    let harness = TestHarness::with_state(std::sync::Arc::clone(&state));
     harness.create_realm("demo").await;
     let user = harness.create_user("demo", "alice", "Password123!").await;
     let role = issuerd_core::Role {
@@ -156,6 +183,7 @@ async fn rig_with_replay_failure(fail_replay: bool) -> Rig {
         "resource": "http://localhost:8080/realms/demo/mcp"
     }));
     Rig {
+        state,
         harness,
         client,
         user,
@@ -296,6 +324,15 @@ impl Rig {
         assertion: &str,
         additional: &[(&str, &str)],
     ) -> axum::response::Response {
+        self.redeem_with_proof(assertion, additional, None).await
+    }
+
+    async fn redeem_with_proof(
+        &self,
+        assertion: &str,
+        additional: &[(&str, &str)],
+        proof: Option<&str>,
+    ) -> axum::response::Response {
         let client_id = self.client.client_id.to_string();
         let secret = self.client.secret.clone().unwrap();
         let mut form = vec![
@@ -305,7 +342,20 @@ impl Rig {
             ("client_secret", secret.as_str()),
         ];
         form.extend_from_slice(additional);
-        self.harness.post_form(&token_path("demo"), &form).await
+        let body = serde_urlencoded::to_string(form).unwrap();
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(token_path("demo"))
+            .header("content-type", "application/x-www-form-urlencoded");
+        if let Some(proof) = proof {
+            request = request.header("dpop", proof);
+        }
+        self.harness
+            .app
+            .clone()
+            .oneshot(self.harness.add_connect_info(request.body(Body::from(body)).unwrap()))
+            .await
+            .unwrap()
     }
 
     async fn successful_token(
@@ -610,4 +660,358 @@ async fn audit_contains_safe_attribution_but_no_assertion_or_subject_material() 
     ] {
         assert!(!serialized.contains(forbidden), "audit leaked forbidden material");
     }
+}
+
+async fn mcp_call(
+    rig: &Rig,
+    access_token: &str,
+    scheme: &str,
+    proof_key: Option<&crate::harness::dpop::DpopKey>,
+) -> axum::response::Response {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/realms/demo/mcp")
+        .header("host", "localhost:8080")
+        .header("mcp-protocol-version", "2025-11-25")
+        .header("authorization", format!("{scheme} {access_token}"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream");
+    if let Some(key) = proof_key {
+        let mut options = crate::harness::dpop::ProofOpts::new(
+            "POST",
+            format!("{}/realms/demo/mcp", rig.harness.base_url),
+        );
+        options.ath = Some(access_token.to_string());
+        request = request.header("dpop", key.proof(&options));
+    }
+    rig.harness
+        .app
+        .clone()
+        .oneshot(rig.harness.add_connect_info(
+            request
+                .body(Body::from(
+                    serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"realm_get","arguments":{}}}).to_string(),
+                ))
+                .unwrap(),
+        ))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn signed_dpop_binding_follows_the_four_way_matrix() {
+    let rig = rig().await;
+    let key = crate::harness::dpop::DpopKey::new();
+    let other = crate::harness::dpop::DpopKey::new();
+    let proof = crate::harness::dpop::token_proof(&key, &rig.harness, "demo");
+    let other_proof = crate::harness::dpop::token_proof(&other, &rig.harness, "demo");
+
+    let mut claims = rig.claims();
+    claims["cnf"] = serde_json::json!({"jkt": key.jkt()});
+    let response = rig.redeem_with_proof(&rig._idp.sign(claims.clone()), &[], Some(&proof)).await;
+    let status = response.status();
+    let token = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(token.clone()));
+    assert_eq!(token["token_type"], "DPoP");
+    let access_claims = jwt_claims(token["access_token"].as_str().unwrap());
+    assert_eq!(access_claims["cnf"]["jkt"], key.jkt());
+
+    claims["jti"] = serde_json::json!(issuerd_core::utils::generate_id());
+    let response = rig.redeem_with_proof(&rig._idp.sign(claims.clone()), &[], None).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
+
+    claims["jti"] = serde_json::json!(issuerd_core::utils::generate_id());
+    let response = rig.redeem_with_proof(&rig._idp.sign(claims), &[], Some(&other_proof)).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
+
+    let unsigned_binding_proof = crate::harness::dpop::token_proof(&key, &rig.harness, "demo");
+    let response = rig
+        .redeem_with_proof(&rig._idp.sign(rig.claims()), &[], Some(&unsigned_binding_proof))
+        .await;
+    let status = response.status();
+    let token = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(token.clone()));
+    assert_eq!(token["token_type"], "DPoP");
+    assert_eq!(jwt_claims(token["access_token"].as_str().unwrap())["cnf"]["jkt"], key.jkt());
+
+    let response = rig.redeem_with_proof(&rig._idp.sign(rig.claims()), &[], None).await;
+    let status = response.status();
+    let token = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(token.clone()));
+    assert_eq!(token["token_type"], "Bearer");
+    assert!(jwt_claims(token["access_token"].as_str().unwrap())["cnf"].is_null());
+}
+
+#[tokio::test]
+async fn strict_dpop_profile_rejects_downgrades_and_enforces_the_bound_key() {
+    let rig = strict_rig().await;
+    let key = crate::harness::dpop::DpopKey::new();
+    let other = crate::harness::dpop::DpopKey::new();
+    let response = rig.redeem_with_proof(&rig._idp.sign(rig.claims()), &[], None).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
+
+    let proof = crate::harness::dpop::token_proof(&key, &rig.harness, "demo");
+    let response = rig.redeem_with_proof(&rig._idp.sign(rig.claims()), &[], Some(&proof)).await;
+    let status = response.status();
+    let token = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(token.clone()));
+    let access_token = token["access_token"].as_str().unwrap();
+    assert_eq!(
+        mcp_call(&rig, access_token, "Bearer", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        mcp_call(&rig, access_token, "DPoP", Some(&other)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(mcp_call(&rig, access_token, "DPoP", Some(&key)).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn revocation_disable_and_realm_not_before_stop_real_mcp_use() {
+    let rig = rig().await;
+    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+
+    let revoked = rig.successful_token(rig.claims(), &[]).await;
+    let revoked_token = revoked["access_token"].as_str().unwrap();
+    let client_id = rig.client.client_id.to_string();
+    let secret = rig.client.secret.clone().unwrap();
+    let response = rig
+        .harness
+        .post_form(
+            "/realms/demo/protocol/openid-connect/revoke",
+            &[
+                ("token", revoked_token),
+                ("client_id", client_id.as_str()),
+                ("client_secret", secret.as_str()),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        mcp_call(&rig, revoked_token, "Bearer", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let ended = rig.successful_token(rig.claims(), &[]).await;
+    let ended_token = ended["access_token"].as_str().unwrap();
+    let sid =
+        issuerd_core::SessionId::new(jwt_claims(ended_token)["sid"].as_str().unwrap()).unwrap();
+    rig.harness.storage.delete_user_session(&realm_id, &sid).await.unwrap();
+    issuerd_server::session_cache::invalidate_session(&rig.state, &realm_id, &sid).await;
+    assert_eq!(
+        mcp_call(&rig, ended_token, "Bearer", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let disabled_user = rig.successful_token(rig.claims(), &[]).await;
+    let disabled_user_token = disabled_user["access_token"].as_str().unwrap();
+    let mut user = rig.user.clone();
+    user.enabled = false;
+    rig.harness.storage.update_user(&realm_id, &user).await.unwrap();
+    issuerd_cluster::invalidate::invalidate_user_claims(
+        rig.harness.cache.as_ref(),
+        &realm_id,
+        &user.id,
+    )
+    .await;
+    assert_eq!(
+        mcp_call(&rig, disabled_user_token, "Bearer", None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    user.enabled = true;
+    rig.harness.storage.update_user(&realm_id, &user).await.unwrap();
+    issuerd_cluster::invalidate::invalidate_user_claims(
+        rig.harness.cache.as_ref(),
+        &realm_id,
+        &user.id,
+    )
+    .await;
+
+    let disabled_client = rig.successful_token(rig.claims(), &[]).await;
+    let disabled_client_token = disabled_client["access_token"].as_str().unwrap();
+    let mut client = rig.client.clone();
+    client.enabled = false;
+    rig.harness.storage.update_client(&realm_id, &client).await.unwrap();
+    issuerd_cluster::invalidate::invalidate_client_claims(
+        rig.harness.cache.as_ref(),
+        &realm_id,
+        &client.id,
+        client.client_id.as_str(),
+    )
+    .await;
+    assert_eq!(
+        mcp_call(&rig, disabled_client_token, "Bearer", None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    client.enabled = true;
+    rig.harness.storage.update_client(&realm_id, &client).await.unwrap();
+    issuerd_cluster::invalidate::invalidate_client_claims(
+        rig.harness.cache.as_ref(),
+        &realm_id,
+        &client.id,
+        client.client_id.as_str(),
+    )
+    .await;
+
+    let future_realm = rig.successful_token(rig.claims(), &[]).await;
+    let future_realm_token = future_realm["access_token"].as_str().unwrap();
+    let mut realm = rig.harness.storage.get_realm(&realm_id).await.unwrap().unwrap();
+    realm.not_before = issuerd_core::Timestamp::now().timestamp() + 60;
+    rig.harness.storage.update_realm(&realm).await.unwrap();
+    rig.harness
+        .cache
+        .delete(&issuerd_cluster::cache_keys::realm_by_name("demo"))
+        .await
+        .unwrap();
+    assert_eq!(
+        mcp_call(&rig, future_realm_token, "Bearer", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn signing_failure_after_session_persistence_cleans_up_and_burns_assertion() {
+    let rig = rig_with_signing_failure().await;
+    let assertion = rig._idp.sign(rig.claims());
+    let response = rig.redeem(&assertion, &[]).await;
+    assert_oauth_error(response, StatusCode::INTERNAL_SERVER_ERROR, "server_error").await;
+    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    assert_eq!(
+        rig.harness
+            .storage
+            .count_sessions(&realm_id, Some(rig.user.id.clone()))
+            .await
+            .unwrap(),
+        0
+    );
+    let events = rig
+        .harness
+        .storage
+        .query_events(
+            &realm_id,
+            &issuerd_core::EventQuery {
+                event_type: Some(issuerd_core::EventType::TokenExchangeError),
+                client_id: None,
+                user_id: None,
+                date_from: None,
+                date_to: None,
+                pagination: issuerd_core::Pagination::default(),
+            },
+        )
+        .await
+        .unwrap();
+    let session_id = events
+        .iter()
+        .find(|event| event.details.get("reason").map(String::as_str) == Some("issuance"))
+        .and_then(|event| event.session_id.as_ref())
+        .unwrap();
+    assert!(rig
+        .harness
+        .cache
+        .get(&issuerd_cluster::cache_keys::session(realm_id.as_ref(), session_id.as_ref()))
+        .await
+        .unwrap()
+        .is_none());
+    let response = rig.redeem(&assertion, &[]).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
+}
+
+#[tokio::test]
+async fn mtls_client_authentication_binds_and_enforces_certificate_confirmation() {
+    use base64::Engine as _;
+
+    let rig = rig().await;
+    let certified = rcgen::generate_simple_self_signed(vec!["id-jag-client".into()]).unwrap();
+    let certificate = certified.cert;
+    let (_, parsed) = x509_parser::parse_x509_certificate(certificate.der().as_ref()).unwrap();
+    let public_key = parsed.public_key().subject_public_key.data.as_ref();
+    let jwk = serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&public_key[1..33]),
+        "y": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&public_key[33..65]),
+        "x5c": [base64::engine::general_purpose::STANDARD.encode(certificate.der().as_ref())],
+    });
+    let mut client = rig.client.clone();
+    client.client_authenticator_type = issuerd_core::ClientAuthenticatorType::ClientX509;
+    client.secret = None;
+    client.attributes.extend([
+        (
+            issuerd_server::client_metadata::ATTR_TOKEN_ENDPOINT_AUTH_METHOD.into(),
+            "self_signed_tls_client_auth".into(),
+        ),
+        (
+            issuerd_server::mtls::ATTR_TLS_CLIENT_CERTIFICATE_BOUND_ACCESS_TOKENS.into(),
+            "true".into(),
+        ),
+        ("use.jwks.string".into(), "true".into()),
+        ("jwks.string".into(), serde_json::json!({"keys": [jwk]}).to_string()),
+    ]);
+    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    rig.harness.storage.update_client(&realm_id, &client).await.unwrap();
+    issuerd_cluster::invalidate::invalidate_client_claims(
+        rig.harness.cache.as_ref(),
+        &realm_id,
+        &client.id,
+        client.client_id.as_str(),
+    )
+    .await;
+
+    let assertion = rig._idp.sign(rig.claims());
+    let body = serde_urlencoded::to_string([
+        ("grant_type", GRANT),
+        ("assertion", assertion.as_str()),
+        ("client_id", client.client_id.as_str()),
+    ])
+    .unwrap();
+    let mut info = axum_server::tls::TlsInfo::default();
+    info.peer_certificates = vec![certificate.der().to_vec()];
+    let info = std::sync::Arc::new(info);
+    let mut request = rig.harness.add_connect_info(
+        Request::builder()
+            .method("POST")
+            .uri(token_path("demo"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap(),
+    );
+    request.extensions_mut().insert(std::sync::Arc::clone(&info));
+    request.extensions_mut().insert(issuerd_server::mtls::MtlsTransport {
+        allow_self_signed: true,
+        alias_port: None,
+    });
+    let response = rig.harness.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let token = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(token.clone()));
+    assert_eq!(token["token_type"], "Bearer");
+    let access_token = token["access_token"].as_str().unwrap();
+    let expected = issuerd_server::mtls::certificate_thumbprint_sha256(certificate.der());
+    assert_eq!(jwt_claims(access_token)["cnf"]["x5t#S256"], expected);
+    assert_eq!(
+        mcp_call(&rig, access_token, "Bearer", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let mut request = rig.harness.add_connect_info(
+        Request::builder()
+            .method("POST")
+            .uri("/realms/demo/mcp")
+            .header("host", "localhost:8080")
+            .header("mcp-protocol-version", "2025-11-25")
+            .header("authorization", format!("Bearer {access_token}"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(Body::from(
+                serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"realm_get","arguments":{}}}).to_string(),
+            ))
+            .unwrap(),
+    );
+    request.extensions_mut().insert(info);
+    request.extensions_mut().insert(issuerd_server::mtls::MtlsTransport {
+        allow_self_signed: true,
+        alias_port: None,
+    });
+    let response = rig.harness.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
