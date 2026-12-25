@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Prelinked external identities.** Add Admin REST, declarative provisioning, and partial import/export for identity-provider links without exposing stored tokens. Shared ID-JAG policy validates confidential-client/provider bindings and trusted OIDC settings across these onboarding paths.
+- **ID-JAG receiver preview for MCP Enterprise-Managed Authorization 2026-07-28.** Accept typed `draft-ietf-oauth-identity-assertion-authz-grant-04` assertions from explicitly configured OIDC providers for prelinked local users, with confidential-client trust, exact canonical resource binding, single-use replay protection, bounded transient-session tokens, DPoP/mTLS sender constraining, generic no-resource and canonical-MCP lanes, safe audit, and truthful discovery. Official TypeScript SDK Bearer and strict DPoP acceptance includes negative lifecycle cases and two-node PostgreSQL/Redis replay checks. This is a receiver preview only, with no ID-JAG issuer, generic Cross-App Access, production-readiness, or certification claim.
 
 ### Security
 
