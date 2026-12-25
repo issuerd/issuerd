@@ -9,9 +9,26 @@ export interface HttpsIdpFixtureOptions {
   privateKeyPath: string;
   subject: string;
   clientId: string;
+  hostname?: string;
+  listenAddress?: string;
+  port?: number;
+  privateKeyPem?: string;
+  kid?: string;
 }
 
-export class HttpsIdpFixture {
+export interface IdpRequestCounts {
+  discovery: number;
+  jwks: number;
+  rejected: number;
+}
+
+export interface IdpHandle {
+  readonly idp: SyntheticIdp;
+  readonly requests: IdpRequestCounts;
+  close(): Promise<void>;
+}
+
+export class HttpsIdpFixture implements IdpHandle {
   private readonly sockets = new Set<Duplex>();
 
   private constructor(
@@ -41,6 +58,8 @@ export class HttpsIdpFixture {
         ? (requests.discovery += 1, idp.discoveryDocument())
         : request.url === "/jwks"
         ? (requests.jwks += 1, idp.jwksDocument())
+        : request.url === "/counters"
+        ? requests
         : undefined;
       if (!document) {
         requests.rejected += 1;
@@ -54,16 +73,18 @@ export class HttpsIdpFixture {
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
+      server.listen(options.port ?? 0, options.listenAddress ?? "127.0.0.1", () => {
         server.off("error", reject);
         resolve();
       });
     });
     const address = server.address() as AddressInfo;
     idp = new SyntheticIdp({
-      issuer: `https://localhost:${address.port}`,
+      issuer: `https://${options.hostname ?? "localhost"}:${address.port}`,
       subject: options.subject,
       clientId: options.clientId,
+      ...(options.privateKeyPem ? { privateKeyPem: options.privateKeyPem } : {}),
+      ...(options.kid ? { kid: options.kid } : {}),
     });
     return new HttpsIdpFixture(idp, server, requests);
   }

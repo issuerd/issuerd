@@ -1,6 +1,6 @@
 import type { CrossAppAccessContext, OAuthClientProvider } from "@modelcontextprotocol/client";
 import type { AdminApi, Options } from "./id-jag-acceptance.js";
-import type { HttpsIdpFixture } from "./idp-fixture.js";
+import type { IdpHandle } from "./idp-fixture.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -8,7 +8,7 @@ interface NegativeOptions {
   config: Options;
   api: AdminApi;
   provider: OAuthClientProvider;
-  idp: HttpsIdpFixture;
+  idp: IdpHandle;
   authorizationIssuer: string;
   resource: string;
 }

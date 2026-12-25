@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   auth,
   Client,
@@ -6,8 +7,8 @@ import {
   type OAuthClientProvider,
 } from "@modelcontextprotocol/client";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
-import { HttpsIdpFixture } from "./idp-fixture.js";
-import { bearerProvider, StrictDpopCrossAppAccessProvider } from "./id-jag.js";
+import { HttpsIdpFixture, type IdpHandle } from "./idp-fixture.js";
+import { bearerProvider, StrictDpopCrossAppAccessProvider, SyntheticIdp } from "./id-jag.js";
 import { runNegativeAcceptance } from "./id-jag-negative.js";
 
 type JsonObject = Record<string, unknown>;
@@ -23,6 +24,7 @@ export interface Options {
   adminPassword: string;
   certificatePath: string;
   privateKeyPath: string;
+  idpIssuer?: string;
   profile: Profile;
   tokenNode?: string;
   readNode?: string;
@@ -44,6 +46,7 @@ function options(env: NodeJS.ProcessEnv): Options {
     adminPassword: env.ADMIN_PASSWORD ?? "admin",
     certificatePath: required(env, "ID_JAG_IDP_CERT"),
     privateKeyPath: required(env, "ID_JAG_IDP_KEY"),
+    ...(env.ID_JAG_IDP_ISSUER ? { idpIssuer: env.ID_JAG_IDP_ISSUER } : {}),
     profile,
     ...(env.ID_JAG_TOKEN_NODE ? { tokenNode: env.ID_JAG_TOKEN_NODE } : {}),
     ...(env.ID_JAG_READ_NODE ? { readNode: env.ID_JAG_READ_NODE } : {}),
@@ -336,7 +339,7 @@ class AcceptanceEvidence {
     return response;
   };
 
-  async result(provider: OAuthClientProvider, idp: HttpsIdpFixture): Promise<Record<string, unknown>> {
+  async result(provider: OAuthClientProvider, idp: IdpHandle): Promise<Record<string, unknown>> {
     const tokens = await provider.tokens();
     if (!tokens) throw new Error("SDK did not retain the issued token metadata");
     const strict = this.options.profile === "dpop";
@@ -385,12 +388,24 @@ class AcceptanceEvidence {
 
 async function main(): Promise<void> {
   const config = options(process.env);
-  const idp = await HttpsIdpFixture.start({
-    certificatePath: config.certificatePath,
-    privateKeyPath: config.privateKeyPath,
-    subject: "synthetic-enterprise-subject",
-    clientId: config.clientId,
-  });
+  const idp: IdpHandle = config.idpIssuer
+    ? {
+      idp: new SyntheticIdp({
+        issuer: config.idpIssuer,
+        subject: "synthetic-enterprise-subject",
+        clientId: config.clientId,
+        privateKeyPem: readFileSync(config.privateKeyPath, "utf8"),
+        kid: "id-jag-shared-compose-fixture",
+      }),
+      requests: { discovery: 0, jwks: 0, rejected: 0 },
+      close: () => Promise.resolve(),
+    }
+    : await HttpsIdpFixture.start({
+      certificatePath: config.certificatePath,
+      privateKeyPath: config.privateKeyPath,
+      subject: "synthetic-enterprise-subject",
+      clientId: config.clientId,
+    });
   let client: Client | undefined;
   try {
     const api = new AdminApi(config);
@@ -440,6 +455,11 @@ async function main(): Promise<void> {
         authorizationIssuer,
         resource,
       });
+    }
+    if (config.idpIssuer) {
+      const response = await fetch(`${config.idpIssuer}/counters`);
+      if (!response.ok) throw new Error("synthetic IdP counters request failed");
+      report.idpRequests = object(await response.json(), "synthetic IdP counters");
     }
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } catch (error) {

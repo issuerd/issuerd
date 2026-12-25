@@ -1,0 +1,128 @@
+name: issuerd-id-jag-cluster
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: issuerd
+      POSTGRES_PASSWORD: issuerd_secret
+      POSTGRES_DB: issuerd
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U issuerd -d issuerd"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  issuerd-1: &issuerd-node
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: issuerd:mcp-admin-local
+    volumes:
+      - ./issuerd.id-jag-node.toml:/etc/issuerd/issuerd.toml:ro
+      - ./provision.yaml:/etc/issuerd/provision.yaml:ro
+      - ./.runtime/id-jag-idp-cert.pem:/etc/issuerd/idp-cert.pem:ro
+    environment:
+      ISSUERD_MCP__REQUIRE_DPOP: "${ID_JAG_REQUIRE_DPOP:-false}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck: &issuerd-healthcheck
+      test: ["CMD", "issuerd", "healthcheck", "--url", "http://127.0.0.1:8080/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 15s
+    restart: unless-stopped
+
+  issuerd-2:
+    <<: *issuerd-node
+    volumes:
+      - ./issuerd.id-jag-node.toml:/etc/issuerd/issuerd.toml:ro
+      - ./provision.yaml:/etc/issuerd/provision.yaml:ro
+      - ./.runtime/id-jag-idp-cert.pem:/etc/issuerd/idp-cert.pem:ro
+
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx.id-jag.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:18092:8080"
+    depends_on:
+      issuerd-1:
+        condition: service_healthy
+      issuerd-2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ready || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  synthetic-idp:
+    build: ./client
+    image: issuerd-mcp-admin-client:local
+    volumes:
+      - ./.runtime/id-jag-idp-cert.pem:/fixtures/idp-cert.pem:ro
+      - ./.runtime/id-jag-idp-key.pem:/fixtures/idp-key.pem:ro
+    environment:
+      ID_JAG_IDP_CERT: /fixtures/idp-cert.pem
+      ID_JAG_IDP_KEY: /fixtures/idp-key.pem
+      ID_JAG_IDP_HOSTNAME: synthetic-idp
+      ID_JAG_IDP_LISTEN: 0.0.0.0
+      ID_JAG_IDP_PORT: "8443"
+    command: ["node", "dist/src/idp-server.js"]
+    healthcheck:
+      test: ["CMD-SHELL", "NODE_EXTRA_CA_CERTS=/fixtures/idp-cert.pem node -e \"fetch('https://synthetic-idp:8443/jwks').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  client:
+    build: ./client
+    image: issuerd-mcp-admin-client:local
+    network_mode: service:gateway
+    volumes:
+      - ./.runtime/id-jag-idp-cert.pem:/fixtures/idp-cert.pem:ro
+      - ./.runtime/id-jag-idp-key.pem:/fixtures/idp-key.pem:ro
+    environment:
+      NODE_EXTRA_CA_CERTS: /fixtures/idp-cert.pem
+      ISSUERD_BASE_URL: http://127.0.0.1:8080
+      ID_JAG_PROFILE: "${ID_JAG_PROFILE:-bearer}"
+      ID_JAG_NEGATIVE: "${ID_JAG_NEGATIVE:-1}"
+      ID_JAG_REALM: "id-jag-${ID_JAG_PROFILE:-bearer}"
+      ID_JAG_CLIENT_ID: "id-jag-${ID_JAG_PROFILE:-bearer}-client"
+      ID_JAG_IDP_ISSUER: https://synthetic-idp:8443
+      ID_JAG_IDP_CERT: /fixtures/idp-cert.pem
+      ID_JAG_IDP_KEY: /fixtures/idp-key.pem
+      ID_JAG_TOKEN_NODE: "1"
+      ID_JAG_READ_NODE: "2"
+      ID_JAG_REPLAY_NODE_A: "1"
+      ID_JAG_REPLAY_NODE_B: "2"
+    command: ["node", "dist/src/id-jag-acceptance.js"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+      synthetic-idp:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+    driver: local

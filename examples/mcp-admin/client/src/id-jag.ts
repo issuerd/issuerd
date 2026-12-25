@@ -1,4 +1,6 @@
 import {
+  createPrivateKey,
+  createPublicKey,
   createSign,
   generateKeyPairSync,
   randomUUID,
@@ -15,6 +17,8 @@ export interface SyntheticIdpOptions {
   issuer: string;
   subject: string;
   clientId: string;
+  privateKeyPem?: string;
+  kid?: string;
 }
 
 export interface IdJagProviderOptions {
@@ -33,15 +37,17 @@ export class SyntheticIdp {
   readonly assertions = { issued: 0 };
   private readonly privateKey: KeyObject;
   private readonly publicJwk: JsonWebKey;
-  private readonly kid = randomUUID();
+  private readonly kid: string;
 
   constructor(options: SyntheticIdpOptions) {
     this.issuer = options.issuer;
     this.subject = options.subject;
     this.clientId = options.clientId;
-    const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    this.privateKey = pair.privateKey;
-    this.publicJwk = pair.publicKey.export({ format: "jwk" });
+    this.privateKey = options.privateKeyPem
+      ? createPrivateKey(options.privateKeyPem)
+      : generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+    this.publicJwk = createPublicKey(this.privateKey).export({ format: "jwk" });
+    this.kid = options.kid ?? randomUUID();
   }
 
   assertion(context: CrossAppAccessContext, dpopJkt?: string, overrides?: ClaimOverrides): string {
