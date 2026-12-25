@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::Request;
 use tower::ServiceExt as _;
 
-use crate::harness::for_each_target;
+use crate::harness::{body_json, for_each_target};
 
 #[tokio::test]
 async fn discovery_returns_mandatory_fields() {
@@ -73,4 +73,41 @@ async fn issuerd_discovery_advertises_public_client_auth_and_rfc9207() {
         .unwrap()
         .contains(&serde_json::json!("none")));
     assert_eq!(json["authorization_response_iss_parameter_supported"], true);
+}
+
+#[tokio::test]
+async fn issuerd_discovery_id_jag_profile_respects_the_fapi_boundary() {
+    let harness = crate::harness::TestHarness::new().await;
+    harness.create_realm("discovery-id-jag").await;
+
+    let resp = harness.get("/realms/discovery-id-jag/.well-known/openid-configuration").await;
+    assert_eq!(resp.status(), 200);
+    let json = body_json(resp).await;
+    assert!(json["grant_types_supported"]
+        .as_array()
+        .unwrap()
+        .contains(&"urn:ietf:params:oauth:grant-type:jwt-bearer".into()));
+    assert_eq!(
+        json["authorization_grant_profiles_supported"],
+        serde_json::json!(["urn:ietf:params:oauth:grant-profile:id-jag"])
+    );
+
+    let realm_id = issuerd_core::RealmId::new("discovery-id-jag").unwrap();
+    let mut realm = harness.storage.get_realm(&realm_id).await.unwrap().unwrap();
+    realm.attributes.insert("fapi_profile".into(), "security-profile".into());
+    harness.storage.update_realm(&realm).await.unwrap();
+    harness
+        .cache
+        .delete(&issuerd_cluster::cache_keys::realm_by_name("discovery-id-jag"))
+        .await
+        .unwrap();
+
+    let resp = harness.get("/realms/discovery-id-jag/.well-known/openid-configuration").await;
+    assert_eq!(resp.status(), 200);
+    let json = body_json(resp).await;
+    assert!(!json["grant_types_supported"]
+        .as_array()
+        .unwrap()
+        .contains(&"urn:ietf:params:oauth:grant-type:jwt-bearer".into()));
+    assert!(json.get("authorization_grant_profiles_supported").is_none());
 }
