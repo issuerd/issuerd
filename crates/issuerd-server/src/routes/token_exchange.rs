@@ -308,7 +308,7 @@ async fn internal_exchange(
 
     let access_token = match state
         .token_manager
-        .issue_access_token_with_roles(
+        .issue_access_token_with_roles_and_deadline(
             subject_user,
             &target_client,
             realm,
@@ -317,6 +317,7 @@ async fn internal_exchange(
             None,
             None,
             overlay,
+            subject_claims.exp,
         )
         .await
     {
@@ -343,10 +344,11 @@ async fn internal_exchange(
     )
     .await;
 
+    let expires_in = access_token.expires_in();
     token_response(TokenResponse {
         access_token: access_token.token,
         token_type: crate::dpop::token_type(dpop_jkt.is_some()),
-        expires_in: realm.access_token_lifespan.get(),
+        expires_in,
         refresh_token: None,
         id_token: None,
         scope: Some(scope.join(" ")),
@@ -474,7 +476,7 @@ async fn impersonation_exchange(
 
     let access_token = match state
         .token_manager
-        .issue_access_token_with_roles(
+        .issue_access_token_with_roles_and_deadline(
             &target_user,
             &target_client,
             realm,
@@ -483,6 +485,7 @@ async fn impersonation_exchange(
             None,
             None,
             overlay,
+            subject_claims.exp,
         )
         .await
     {
@@ -566,10 +569,11 @@ async fn impersonation_exchange(
 
     info!(realm = %realm_id, client_id = %client.log_label(), user_id = %target_user.id, impersonator = %subject_user.id, "impersonation token exchange");
 
+    let expires_in = access_token.expires_in();
     token_response(TokenResponse {
         access_token: access_token.token,
         token_type: crate::dpop::token_type(dpop_jkt.is_some()),
-        expires_in: realm.access_token_lifespan.get(),
+        expires_in,
         refresh_token: None,
         id_token: None,
         scope: Some(scope.join(" ")),

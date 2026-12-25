@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Token Exchange authority lifetime.** Exchanged access tokens, including impersonation and repeated exchanges, now expire no later than their subject token. A shorter realm token TTL still applies, and the response `expires_in` matches the issued token's actual lifetime.
+
 ## [0.4.2] - 2026-12-21
 
 ### Security
