@@ -428,6 +428,11 @@ async fn generic_lane_uses_pairwise_local_subject_without_resource() {
 #[tokio::test]
 async fn scope_and_resource_policy_reject_widening_and_mismatch() {
     let rig = rig().await;
+    let response = rig
+        .redeem(&rig._idp.sign(rig.claims()), &[("actor_token", "delegation-input")])
+        .await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
+
     for (outer, expected) in [
         ("mcp:write", "invalid_scope"),
         ("mcp:step_up", "invalid_scope"),
@@ -474,6 +479,19 @@ async fn omitted_signed_scope_uses_only_assigned_defaults() {
 
     let response = rig.redeem(&rig._idp.sign(rig.claims()), &[("scope", "email")]).await;
     assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_scope").await;
+}
+
+#[tokio::test]
+async fn signed_scope_preserves_first_occurrence_order_and_deduplicates() {
+    let rig = rig().await;
+    let mut claims = rig.claims();
+    claims["scope"] = serde_json::json!("mcp:read openid mcp:read profile openid");
+    let token = rig.successful_token(claims, &[]).await;
+    assert_eq!(token["scope"], "mcp:read openid profile");
+    assert_eq!(
+        jwt_claims(token["access_token"].as_str().unwrap())["scope"],
+        "mcp:read openid profile"
+    );
 }
 
 #[tokio::test]

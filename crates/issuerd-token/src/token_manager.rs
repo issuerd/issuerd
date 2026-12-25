@@ -430,11 +430,12 @@ impl<C: CryptoProvider> TokenManager<C> {
         };
 
         let token = self
-            .sign_claims_with_overlay(
+            .sign_claims_with_scope_order(
                 Some(realm),
                 &claims,
                 claims_overlay,
                 self.signing_alg_for_realm(realm),
+                not_after.map(|_| scope),
             )
             .await?
             .0;
@@ -1110,18 +1111,34 @@ impl<C: CryptoProvider> TokenManager<C> {
         overlay: Option<serde_json::Map<String, serde_json::Value>>,
         alg: Algorithm,
     ) -> Result<(String, String), IssuerdError> {
-        match overlay {
-            None => self.sign_claims_for_realm(realm, claims, alg).await,
-            Some(overlay) => {
+        self.sign_claims_with_scope_order(realm, claims, overlay, alg, None).await
+    }
+
+    async fn sign_claims_with_scope_order<T: serde::Serialize>(
+        &self,
+        realm: Option<&Realm>,
+        claims: &T,
+        overlay: Option<serde_json::Map<String, serde_json::Value>>,
+        alg: Algorithm,
+        scope_order: Option<&[String]>,
+    ) -> Result<(String, String), IssuerdError> {
+        match (overlay, scope_order) {
+            (None, None) => self.sign_claims_for_realm(realm, claims, alg).await,
+            (overlay, scope_order) => {
                 let mut value = serde_json::to_value(claims).map_err(|e| {
                     IssuerdError::ServerError(format!("JSON serialization failed: {e}"))
                 })?;
                 if let serde_json::Value::Object(map) = &mut value {
-                    for (key, val) in overlay {
-                        if RESERVED_OVERLAY_CLAIMS.contains(&key.as_str()) {
-                            continue;
+                    if let Some(overlay) = overlay {
+                        for (key, val) in overlay {
+                            if RESERVED_OVERLAY_CLAIMS.contains(&key.as_str()) {
+                                continue;
+                            }
+                            map.insert(key, val);
                         }
-                        map.insert(key, val);
+                    }
+                    if let Some(scope) = scope_order {
+                        map.insert("scope".into(), serde_json::Value::String(scope.join(" ")));
                     }
                 }
                 self.sign_claims_for_realm(realm, &value, alg).await

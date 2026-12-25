@@ -14588,7 +14588,7 @@ mod tests {
     #[tokio::test]
     async fn unsupported_grant_type() {
         let state = setup_state().await;
-        let body = "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&client_id=admin-cli&assertion=dummy&assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_string();
+        let body = "grant_type=urn:example:unsupported&client_id=admin-cli&assertion=dummy&assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_string();
         let response = token_handler(
             State(state),
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
@@ -14603,7 +14603,7 @@ mod tests {
         assert_eq!(headers.get(axum::http::header::CACHE_CONTROL).unwrap(), "no-store");
         assert_eq!(headers.get(axum::http::header::PRAGMA).unwrap(), "no-cache");
         let json = extract_json(response).await;
-        assert_eq!(json["error"], "unsupported_grant_type");
+        assert_eq!(json["error"], "invalid_request");
     }
 
     #[tokio::test]

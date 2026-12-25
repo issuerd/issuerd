@@ -131,6 +131,13 @@ async fn jwt_bearer_inner(
             oauth_error(StatusCode::BAD_REQUEST, "invalid_grant"),
         );
     };
+    if token_req.actor_token.is_some() {
+        return fail(
+            audit,
+            "delegation_unsupported",
+            oauth_error(StatusCode::BAD_REQUEST, "invalid_grant"),
+        );
+    }
     let alias = match issuerd_core::id_jag::client_provider_alias(client) {
         Ok(Some(alias)) => alias,
         _ => {
@@ -410,12 +417,12 @@ fn resolve_scope(
     token_req: &TokenRequest,
     verified: &VerifiedIdJag,
     mcp_enabled: bool,
-) -> Result<issuerd_core::Scope, Response> {
+) -> Result<Vec<String>, Response> {
     let base = verified
         .scope
         .as_deref()
-        .map(issuerd_core::Scope::parse)
-        .unwrap_or_else(|| client.default_scopes.clone());
+        .map(scope_in_first_occurrence_order)
+        .unwrap_or_else(|| client.default_scopes.to_vec());
     if base.iter().chain(token_req.scope.iter()).any(|scope| {
         scope == issuerd_core::MCP_SCOPE_STEP_UP || scope == issuerd_core::OFFLINE_ACCESS_SCOPE
     }) {
@@ -432,17 +439,22 @@ fn resolve_scope(
     let candidate = if token_req.scope.is_empty() {
         base
     } else {
-        token_req.scope.clone()
+        token_req.scope.to_vec()
     };
-    Ok(issuerd_core::Scope::from(
-        candidate
-            .iter()
-            .filter(|scope| {
-                issuerd_core::client_scope_request_permitted_with_mcp(client, scope, mcp_enabled)
-            })
-            .cloned()
-            .collect::<Vec<_>>(),
-    ))
+    Ok(candidate
+        .into_iter()
+        .filter(|scope| {
+            issuerd_core::client_scope_request_permitted_with_mcp(client, scope, mcp_enabled)
+        })
+        .collect())
+}
+
+fn scope_in_first_occurrence_order(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    raw.split_whitespace()
+        .filter(|scope| seen.insert((*scope).to_string()))
+        .map(str::to_string)
+        .collect()
 }
 
 fn replay_key(
