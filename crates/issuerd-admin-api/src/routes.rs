@@ -35,6 +35,14 @@ pub fn admin_routes(state: Arc<AdminApiState>) -> Router {
         .route("/realms/{realm}/users/{id}/sessions", get(users::get_user_sessions))
         .route("/realms/{realm}/users/{id}/reset-password", put(users::reset_password))
         .route(
+            "/realms/{realm}/users/{id}/federated-identity",
+            get(users::list_federated_identities),
+        )
+        .route(
+            "/realms/{realm}/users/{id}/federated-identity/{provider}",
+            post(users::add_federated_identity).delete(users::remove_federated_identity),
+        )
+        .route(
             "/realms/{realm}/users/{id}/credentials",
             get(credentials::list_user_credentials),
         )

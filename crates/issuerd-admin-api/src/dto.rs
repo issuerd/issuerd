@@ -311,6 +311,26 @@ impl RealmRepresentation {
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug, Clone)]
+pub struct FederatedIdentityRepresentation {
+    #[serde(rename = "identityProvider")]
+    pub identity_provider: String,
+    #[serde(rename = "userId")]
+    pub user_id: String,
+    #[serde(rename = "userName", skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
+}
+
+impl From<issuerd_core::IdentityProviderLink> for FederatedIdentityRepresentation {
+    fn from(link: issuerd_core::IdentityProviderLink) -> Self {
+        Self {
+            identity_provider: link.provider_alias,
+            user_id: link.external_subject,
+            user_name: link.external_username,
+        }
+    }
+}
+
+#[derive(ToSchema, Serialize, Deserialize, Debug, Clone)]
 pub struct UserRepresentation {
     /// Unique user identifier. Auto-generated if omitted on creation.
     pub id: Option<String>,
@@ -342,6 +362,13 @@ pub struct UserRepresentation {
     /// Required actions assigned to the user (e.g. `"UPDATE_PASSWORD"`, `"VERIFY_EMAIL"`).
     #[serde(rename = "requiredActions")]
     pub required_actions: Option<Vec<String>>,
+    /// Prelinked external identities, without stored refresh tokens.
+    #[serde(
+        rename = "federatedIdentities",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub federated_identities: Option<Vec<FederatedIdentityRepresentation>>,
 }
 
 #[derive(ToSchema, Serialize, Deserialize, Debug, Clone)]
@@ -415,6 +442,7 @@ impl UserRepresentation {
                 cred.secret_data = None;
             }
         }
+        redacted.federated_identities = None;
         redacted
     }
 }
@@ -1590,6 +1618,7 @@ impl From<User> for UserRepresentation {
             client_roles: None,
             groups: None,
             required_actions: Some(u.required_actions),
+            federated_identities: None,
         }
     }
 }
@@ -2757,6 +2786,7 @@ mod tests {
             client_roles: None,
             groups: None,
             required_actions: None,
+            federated_identities: None,
         };
         let user: User = rep.try_into().unwrap();
         assert_eq!(user.username, "alice");
@@ -2815,6 +2845,7 @@ mod tests {
             client_roles: None,
             groups: None,
             required_actions: None,
+            federated_identities: None,
         };
         let json = serde_json::to_string(&rep).unwrap();
         let back: UserRepresentation = serde_json::from_str(&json).unwrap();
@@ -3496,6 +3527,7 @@ mod tests {
             client_roles: None,
             groups: None,
             required_actions: None,
+            federated_identities: None,
         };
         let result: Result<User, _> = rep.try_into();
         assert!(result.is_err());

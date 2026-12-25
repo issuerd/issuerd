@@ -10,8 +10,8 @@ use axum::{
     Json,
 };
 use issuerd_core::{
-    Credential, CredentialType, GroupId, IssuerdError, OperationType, Pagination, RealmId,
-    ResourceType, Role, RoleId, Storage, UserId,
+    Credential, CredentialType, GroupId, IdentityProviderLink, IssuerdError, OperationType,
+    Pagination, RealmId, ResourceType, Role, RoleId, Storage, UserId,
 };
 #[cfg(test)]
 use issuerd_core::{GroupName, RoleName};
@@ -20,8 +20,9 @@ use std::sync::Arc;
 use crate::{
     auth::{require_roles, AdminAuth},
     dto::{
-        CountRepresentation, CredentialRepresentation, MappingsRepresentation, RoleRepresentation,
-        UserCountQueryParams, UserQueryParams, UserRepresentation,
+        CountRepresentation, CredentialRepresentation, FederatedIdentityRepresentation,
+        MappingsRepresentation, RoleRepresentation, UserCountQueryParams, UserQueryParams,
+        UserRepresentation,
     },
     error::AdminApiError,
     roles::require_grantable,
@@ -1348,6 +1349,159 @@ pub async fn remove_user_group(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/admin/realms/{realm}/users/{id}/federated-identity",
+    tag = "Users",
+    summary = "List linked external identities",
+    description = "Returns identity-provider links without stored tokens. Requires `view-users` or `manage-users` role.",
+    params(
+        ("realm" = String, Path, description = "Realm name"),
+        ("id" = String, Path, description = "User ID")
+    ),
+    responses(
+        (status = 200, description = "Linked identities", body = Vec<FederatedIdentityRepresentation>),
+        (status = 401, description = "Unauthorized", body = crate::error::AdminApiErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::AdminApiErrorResponse),
+        (status = 404, description = "Realm or user not found", body = crate::error::AdminApiErrorResponse),
+    )
+)]
+pub async fn list_federated_identities(
+    State(state): State<Arc<AdminApiState>>,
+    Extension(auth): Extension<AdminAuth>,
+    axum::extract::Path((realm, id)): axum::extract::Path<(String, String)>,
+) -> Result<Json<Vec<FederatedIdentityRepresentation>>, AdminApiError> {
+    require_roles(&auth, &["view-users", "manage-users"])?;
+    let (realm_id, user) = load_user(&state, &realm, &id).await?;
+    let links = state
+        .storage
+        .list_identity_provider_links(&realm_id, &user.id)
+        .await?
+        .into_iter()
+        .map(FederatedIdentityRepresentation::from)
+        .collect();
+    Ok(Json(links))
+}
+
+#[utoipa::path(
+    post,
+    path = "/admin/realms/{realm}/users/{id}/federated-identity/{provider}",
+    tag = "Users",
+    summary = "Link an external identity",
+    description = "Creates one identity-provider link for ID-JAG and brokering. Requires `manage-users` role.",
+    params(
+        ("realm" = String, Path, description = "Realm name"),
+        ("id" = String, Path, description = "User ID"),
+        ("provider" = String, Path, description = "Identity provider alias")
+    ),
+    request_body(description = "External identity", content = FederatedIdentityRepresentation),
+    responses(
+        (status = 201, description = "Identity linked"),
+        (status = 400, description = "Invalid link", body = crate::error::AdminApiErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::AdminApiErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::AdminApiErrorResponse),
+        (status = 404, description = "Realm, user, or provider not found", body = crate::error::AdminApiErrorResponse),
+        (status = 409, description = "Duplicate link", body = crate::error::AdminApiErrorResponse),
+    )
+)]
+pub async fn add_federated_identity(
+    State(state): State<Arc<AdminApiState>>,
+    Extension(auth): Extension<AdminAuth>,
+    axum::extract::Path((realm, id, provider)): axum::extract::Path<(String, String, String)>,
+    Json(body): Json<FederatedIdentityRepresentation>,
+) -> Result<StatusCode, AdminApiError> {
+    require_roles(&auth, &["manage-users"])?;
+    if provider != body.identity_provider {
+        return Err(AdminApiError::BadRequest("identity provider path/body mismatch".into()));
+    }
+    if body.user_id.trim().is_empty()
+        || body.user_id.len() > 2048
+        || body.user_id.chars().any(char::is_control)
+        || body.user_name.as_ref().is_some_and(|value| value.chars().any(char::is_control))
+    {
+        return Err(AdminApiError::BadRequest("invalid external identity".into()));
+    }
+    let (realm_id, user) = load_user(&state, &realm, &id).await?;
+    let idp = state
+        .storage
+        .get_identity_provider_by_alias(&realm_id, &provider)
+        .await?
+        .ok_or(AdminApiError::NotFound)?;
+    if !idp.enabled {
+        return Err(AdminApiError::BadRequest("identity provider is disabled".into()));
+    }
+    let link = IdentityProviderLink {
+        user_id: user.id,
+        provider_alias: provider.clone(),
+        external_subject: body.user_id,
+        external_username: body.user_name,
+        stored_refresh_token: None,
+        created_at: issuerd_core::Timestamp::now(),
+    };
+    state.storage.create_identity_provider_link(&realm_id, &link).await?;
+    crate::audit::emit_admin_event(
+        &state,
+        &auth,
+        &realm_id,
+        OperationType::Create,
+        ResourceType::User,
+        &format!("users/{id}/federated-identity/{provider}"),
+        serde_json::to_string(&serde_json::json!({"identityProvider": provider})).ok(),
+    )
+    .await;
+    Ok(StatusCode::CREATED)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/admin/realms/{realm}/users/{id}/federated-identity/{provider}",
+    tag = "Users",
+    summary = "Remove a linked external identity",
+    description = "Deletes one identity-provider link. Requires `manage-users` role.",
+    params(
+        ("realm" = String, Path, description = "Realm name"),
+        ("id" = String, Path, description = "User ID"),
+        ("provider" = String, Path, description = "Identity provider alias")
+    ),
+    responses(
+        (status = 204, description = "Identity unlinked"),
+        (status = 401, description = "Unauthorized", body = crate::error::AdminApiErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::AdminApiErrorResponse),
+        (status = 404, description = "Realm, user, or link not found", body = crate::error::AdminApiErrorResponse),
+    )
+)]
+pub async fn remove_federated_identity(
+    State(state): State<Arc<AdminApiState>>,
+    Extension(auth): Extension<AdminAuth>,
+    axum::extract::Path((realm, id, provider)): axum::extract::Path<(String, String, String)>,
+) -> Result<StatusCode, AdminApiError> {
+    require_roles(&auth, &["manage-users"])?;
+    let (realm_id, user) = load_user(&state, &realm, &id).await?;
+    if state
+        .storage
+        .get_identity_provider_link_for_user(&realm_id, &user.id, &provider)
+        .await?
+        .is_none()
+    {
+        return Err(AdminApiError::NotFound);
+    }
+    state
+        .storage
+        .delete_identity_provider_link(&realm_id, &user.id, &provider)
+        .await?;
+    crate::audit::emit_admin_event(
+        &state,
+        &auth,
+        &realm_id,
+        OperationType::Delete,
+        ResourceType::User,
+        &format!("users/{id}/federated-identity/{provider}"),
+        None,
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ------------------------------------------------------------------
 // Tests
 // ------------------------------------------------------------------
@@ -1358,7 +1512,7 @@ mod tests {
     use axum::{
         body::Body,
         http::{Request, StatusCode},
-        routing::{get, put},
+        routing::{get, post, put},
         Router,
     };
     use issuerd_core::{AccessTokenClaims, AuthMethod, Client, Email, JwtType, RealmAccess};
@@ -1380,6 +1534,14 @@ mod tests {
             )
             .route("/admin/realms/{realm}/users/{id}/sessions", get(get_user_sessions))
             .route("/admin/realms/{realm}/users/{id}/reset-password", put(reset_password))
+            .route(
+                "/admin/realms/{realm}/users/{id}/federated-identity",
+                get(list_federated_identities),
+            )
+            .route(
+                "/admin/realms/{realm}/users/{id}/federated-identity/{provider}",
+                post(add_federated_identity).delete(remove_federated_identity),
+            )
             .route("/admin/realms/{realm}/users/{id}/role-mappings", get(get_user_role_mappings))
             .route(
                 "/admin/realms/{realm}/users/{id}/role-mappings/realm",
@@ -1500,6 +1662,124 @@ mod tests {
         };
         state.storage.create_role(realm_id, &role).await.unwrap();
         role
+    }
+
+    #[tokio::test]
+    async fn federated_identity_crud_is_scoped_and_never_exposes_tokens() {
+        let state = test_state(vec![issuerd_core::RoleName::new("manage-users").unwrap()]);
+        let app = user_routes(state.clone());
+        let (realm, user_id) = create_test_realm_and_user(&state).await;
+        let realm_id = RealmId::new("realm-1").unwrap();
+        state
+            .storage
+            .create_identity_provider(
+                &realm_id,
+                &issuerd_core::IdentityProviderConfig {
+                    id: issuerd_core::IdentityProviderId::new("idp-1").unwrap(),
+                    alias: issuerd_core::Alias::new("enterprise").unwrap(),
+                    provider_id: issuerd_core::ProviderId::Oidc,
+                    enabled: true,
+                    config: HashMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let uri = format!("/admin/realms/{realm}/users/{user_id}/federated-identity/enterprise");
+        let payload = serde_json::json!({
+            "identityProvider": "enterprise",
+            "userId": "external-subject",
+            "userName": "alice"
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("Authorization", "Bearer valid-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let user = UserId::new(&user_id).unwrap();
+        state
+            .storage
+            .delete_identity_provider_link(&realm_id, &user, "enterprise")
+            .await
+            .unwrap();
+        state
+            .storage
+            .create_identity_provider_link(
+                &realm_id,
+                &IdentityProviderLink {
+                    user_id: user.clone(),
+                    provider_alias: "enterprise".into(),
+                    external_subject: "external-subject".into(),
+                    external_username: Some("alice".into()),
+                    stored_refresh_token: Some("secret-canary".into()),
+                    created_at: issuerd_core::Timestamp::now(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let list_uri = format!("/admin/realms/{realm}/users/{user_id}/federated-identity");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&list_uri)
+                    .header("Authorization", "Bearer valid-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("secret-canary"));
+        let links: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(links[0]["identityProvider"], "enterprise");
+        assert_eq!(links[0]["userId"], "external-subject");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("Authorization", "Bearer valid-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(&uri)
+                    .header("Authorization", "Bearer valid-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(state
+            .storage
+            .get_identity_provider_link_for_user(&realm_id, &user, "enterprise")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

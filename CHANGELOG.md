@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Prelinked external identities.** Add Admin REST, declarative provisioning, and partial import/export for identity-provider links without exposing stored tokens. Shared ID-JAG policy validates confidential-client/provider bindings and trusted OIDC settings across these onboarding paths.
+
 ### Security
 
 - **Token Exchange authority lifetime.** Exchanged access tokens, including impersonation and repeated exchanges, now expire no later than their subject token. A shorter realm token TTL still applies, and the response `expires_in` matches the issued token's actual lifetime.
