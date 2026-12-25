@@ -12,6 +12,7 @@
 #   cargo fuzz run spiffe_id_parse
 #   cargo fuzz run spiffe_bundle_parse
 #   cargo fuzz run spiffe_compact_jws
+#   cargo fuzz run id_jag
 #
 # (needs `cargo install cargo-fuzz` and a nightly toolchain).
 
@@ -72,6 +73,12 @@ doc = false
 [[bin]]
 name = "spiffe_compact_jws"
 path = "fuzz_targets/spiffe_compact_jws.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "id_jag"
+path = "fuzz_targets/id_jag.rs"
 test = false
 doc = false
 

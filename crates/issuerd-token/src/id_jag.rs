@@ -173,6 +173,13 @@ pub fn validate_id_jag(
     Err(IdJagValidationError::InvalidGrant)
 }
 
+/// Validate the structural JWKS document before it enters a shared cache.
+pub fn validate_jwks_document(jwks: &Value) -> Result<(), IssuerdError> {
+    serde_json::from_value::<IdJagJwkSet>(jwks.clone())
+        .map(|_| ())
+        .map_err(|_| invalid())
+}
+
 fn candidate_keys(
     parsed: &UnverifiedIdJag,
     jwks: &Value,
@@ -270,7 +277,7 @@ fn validate_claims(
         Some(_) => return Err(IssuerdError::InvalidTarget("unsupported ID-JAG resource".into())),
         None => None,
     };
-    if resource.as_deref() != requirements.expected_resource {
+    if resource.is_some() && resource.as_deref() != requirements.expected_resource {
         return Err(IssuerdError::InvalidTarget("unsupported ID-JAG resource".into()));
     }
     let dpop_jkt = match claims.get("cnf") {
@@ -427,7 +434,8 @@ mod tests {
         claims["aud"] = json!([AUDIENCE]);
         claims.as_object_mut().unwrap().remove("resource");
         let verified =
-            validate_id_jag(&fixture.sign(claims), &fixture.jwks, &requirements(None)).unwrap();
+            validate_id_jag(&fixture.sign(claims), &fixture.jwks, &requirements(Some(RESOURCE)))
+                .unwrap();
         assert_eq!(verified.resource, None);
     }
 
@@ -500,6 +508,139 @@ mod tests {
             ),
             Err(IdJagValidationError::InvalidTarget)
         );
+    }
+
+    #[test]
+    fn supported_rsa_and_ec_variants_pass() {
+        for alg in [Algorithm::Rs384, Algorithm::Rs512, Algorithm::Es384] {
+            let fixture = Fixture::new(alg);
+            assert!(validate_id_jag(
+                &fixture.sign(valid_claims()),
+                &fixture.jwks,
+                &requirements(Some(RESOURCE)),
+            )
+            .is_ok());
+        }
+    }
+
+    #[test]
+    fn missing_kid_and_filtered_keys_never_look_like_a_rotation() {
+        let fixture = Fixture::new(Algorithm::Rs256);
+        let mut header = jsonwebtoken::Header {
+            alg: jsonwebtoken::Algorithm::RS256,
+            typ: Some(ID_JAG_TYP.into()),
+            kid: None,
+            ..Default::default()
+        };
+        let assertion = jsonwebtoken::encode(
+            &header,
+            &valid_claims(),
+            &jsonwebtoken::EncodingKey::from_rsa_der(&fixture.key.private_der),
+        )
+        .unwrap();
+        assert_eq!(
+            validate_id_jag(&assertion, &fixture.jwks, &requirements(Some(RESOURCE))),
+            Ok(VerifiedIdJag {
+                issuer: ISSUER.into(),
+                subject: "external-subject".into(),
+                client_id: CLIENT.into(),
+                jti: "unique-id".into(),
+                exp: now() + 240,
+                iat: now() - 10,
+                scope: Some("mcp:read".into()),
+                resource: Some(RESOURCE.into()),
+                dpop_jkt: Some("proof-thumbprint".into()),
+            })
+        );
+        assert_eq!(
+            validate_id_jag(&assertion, &json!({"keys": []}), &requirements(Some(RESOURCE))),
+            Err(IdJagValidationError::InvalidGrant)
+        );
+
+        header.kid = Some(fixture.key.public_jwk.kid.to_string());
+        let assertion = jsonwebtoken::encode(
+            &header,
+            &valid_claims(),
+            &jsonwebtoken::EncodingKey::from_rsa_der(&fixture.key.private_der),
+        )
+        .unwrap();
+        let mut filtered = fixture.jwks.clone();
+        filtered["keys"][0]["use"] = json!("enc");
+        assert_eq!(
+            validate_id_jag(&assertion, &filtered, &requirements(Some(RESOURCE))),
+            Err(IdJagValidationError::UnknownKey)
+        );
+        assert!(validate_jwks_document(&filtered).is_ok());
+        assert!(validate_jwks_document(&json!({"keys": "invalid"})).is_err());
+    }
+
+    #[test]
+    fn malformed_claim_types_and_unsupported_resources_fail() {
+        let fixture = Fixture::new(Algorithm::Rs256);
+        for (name, value) in [
+            ("sub", json!("")),
+            ("aud", json!([AUDIENCE, "https://other.example"])),
+            ("aud", json!("https://issuer.example/realms/demo/protocol/openid-connect/token")),
+            ("client_id", json!("internal-uuid")),
+            ("jti", json!(null)),
+            ("exp", json!((now() + 100).to_string())),
+            ("iat", json!(now() as f64 + 0.5)),
+            ("nbf", json!(u64::MAX)),
+            ("authorization_details", json!([])),
+            ("aud_tenant", json!("tenant")),
+            ("aud_sub", json!("subject")),
+            ("sub_id", json!("subject")),
+        ] {
+            let mut claims = valid_claims();
+            claims[name] = value;
+            assert_eq!(
+                validate_id_jag(
+                    &fixture.sign(claims),
+                    &fixture.jwks,
+                    &requirements(Some(RESOURCE))
+                ),
+                Err(IdJagValidationError::InvalidGrant),
+                "{name}"
+            );
+        }
+        let mut generic = valid_claims();
+        generic.as_object_mut().unwrap().remove("resource");
+        assert!(validate_id_jag(
+            &fixture.sign(generic),
+            &fixture.jwks,
+            &requirements(Some(RESOURCE)),
+        )
+        .is_ok());
+        let mut wrong = valid_claims();
+        wrong["resource"] = json!("https://issuer.example/realms/other/mcp");
+        assert_eq!(
+            validate_id_jag(&fixture.sign(wrong), &fixture.jwks, &requirements(Some(RESOURCE))),
+            Err(IdJagValidationError::InvalidTarget)
+        );
+    }
+
+    #[test]
+    fn embedded_jose_trust_and_unsupported_header_parameters_are_rejected() {
+        let fixture = Fixture::new(Algorithm::Rs256);
+        for name in ["crit", "b64", "jwk", "jku", "x5c", "x5u"] {
+            let mut header = json!({
+                "alg": "RS256",
+                "typ": ID_JAG_TYP,
+                "kid": fixture.key.public_jwk.kid,
+            });
+            header[name] = json!("unsupported");
+            let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&header).unwrap());
+            let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&valid_claims()).unwrap());
+            let assertion = format!("{header}.{payload}.signature");
+            assert_eq!(
+                validate_id_jag(&assertion, &fixture.jwks, &requirements(Some(RESOURCE))),
+                Err(IdJagValidationError::InvalidGrant),
+                "{name}"
+            );
+            assert!(provider_hint(&assertion).is_err());
+        }
     }
 
     #[test]
