@@ -48,6 +48,7 @@ impl TestIdp {
 
 struct Rig {
     state: std::sync::Arc<issuerd_server::state::ServerState>,
+    realm: issuerd_core::Realm,
     harness: TestHarness,
     client: issuerd_core::Client,
     user: issuerd_core::User,
@@ -56,23 +57,37 @@ struct Rig {
     assertion_exp: i64,
 }
 
+type InjectedBackend = (
+    std::sync::Arc<dyn issuerd_core::Storage>,
+    std::sync::Arc<dyn issuerd_core::DistributedCache>,
+);
+
 async fn rig() -> Rig {
-    rig_with_options(false, false, false).await
+    rig_with_options(false, false, false, None).await
 }
 
 async fn rig_with_replay_failure(fail_replay: bool) -> Rig {
-    rig_with_options(fail_replay, false, false).await
+    rig_with_options(fail_replay, false, false, None).await
 }
 
 async fn strict_rig() -> Rig {
-    rig_with_options(false, true, false).await
+    rig_with_options(false, true, false, None).await
 }
 
 async fn rig_with_signing_failure() -> Rig {
-    rig_with_options(false, false, true).await
+    rig_with_options(false, false, true, None).await
 }
 
-async fn rig_with_options(fail_replay: bool, require_dpop: bool, signing_failure: bool) -> Rig {
+async fn rig_with_backend(storage: InjectedBackend) -> Rig {
+    rig_with_options(false, false, false, Some(storage)).await
+}
+
+async fn rig_with_options(
+    fail_replay: bool,
+    require_dpop: bool,
+    signing_failure: bool,
+    backend: Option<InjectedBackend>,
+) -> Rig {
     let idp = TestIdp::new();
     let mut broker = issuerd_core::MockBrokerClient::new();
     let jwks = idp.jwks();
@@ -80,7 +95,14 @@ async fn rig_with_options(fail_replay: bool, require_dpop: bool, signing_failure
     let mut config = crate::harness::test_config();
     config.mcp.enabled = true;
     config.mcp.require_dpop = require_dpop;
-    let mut state = issuerd_server::state::ServerState::from_config(&config).await.unwrap();
+    let mut state = match backend {
+        Some((storage, cache)) => {
+            issuerd_server::state::ServerState::from_components(&config, storage, cache)
+                .await
+                .unwrap()
+        }
+        None => issuerd_server::state::ServerState::from_config(&config).await.unwrap(),
+    };
     state.broker_client = std::sync::Arc::new(broker);
     if fail_replay {
         state.cache = std::sync::Arc::new(FailReplayCache {
@@ -102,13 +124,36 @@ async fn rig_with_options(fail_replay: bool, require_dpop: bool, signing_failure
     }
     let state = std::sync::Arc::new(state);
     let harness = TestHarness::with_state(std::sync::Arc::clone(&state));
-    harness.create_realm("demo").await;
-    let user = harness.create_user("demo", "alice", "Password123!").await;
+    let realm = issuerd_core::Realm {
+        id: issuerd_core::RealmId::new(issuerd_core::utils::generate_id()).unwrap(),
+        name: issuerd_core::RealmName::new("demo").unwrap(),
+        display_name: Some(issuerd_core::DisplayName::new("demo").unwrap()),
+        enabled: true,
+        ..Default::default()
+    };
+    harness.storage.create_realm(&realm).await.unwrap();
+    let now = issuerd_core::Timestamp::now();
+    let user = issuerd_core::User {
+        id: issuerd_core::UserId::new(issuerd_core::utils::generate_id()).unwrap(),
+        realm_id: realm.id.clone(),
+        username: issuerd_core::Username::new("alice").unwrap(),
+        email: Some(issuerd_core::Email::new("alice@example.com").unwrap()),
+        email_verified: true,
+        first_name: Some(issuerd_core::DisplayName::new("Test").unwrap()),
+        last_name: Some(issuerd_core::DisplayName::new("User").unwrap()),
+        enabled: true,
+        federation_link: None,
+        attributes: Default::default(),
+        required_actions: vec![],
+        created_at: now,
+        updated_at: now,
+    };
+    harness.storage.create_user(&realm.id, &user).await.unwrap();
     let role = issuerd_core::Role {
         id: RoleId::new(issuerd_core::utils::generate_id()).unwrap(),
         name: RoleName::new("view-realm").unwrap(),
         description: None,
-        realm_id: issuerd_core::RealmId::new("demo").unwrap(),
+        realm_id: realm.id.clone(),
         client_role: false,
         client_id: None,
         composite: false,
@@ -122,7 +167,7 @@ async fn rig_with_options(fail_replay: bool, require_dpop: bool, signing_failure
         .await
         .unwrap();
 
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = realm.id.clone();
     harness
         .storage
         .create_identity_provider(
@@ -159,8 +204,34 @@ async fn rig_with_options(fail_replay: bool, require_dpop: bool, signing_failure
         .await
         .unwrap();
 
-    let mut client = harness.create_client("demo", false).await;
-    client.optional_scopes = issuerd_core::Scope::parse("mcp:read");
+    let mut client = issuerd_core::Client {
+        id: issuerd_core::ClientId::new(issuerd_core::utils::generate_id()).unwrap(),
+        realm_id: realm.id.clone(),
+        client_id: issuerd_core::ClientIdentifier::new(format!(
+            "client-{}",
+            issuerd_core::utils::generate_id()
+        ))
+        .unwrap(),
+        name: Some(issuerd_core::DisplayName::new("Test Client").unwrap()),
+        description: None,
+        enabled: true,
+        protocol: issuerd_core::ClientProtocol::OpenIdConnect,
+        public_client: false,
+        bearer_only: false,
+        client_authenticator_type: issuerd_core::ClientAuthenticatorType::ClientSecret,
+        secret: Some(issuerd_core::utils::generate_id()),
+        redirect_uris: vec![issuerd_core::RedirectUri::new("http://localhost:8080/cb").unwrap()],
+        web_origins: vec![issuerd_core::WebOrigin::new("http://localhost:8080").unwrap()],
+        default_scopes: issuerd_core::Scope::parse("openid profile"),
+        optional_scopes: issuerd_core::Scope::parse("mcp:read"),
+        consent_required: false,
+        full_scope_allowed: true,
+        service_accounts_enabled: false,
+        protocol_mappers: vec![],
+        scope_mappings: Default::default(),
+        attributes: Default::default(),
+    };
+    harness.storage.create_client(&realm.id, &client).await.unwrap();
     client
         .attributes
         .insert(issuerd_core::id_jag::CLIENT_GRANT_ENABLED_ATTRIBUTE.into(), "true".into());
@@ -184,6 +255,7 @@ async fn rig_with_options(fail_replay: bool, require_dpop: bool, signing_failure
     }));
     Rig {
         state,
+        realm,
         harness,
         client,
         user,
@@ -218,7 +290,7 @@ async fn id_jag_token_binds_resource_and_authorizes_real_mcp_read() {
         .harness
         .storage
         .query_events(
-            &issuerd_core::RealmId::new("demo").unwrap(),
+            &rig.realm.id,
             &issuerd_core::EventQuery {
                 event_type: Some(issuerd_core::EventType::TokenExchangeError),
                 client_id: None,
@@ -301,6 +373,33 @@ async fn id_jag_token_binds_resource_and_authorizes_real_mcp_read() {
         .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(body_json(resp).await["error"], "invalid_grant");
+}
+
+async fn resume_rig_with_backend(
+    backend: InjectedBackend,
+    client: issuerd_core::Client,
+    user: issuerd_core::User,
+) -> Rig {
+    let mut config = crate::harness::test_config();
+    config.mcp.enabled = true;
+    config.mcp.require_dpop = false;
+    let state = std::sync::Arc::new(
+        issuerd_server::state::ServerState::from_components(&config, backend.0, backend.1)
+            .await
+            .unwrap(),
+    );
+    let realm = state.storage.get_realm(&client.realm_id).await.unwrap().unwrap();
+    let harness = TestHarness::with_state(std::sync::Arc::clone(&state));
+    Rig {
+        state,
+        realm,
+        harness,
+        client,
+        user,
+        _idp: TestIdp::new(),
+        assertion: String::new(),
+        assertion_exp: issuerd_core::Timestamp::now().timestamp() + 120,
+    }
 }
 
 impl Rig {
@@ -408,7 +507,7 @@ async fn generic_lane_uses_pairwise_local_subject_without_resource() {
     rig.client
         .attributes
         .insert("sector_identifier_uri".into(), "https://app.example/cb".into());
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = rig.realm.id.clone();
     rig.harness.storage.update_client(&realm_id, &rig.client).await.unwrap();
     let realm = rig.harness.storage.get_realm(&realm_id).await.unwrap().unwrap();
     let expected_subject =
@@ -502,7 +601,7 @@ async fn unlinked_disabled_and_action_pending_subjects_are_rejected() {
     let response = rig.redeem(&rig._idp.sign(unlinked), &[]).await;
     assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
 
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = rig.realm.id.clone();
     let mut user = rig.user.clone();
     user.enabled = false;
     rig.harness.storage.update_user(&realm_id, &user).await.unwrap();
@@ -548,7 +647,7 @@ async fn concurrent_redemption_has_one_winner_and_one_session() {
             assert_eq!(body["error"], "invalid_grant");
         }
     }
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = rig.realm.id.clone();
     assert_eq!(
         rig.harness
             .storage
@@ -628,7 +727,7 @@ async fn replay_cache_failure_is_fail_closed_without_a_session() {
     let rig = rig_with_replay_failure(true).await;
     let response = rig.redeem(&rig._idp.sign(rig.claims()), &[]).await;
     assert_oauth_error(response, StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable").await;
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = rig.realm.id.clone();
     assert_eq!(
         rig.harness
             .storage
@@ -649,7 +748,7 @@ async fn audit_contains_safe_attribution_but_no_assertion_or_subject_material() 
         .harness
         .storage
         .query_events(
-            &issuerd_core::RealmId::new("demo").unwrap(),
+            &rig.realm.id,
             &issuerd_core::EventQuery {
                 event_type: Some(issuerd_core::EventType::TokenExchange),
                 client_id: None,
@@ -788,7 +887,7 @@ async fn strict_dpop_profile_rejects_downgrades_and_enforces_the_bound_key() {
 #[tokio::test]
 async fn revocation_disable_and_realm_not_before_stop_real_mcp_use() {
     let rig = rig().await;
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = rig.realm.id.clone();
 
     let revoked = rig.successful_token(rig.claims(), &[]).await;
     let revoked_token = revoked["access_token"].as_str().unwrap();
@@ -894,7 +993,7 @@ async fn signing_failure_after_session_persistence_cleans_up_and_burns_assertion
     let assertion = rig._idp.sign(rig.claims());
     let response = rig.redeem(&assertion, &[]).await;
     assert_oauth_error(response, StatusCode::INTERNAL_SERVER_ERROR, "server_error").await;
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = rig.realm.id.clone();
     assert_eq!(
         rig.harness
             .storage
@@ -965,7 +1064,7 @@ async fn mtls_client_authentication_binds_and_enforces_certificate_confirmation(
         ("use.jwks.string".into(), "true".into()),
         ("jwks.string".into(), serde_json::json!({"keys": [jwk]}).to_string()),
     ]);
-    let realm_id = issuerd_core::RealmId::new("demo").unwrap();
+    let realm_id = rig.realm.id.clone();
     rig.harness.storage.update_client(&realm_id, &client).await.unwrap();
     issuerd_cluster::invalidate::invalidate_client_claims(
         rig.harness.cache.as_ref(),
@@ -1032,4 +1131,116 @@ async fn mtls_client_authentication_binds_and_enforces_certificate_confirmation(
     });
     let response = rig.harness.app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn json_file_prelinks_and_transient_sessions_survive_restart() {
+    let path = std::env::temp_dir()
+        .join(format!("issuerd-id-jag-{}.json", issuerd_core::utils::generate_id()));
+    let _ = std::fs::remove_file(&path);
+    let first = rig_with_backend((
+        std::sync::Arc::new(issuerd_storage::JsonFileStorage::new(&path).unwrap()),
+        std::sync::Arc::new(issuerd_cluster::InMemoryCache::new()),
+    ))
+    .await;
+    let token = first.successful_token(first.claims(), &[]).await;
+    let access_token = token["access_token"].as_str().unwrap().to_string();
+    let sid =
+        issuerd_core::SessionId::new(jwt_claims(&access_token)["sid"].as_str().unwrap()).unwrap();
+    let realm_id = first.realm.id.clone();
+    let user_id = first.user.id.clone();
+    let session = first.harness.storage.get_user_session(&realm_id, &sid).await.unwrap().unwrap();
+    assert_eq!(session.auth_method, issuerd_core::AuthMethod::IdentityProvider);
+    assert!(!session.offline);
+    let client = first.client.clone();
+    let user = first.user.clone();
+    first.state.storage.close().await;
+    drop(first);
+
+    let second = resume_rig_with_backend(
+        (
+            std::sync::Arc::new(issuerd_storage::JsonFileStorage::new(&path).unwrap()),
+            std::sync::Arc::new(issuerd_cluster::InMemoryCache::new()),
+        ),
+        client,
+        user,
+    )
+    .await;
+    assert_eq!(second.user.id, user_id);
+    assert!(second
+        .harness
+        .storage
+        .get_identity_provider_link(&realm_id, ALIAS, "external-subject")
+        .await
+        .unwrap()
+        .is_some());
+    assert!(second
+        .harness
+        .storage
+        .get_user_session(&realm_id, &sid)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(mcp_call(&second, &access_token, "Bearer", None).await.status(), StatusCode::OK);
+    second.harness.storage.delete_user_session(&realm_id, &sid).await.unwrap();
+    issuerd_server::session_cache::invalidate_session(&second.state, &realm_id, &sid).await;
+    assert_eq!(
+        mcp_call(&second, &access_token, "Bearer", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    second.state.storage.close().await;
+    drop(second);
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn sqlite_redemption_prelinks_sessions_and_revocation_survive_restart() {
+    let path = std::env::temp_dir()
+        .join(format!("issuerd-id-jag-{}.sqlite", issuerd_core::utils::generate_id()));
+    let _ = std::fs::remove_file(&path);
+    let storage =
+        std::sync::Arc::new(issuerd_storage::SqliteStorage::connect(&path).await.unwrap());
+    storage.run_migrations().await.unwrap();
+    let first =
+        rig_with_backend((storage, std::sync::Arc::new(issuerd_cluster::InMemoryCache::new())))
+            .await;
+    let token = first.successful_token(first.claims(), &[]).await;
+    let access_token = token["access_token"].as_str().unwrap().to_string();
+    assert_eq!(mcp_call(&first, &access_token, "Bearer", None).await.status(), StatusCode::OK);
+    let sid =
+        issuerd_core::SessionId::new(jwt_claims(&access_token)["sid"].as_str().unwrap()).unwrap();
+    let realm_id = first.realm.id.clone();
+    let client = first.client.clone();
+    let user = first.user.clone();
+    first.state.storage.close().await;
+    drop(first);
+
+    let second = resume_rig_with_backend(
+        (
+            std::sync::Arc::new(issuerd_storage::SqliteStorage::connect(&path).await.unwrap()),
+            std::sync::Arc::new(issuerd_cluster::InMemoryCache::new()),
+        ),
+        client,
+        user,
+    )
+    .await;
+    assert!(second
+        .harness
+        .storage
+        .get_identity_provider_link(&realm_id, ALIAS, "external-subject")
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(mcp_call(&second, &access_token, "Bearer", None).await.status(), StatusCode::OK);
+    second.harness.storage.delete_user_session(&realm_id, &sid).await.unwrap();
+    issuerd_server::session_cache::invalidate_session(&second.state, &realm_id, &sid).await;
+    assert_eq!(
+        mcp_call(&second, &access_token, "Bearer", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    second.state.storage.close().await;
+    drop(second);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
 }

@@ -6,6 +6,8 @@ EXAMPLE_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
 ROOT=$(cd -- "$EXAMPLE_DIR/../.." && pwd)
 CLIENT="$EXAMPLE_DIR/client"
 RUNTIME="$EXAMPLE_DIR/.runtime"
+BINARY="$ROOT/target/debug/issuerd"
+if [[ -x "$BINARY.exe" ]]; then BINARY="$BINARY.exe"; fi
 BASE_URL="http://127.0.0.1:18089"
 ISSUER="$BASE_URL/realms/mcp-demo"
 DAEMON_PID=""
@@ -28,7 +30,7 @@ cargo build --bin issuerd --manifest-path "$ROOT/Cargo.toml"
 npm ci --prefix "$CLIENT"
 npm run build --prefix "$CLIENT"
 
-"$ROOT/target/debug/issuerd" daemon -c "$EXAMPLE_DIR/issuerd.mcp-admin.toml" \
+"$BINARY" daemon -c "$EXAMPLE_DIR/issuerd.mcp-admin.toml" \
   >"$RUNTIME/daemon.log" 2>&1 &
 DAEMON_PID=$!
 
