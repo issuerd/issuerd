@@ -31,10 +31,18 @@ impl TestIdp {
     }
 
     fn sign(&self, claims: serde_json::Value) -> String {
+        self.sign_with_kid(claims, true)
+    }
+
+    fn sign_without_kid(&self, claims: serde_json::Value) -> String {
+        self.sign_with_kid(claims, false)
+    }
+
+    fn sign_with_kid(&self, claims: serde_json::Value, include_kid: bool) -> String {
         let header = jsonwebtoken::Header {
             alg: jsonwebtoken::Algorithm::RS256,
             typ: Some("oauth-id-jag+jwt".into()),
-            kid: Some(self.key.public_jwk.kid.to_string()),
+            kid: include_kid.then(|| self.key.public_jwk.kid.to_string()),
             ..Default::default()
         };
         jsonwebtoken::encode(
@@ -63,23 +71,27 @@ type InjectedBackend = (
 );
 
 async fn rig() -> Rig {
-    rig_with_options(false, false, false, None).await
+    rig_with_options(false, false, false, None, false).await
 }
 
 async fn rig_with_replay_failure(fail_replay: bool) -> Rig {
-    rig_with_options(fail_replay, false, false, None).await
+    rig_with_options(fail_replay, false, false, None, false).await
 }
 
 async fn strict_rig() -> Rig {
-    rig_with_options(false, true, false, None).await
+    rig_with_options(false, true, false, None, false).await
 }
 
 async fn rig_with_signing_failure() -> Rig {
-    rig_with_options(false, false, true, None).await
+    rig_with_options(false, false, true, None, false).await
 }
 
 async fn rig_with_backend(storage: InjectedBackend) -> Rig {
-    rig_with_options(false, false, false, Some(storage)).await
+    rig_with_options(false, false, false, Some(storage), false).await
+}
+
+async fn rig_with_jwks_rotation() -> Rig {
+    rig_with_options(false, false, false, None, true).await
 }
 
 async fn rig_with_options(
@@ -87,11 +99,24 @@ async fn rig_with_options(
     require_dpop: bool,
     signing_failure: bool,
     backend: Option<InjectedBackend>,
+    rotate_jwks: bool,
 ) -> Rig {
     let idp = TestIdp::new();
     let mut broker = issuerd_core::MockBrokerClient::new();
     let jwks = idp.jwks();
-    broker.expect_get_json().times(1).returning(move |_| Ok(jwks.clone()));
+    if rotate_jwks {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        broker.expect_get_json().times(2).returning(move |_| {
+            let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call == 0 {
+                Ok(serde_json::json!({"keys": []}))
+            } else {
+                Ok(jwks.clone())
+            }
+        });
+    } else {
+        broker.expect_get_json().times(1).returning(move |_| Ok(jwks.clone()));
+    }
     let mut config = crate::harness::test_config();
     config.mcp.enabled = true;
     config.mcp.require_dpop = require_dpop;
@@ -493,6 +518,8 @@ async fn assert_oauth_error(
     status: StatusCode,
     expected: &str,
 ) {
+    assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+    assert_eq!(response.headers().get("pragma").unwrap(), "no-cache");
     let actual = response.status();
     let body = body_json(response).await;
     let diagnostic = diagnostic_body(body.clone());
@@ -1243,4 +1270,84 @@ async fn sqlite_redemption_prelinks_sessions_and_revocation_survive_restart() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+}
+
+#[tokio::test]
+async fn unknown_kid_refresh_is_one_shot_and_not_triggered_by_other_failures() {
+    let rig = rig_with_jwks_rotation().await;
+    let token = rig.successful_token(rig.claims(), &[]).await;
+    assert_eq!(token["token_type"], "Bearer");
+
+    let wrong_key = TestIdp::new();
+    let response = rig.redeem(&wrong_key.sign(rig.claims()), &[]).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
+
+    let missing_kid = rig._idp.sign_without_kid(rig.claims());
+    let response = rig.redeem(&missing_kid, &[]).await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(body));
+
+    let unknown_key = TestIdp::new();
+    let response = rig.redeem(&unknown_key.sign(rig.claims()), &[]).await;
+    assert_oauth_error(response, StatusCode::BAD_REQUEST, "invalid_grant").await;
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+struct LogWriter {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = LogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        LogWriter {
+            bytes: std::sync::Arc::clone(&self.bytes),
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn formatted_logs_do_not_contain_assertion_subject_replay_or_token_material() {
+    let buffer = LogBuffer::default();
+    let subscriber =
+        tracing_subscriber::fmt().with_ansi(false).with_writer(buffer.clone()).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let rig = rig().await;
+    let mut claims = rig.claims();
+    claims["jti"] = serde_json::json!("raw-jti-canary");
+    let assertion = rig._idp.sign(claims);
+    let response = rig.redeem(&assertion, &[]).await;
+    let status = response.status();
+    let token = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{}", diagnostic_body(token.clone()));
+    let access_token = token["access_token"].as_str().unwrap();
+    let output = String::from_utf8(buffer.bytes.lock().unwrap().clone()).unwrap();
+    for forbidden in [
+        assertion.as_str(),
+        access_token,
+        "external-subject",
+        "raw-jti-canary",
+        rig.client.secret.as_deref().unwrap(),
+        "id-jag:replay:",
+    ] {
+        assert!(!output.contains(forbidden), "formatted logs leaked forbidden material");
+    }
+    assert!(output.contains("TokenExchange"));
 }
