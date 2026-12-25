@@ -8,11 +8,12 @@ import {
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import { HttpsIdpFixture } from "./idp-fixture.js";
 import { bearerProvider, StrictDpopCrossAppAccessProvider } from "./id-jag.js";
+import { runNegativeAcceptance } from "./id-jag-negative.js";
 
 type JsonObject = Record<string, unknown>;
 type Profile = "bearer" | "dpop";
 
-interface Options {
+export interface Options {
   baseUrl: string;
   realm: string;
   clientId: string;
@@ -25,6 +26,9 @@ interface Options {
   profile: Profile;
   tokenNode?: string;
   readNode?: string;
+  replayNodeA?: string;
+  replayNodeB?: string;
+  negative: boolean;
 }
 
 function options(env: NodeJS.ProcessEnv): Options {
@@ -43,6 +47,9 @@ function options(env: NodeJS.ProcessEnv): Options {
     profile,
     ...(env.ID_JAG_TOKEN_NODE ? { tokenNode: env.ID_JAG_TOKEN_NODE } : {}),
     ...(env.ID_JAG_READ_NODE ? { readNode: env.ID_JAG_READ_NODE } : {}),
+    ...(env.ID_JAG_REPLAY_NODE_A ? { replayNodeA: env.ID_JAG_REPLAY_NODE_A } : {}),
+    ...(env.ID_JAG_REPLAY_NODE_B ? { replayNodeB: env.ID_JAG_REPLAY_NODE_B } : {}),
+    negative: env.ID_JAG_NEGATIVE === "1",
   };
 }
 
@@ -69,10 +76,10 @@ function id(value: JsonObject): string {
   return value.id;
 }
 
-class AdminApi {
+export class AdminApi {
   constructor(private readonly config: Options) {}
 
-  private async request(path: string, init: {
+  async request(path: string, init: {
     method?: string;
     token?: string;
     body?: unknown;
@@ -130,7 +137,7 @@ class AdminApi {
     await this.ensureLink(token, id(user));
   }
 
-  private async adminToken(): Promise<string> {
+  async adminToken(): Promise<string> {
     const response = await fetch(`${this.config.baseUrl}/realms/master/protocol/openid-connect/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
@@ -386,7 +393,8 @@ async function main(): Promise<void> {
   });
   let client: Client | undefined;
   try {
-    await new AdminApi(config).provision(idp.idp.issuer);
+    const api = new AdminApi(config);
+    await api.provision(idp.idp.issuer);
     const authorizationIssuer = `${config.baseUrl}/realms/${config.realm}`;
     const resource = `${authorizationIssuer}/mcp`;
     const providerOptions = {
@@ -421,7 +429,19 @@ async function main(): Promise<void> {
     }
     const read = await client.callTool({ name: "realm_get", arguments: {} });
     if (read.isError) throw new Error("MCP realm_get returned an error");
-    process.stdout.write(`${JSON.stringify(await evidence.result(provider, idp), null, 2)}\n`);
+    const report = await evidence.result(provider, idp);
+    if (config.negative) {
+      if (config.profile !== "bearer") throw new Error("negative acceptance currently requires the Bearer lane");
+      report.negative = await runNegativeAcceptance({
+        config,
+        api,
+        provider,
+        idp,
+        authorizationIssuer,
+        resource,
+      });
+    }
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } catch (error) {
     const name = error instanceof Error ? error.name : "Error";
     const message = error instanceof Error ? error.message : "ID-JAG acceptance failed";

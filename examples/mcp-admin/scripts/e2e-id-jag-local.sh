@@ -52,6 +52,7 @@ run_lane() {
   export ISSUERD_OUTBOUND_HTTP__EXTRA_CA_BUNDLE="$RUNTIME/id-jag-idp-cert.pem"
   export ISSUERD_BASE_URL="$base_url"
   export ID_JAG_PROFILE="$profile"
+  if [[ "$profile" == "bearer" ]]; then export ID_JAG_NEGATIVE=1; else export ID_JAG_NEGATIVE=0; fi
   export ID_JAG_REALM="id-jag-$profile"
   export ID_JAG_CLIENT_ID="id-jag-$profile-client"
   export ID_JAG_IDP_CERT="$RUNTIME/id-jag-idp-cert.pem"
