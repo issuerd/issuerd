@@ -791,7 +791,9 @@ async fn import_idp(
         (None, _) => {
             // The conversion mints a fresh internal id.
             let idp: issuerd_core::IdentityProviderConfig = rep.try_into()?;
+            crate::id_jag::validate_provider(&idp)?;
             state.storage.create_identity_provider(realm_id, &idp).await?;
+            crate::id_jag::invalidate_broker_cache(state, realm_id, idp.alias.as_str()).await?;
             crate::spiffe::invalidate_provider(state, realm_id, &idp).await?;
             record(summary, ResourceType::IdentityProvider, name, ImportAction::Added);
         }
@@ -805,7 +807,9 @@ async fn import_idp(
             // Same preserve rule as `PUT /identity-provider/instances/{alias}`.
             let mut updated: issuerd_core::IdentityProviderConfig = rep.try_into()?;
             updated.id = existing.id.clone();
+            crate::id_jag::validate_provider(&updated)?;
             state.storage.update_identity_provider(realm_id, &updated).await?;
+            crate::id_jag::invalidate_broker_cache(state, realm_id, updated.alias.as_str()).await?;
             let cache_provider =
                 if existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID {
                     &existing
@@ -1080,24 +1084,10 @@ pub async fn partial_import(
         )
         .await?;
     for client in all_clients {
-        if let Some(alias) = issuerd_core::id_jag::client_provider_alias(&client)? {
-            let provider = state
-                .storage
-                .get_identity_provider_by_alias(&realm_id, alias.as_str())
-                .await?
-                .ok_or_else(|| {
-                    AdminApiError::BadRequest(format!(
-                        "ID-JAG provider alias '{alias}' does not exist"
-                    ))
-                })?;
-            if !provider.enabled {
-                return Err(AdminApiError::BadRequest("ID-JAG provider is disabled".into()));
-            }
-            issuerd_core::id_jag::provider_policy(&provider)?;
-        }
+        crate::id_jag::validate_client(&state, &realm_id, &client).await?;
     }
     for provider in state.storage.list_identity_providers(&realm_id).await? {
-        issuerd_core::id_jag::provider_policy(&provider)?;
+        crate::id_jag::validate_provider(&provider)?;
     }
     apply_federated_identities(&state, &realm_id, &body, strategy, &existing_usernames).await?;
 

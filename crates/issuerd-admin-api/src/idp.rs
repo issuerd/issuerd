@@ -96,7 +96,9 @@ pub async fn create_idp(
     let mut idp: issuerd_core::IdentityProviderConfig = body.clone().try_into()?;
     idp.id = issuerd_core::IdentityProviderId::new(issuerd_core::utils::generate_id()).unwrap();
     crate::spiffe::validate_provider(&state, &idp)?;
+    crate::id_jag::validate_provider(&idp)?;
     state.storage.create_identity_provider(&realm_id, &idp).await?;
+    crate::id_jag::invalidate_broker_cache(&state, &realm_id, idp.alias.as_str()).await?;
     crate::audit::emit_admin_event(
         &state,
         &auth,
@@ -189,6 +191,7 @@ pub async fn update_idp(
     let mut updated: issuerd_core::IdentityProviderConfig = body.clone().try_into()?;
     updated.id = existing.id.clone();
     crate::spiffe::validate_provider(&state, &updated)?;
+    crate::id_jag::validate_provider(&updated)?;
     if updated.alias != existing.alias
         && (existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID
             || updated.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID)
@@ -197,7 +200,17 @@ pub async fn update_idp(
     {
         return Err(AdminApiError::Conflict);
     }
+    if (updated.alias != existing.alias || updated.provider_id != existing.provider_id)
+        && crate::id_jag::has_client_provider_reference(&state, &realm_id, existing.alias.as_str())
+            .await?
+    {
+        return Err(AdminApiError::Conflict);
+    }
     state.storage.update_identity_provider(&realm_id, &updated).await?;
+    crate::id_jag::invalidate_broker_cache(&state, &realm_id, existing.alias.as_str()).await?;
+    if updated.alias != existing.alias {
+        crate::id_jag::invalidate_broker_cache(&state, &realm_id, updated.alias.as_str()).await?;
+    }
     let cache_provider =
         if existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID {
             &existing
@@ -260,7 +273,13 @@ pub async fn delete_idp(
     {
         return Err(AdminApiError::Conflict);
     }
+    if crate::id_jag::has_client_provider_reference(&state, &realm_id, existing.alias.as_str())
+        .await?
+    {
+        return Err(AdminApiError::Conflict);
+    }
     state.storage.delete_identity_provider(&realm_id, &existing.id).await?;
+    crate::id_jag::invalidate_broker_cache(&state, &realm_id, existing.alias.as_str()).await?;
     crate::spiffe::invalidate_provider(&state, &realm_id, &existing).await?;
     crate::audit::emit_admin_event(
         &state,
