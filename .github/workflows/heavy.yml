@@ -203,10 +203,40 @@ jobs:
         run: ./examples/mcp-admin/scripts/e2e-compose.sh
       - name: Three-node operation-bound CIBA acceptance (PostgreSQL + Redis)
         run: ./examples/mcp-admin/scripts/e2e-step-up-cluster.sh
+      - name: ID-JAG stock SDK Bearer and strict DPoP acceptance (in-memory)
+        run: ./examples/mcp-admin/scripts/e2e-id-jag-local.sh
+      - name: ID-JAG two-node replay and revocation acceptance (PostgreSQL + Redis)
+        run: ./examples/mcp-admin/scripts/e2e-id-jag-compose.sh
+      - name: ID-JAG dual-receiver interoperability with Keycloak 26.8.3
+        run: python tests/id-jag-interop/run.py
       - name: Official MCP conformance scenarios
         run: ./tests/mcp-conformance/run.sh
       - name: Redis-backed cross-node invocation limiting
         run: cargo test --locked --test integration invocation_limit_is_atomic_across_two_nodes_with_redis
+      - name: Collect and sanitize ID-JAG evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p mcp-admin-id-jag-evidence
+          for file in \
+            examples/mcp-admin/.runtime/id-jag-bearer.json \
+            examples/mcp-admin/.runtime/id-jag-dpop.json \
+            examples/mcp-admin/.runtime/id-jag-compose-bearer.json \
+            examples/mcp-admin/.runtime/id-jag-compose-dpop.json \
+            tests/id-jag-interop/.runtime/evidence.json; do
+            if [[ -f "$file" ]]; then
+              cp "$file" "mcp-admin-id-jag-evidence/$(basename "$(dirname "$file")")-$(basename "$file")"
+            fi
+          done
+          node scripts/check-id-jag-evidence.mjs mcp-admin-id-jag-evidence
+          tar -czf mcp-admin-id-jag-evidence.tar.gz -C mcp-admin-id-jag-evidence .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: id-jag-evidence
+          path: mcp-admin-id-jag-evidence.tar.gz
+          retention-days: 30
+          if-no-files-found: error
 
   release-build:
     name: release binary (embedded web UI)
