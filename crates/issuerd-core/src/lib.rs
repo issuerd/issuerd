@@ -12,6 +12,7 @@ pub mod events;
 pub mod federation;
 pub mod flows;
 pub mod i18n;
+pub mod id_jag;
 pub mod ids;
 pub mod mcp_step_up;
 pub mod models;

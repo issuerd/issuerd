@@ -214,7 +214,7 @@ impl TokenRequest {
                 }
             }
             GrantType::JwtBearer => {
-                if self.assertion.is_none() || self.assertion_type.is_none() {
+                if self.assertion.is_none() {
                     return Err(IssuerdError::InvalidGrant);
                 }
             }
@@ -849,14 +849,13 @@ mod tests {
     }
 
     #[test]
-    fn validate_jwt_bearer_requires_assertion_and_type() {
+    fn validate_jwt_bearer_requires_only_assertion() {
         let client = make_test_client(false);
         let mut req = bare_request(GrantType::JwtBearer);
         assert!(req.validate(&Realm::default(), &client).is_err());
 
-        // An assertion without its type is still incomplete.
         req.assertion = Some(Assertion::new("jwt").unwrap());
-        assert!(req.validate(&Realm::default(), &client).is_err());
+        assert!(req.validate(&Realm::default(), &client).is_ok());
 
         req.assertion_type = Some(CLIENT_ASSERTION_TYPE_JWT_BEARER.to_string());
         assert!(req.validate(&Realm::default(), &client).is_ok());
