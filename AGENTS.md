@@ -211,7 +211,7 @@ The GitHub Actions layout:
   Docker-dependent test suites skip gracefully here.
 - `.github/workflows/changelog.yml` (PRs) — fails the PR unless it touches
   `CHANGELOG.md` or carries the `no-changelog` label (see "Picking Up Work").
-- `.github/workflows/heavy.yml` (nightly at 03:17 UTC + manual
+- `.github/workflows/heavy.yml` (nightly at 03:17 UTC + push to `heavy/v0.5.0` for untagged release-gate rehearsal + manual
   `workflow_dispatch` + `workflow_call` from release.yml on `v*` tags) — the
   heavy Docker suites: federation vs Samba AD DC + OpenLDAP, the two-node
   cluster E2E, the Keycloak dual-target parity run
