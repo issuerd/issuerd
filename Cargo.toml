@@ -183,7 +183,7 @@ rstest = "0.29"
 proptest = "1.5"
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "gzip"] }
 
-testcontainers = "0.28"
+testcontainers = "0.29"
 tempfile = "3.27"
 
 # Error handling
