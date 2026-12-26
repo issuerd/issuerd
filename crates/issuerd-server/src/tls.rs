@@ -352,7 +352,7 @@ dFcIqMAzpOkimvpP+woP1vaU
             params.not_before = OffsetDateTime::now_utc() - Duration::days(2);
             params.not_after = OffsetDateTime::now_utc() - Duration::days(1);
         }
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let certificate = params.signed_by(&key, issuer).unwrap();
         (certificate, key)
     }

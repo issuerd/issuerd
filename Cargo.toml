@@ -130,7 +130,7 @@ schemars = "1.0"
 
 # Model Context Protocol SDK (features are selected by each consumer)
 # 3.9 bounds Streamable HTTP client response bodies (RUSTSEC-2026-0462).
-rmcp = { version = "~3.15.0", default-features = false }
+rmcp = { version = "~3.17.0", default-features = false }
 
 # Crypto
 ring = "0.17"
@@ -184,7 +184,7 @@ rstest = "0.29"
 proptest = "1.5"
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "gzip"] }
 
-testcontainers = "0.28"
+testcontainers = "0.29"
 tempfile = "3.27"
 
 # Error handling
