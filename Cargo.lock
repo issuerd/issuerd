@@ -1460,7 +1460,7 @@ dependencies = [
 [[package]]
 name = "flux-attrs"
 version = "0.1.0"
-source = "git+https://github.com/flux-rs/flux.git#ef6af17f647cf98c860e18e90c36d1f1b69849ff"
+source = "git+https://github.com/flux-rs/flux.git#9f00f61850cda11a25f0c98f412a9a9d08246112"
 dependencies = [
  "flux-attrs-impl",
 ]
@@ -1468,17 +1468,17 @@ dependencies = [
 [[package]]
 name = "flux-attrs-impl"
 version = "0.1.0"
-source = "git+https://github.com/flux-rs/flux.git#ef6af17f647cf98c860e18e90c36d1f1b69849ff"
+source = "git+https://github.com/flux-rs/flux.git#9f00f61850cda11a25f0c98f412a9a9d08246112"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "flux-rs"
 version = "0.1.0"
-source = "git+https://github.com/flux-rs/flux.git#ef6af17f647cf98c860e18e90c36d1f1b69849ff"
+source = "git+https://github.com/flux-rs/flux.git#9f00f61850cda11a25f0c98f412a9a9d08246112"
 dependencies = [
  "flux-attrs",
 ]
