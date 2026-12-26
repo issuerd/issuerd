@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Dependency maintenance.** Update `rmcp` 3.17.0, `redis` 1.8.5, `testcontainers` 0.29.2, `rcgen` 0.14.12, web ESLint/TypeScript-ESLint/Radix/Lucide/React Query Devtools, Agentic MCP Python fixtures (`mcp` 2.4.1, FastAPI 0.168.4, Starlette 1.11.2, Uvicorn 0.58.0, python-multipart 0.0.37), and conformance `pyparsing` 3.3.4. Pin the mTLS test client fixture to P256 explicitly after rcgen changed its default key algorithm.
 
+### Security
+
+- **CVE-2026-144776.** Pin the transitive `es-toolkit` dependency to 1.53.1, closing the `compat/template` code-injection issue without changing the Recharts dependency line or suppressing the advisory.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added
