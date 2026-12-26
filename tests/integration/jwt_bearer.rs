@@ -1066,8 +1066,11 @@ async fn mtls_client_authentication_binds_and_enforces_certificate_confirmation(
     use base64::Engine as _;
 
     let rig = rig().await;
-    let certified = rcgen::generate_simple_self_signed(vec!["id-jag-client".into()]).unwrap();
-    let certificate = certified.cert;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let certificate = rcgen::CertificateParams::new(vec!["id-jag-client".to_string()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
     let (_, parsed) = x509_parser::parse_x509_certificate(certificate.der().as_ref()).unwrap();
     let public_key = parsed.public_key().subject_public_key.data.as_ref();
     let jwk = serde_json::json!({
