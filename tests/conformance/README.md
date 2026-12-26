@@ -98,7 +98,7 @@ Discovery configs allow only `authorization_grant_profiles_supported` as extensi
 
 ## FAPI 2.0
 
-The generic FAPI 2.0 Security Profile, Message Signing, mTLS, and DPoP harness is in [FAPI20.md](FAPI20.md). It uses the same pristine suite and disposable client keys. Its generic six-plan self-hosted matrix passes on `release-v5.3.4` with zero unexpected failures or warnings; this is engineering evidence, not OIDF certification. The existing OIDC `run.sh` does not silently include these plans.
+The generic FAPI 2.0 Security Profile, Message Signing, mTLS, and DPoP harness is in [FAPI20.md](FAPI20.md). It uses the same pristine suite and disposable client keys. Its generic six-plan self-hosted matrix passes on `release-v5.3.6` with zero unexpected failures or warnings; this is engineering evidence, not OIDF certification. The existing OIDC `run.sh` does not silently include these plans.
 
 ## Files
 
