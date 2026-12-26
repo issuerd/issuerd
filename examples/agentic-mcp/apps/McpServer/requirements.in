@@ -3,4 +3,4 @@ pyjwt==2.15.1
 cryptography==51.0.1
 asyncpg==0.32.0
 uvicorn==0.57.0
-starlette==1.10.0
+starlette==1.11.2
