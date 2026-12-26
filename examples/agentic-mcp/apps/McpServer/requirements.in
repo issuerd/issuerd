@@ -1,4 +1,4 @@
-mcp==2.3.0
+mcp==2.4.1
 pyjwt==2.15.1
 cryptography==51.0.1
 asyncpg==0.32.0
