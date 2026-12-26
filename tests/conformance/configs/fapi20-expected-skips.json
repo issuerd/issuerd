@@ -14,5 +14,13 @@
     "condition": "*",
     "current-block": "*",
     "comment": "The suite explicitly permits skipping this negative RSA Request Object case with an ES256 client when the OP does not support PS256; Issuerd's FAPI policy accepts ES256 and EdDSA, not PS256."
+  },
+  {
+    "test-name": "fapi2-security-profile-final-ensure-holder-of-key-required-at-non-alias-token-endpoint",
+    "configuration-filename": "*",
+    "variant": "*",
+    "condition": "*",
+    "current-block": "*",
+    "comment": "Suite 5.3.6 explicitly skips this certificate-at-non-alias check when DPoP sender constraining and non-mTLS client authentication mean the client presents no TLS certificate. The harness selects it only for private_key_jwt DPoP variants; mTLS variants must execute the module."
   }
 ]
