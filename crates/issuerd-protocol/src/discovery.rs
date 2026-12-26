@@ -174,6 +174,9 @@ pub struct DiscoveryResponse {
     pub response_types_supported: Vec<crate::authorization::ResponseType>,
     pub response_modes_supported: Vec<crate::authorization::ResponseMode>,
     pub grant_types_supported: Vec<crate::token::GrantType>,
+    /// Authorization grant profiles implemented by this authorization server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_grant_profiles_supported: Option<Vec<String>>,
     pub acr_values_supported: Vec<issuerd_core::Acr>,
     pub subject_types_supported: Vec<SubjectType>,
     pub id_token_signing_alg_values_supported: Vec<issuerd_core::Algorithm>,
@@ -432,7 +435,12 @@ impl DiscoveryResponse {
                 crate::token::GrantType::Ciba,
                 // Token exchange (RFC 8693) is implemented.
                 crate::token::GrantType::TokenExchange,
+                // Typed ID-JAG receiver (draft-ietf-oauth-identity-assertion-authz-grant-04).
+                crate::token::GrantType::JwtBearer,
             ],
+            authorization_grant_profiles_supported: Some(vec![
+                issuerd_core::id_jag::GRANT_PROFILE.to_string()
+            ]),
             acr_values_supported: vec![
                 issuerd_core::Acr::new("1").unwrap(),
                 issuerd_core::Acr::new("0").unwrap(),
@@ -610,6 +618,21 @@ mod tests {
             "https://auth.example.com/realms/test-realm/protocol/openid-connect/ext/par"
         );
         assert!(!d.require_pushed_authorization_requests);
+    }
+
+    #[test]
+    fn discovery_advertises_typed_id_jag_profile() {
+        let discovery = DiscoveryResponse::for_realm("https://issuer.example", "demo");
+        assert!(discovery.grant_types_supported.contains(&crate::token::GrantType::JwtBearer));
+        assert_eq!(
+            discovery.authorization_grant_profiles_supported,
+            Some(vec![issuerd_core::id_jag::GRANT_PROFILE.to_string()])
+        );
+        let json = serde_json::to_value(&discovery).unwrap();
+        assert_eq!(
+            json["authorization_grant_profiles_supported"],
+            serde_json::json!([issuerd_core::id_jag::GRANT_PROFILE])
+        );
     }
 
     #[test]

@@ -73,10 +73,11 @@ from pathlib import Path
 profile, client_auth = sys.argv[1:]
 client_assertion = "fapi2-security-profile-final-ensure-signed-client-assertion-with-RS256-fails"
 request_object = "fapi2-security-profile-final-ensure-signed-request-object-with-RS256-fails"
+non_alias_certificate = "fapi2-security-profile-final-ensure-holder-of-key-required-at-non-alias-token-endpoint"
 allowed = {
-    ("security-profile", "private_key_jwt"): {client_assertion},
+    ("security-profile", "private_key_jwt"): {client_assertion, non_alias_certificate},
     ("security-profile", "mtls"): set(),
-    ("message-signing", "private_key_jwt"): {client_assertion, request_object},
+    ("message-signing", "private_key_jwt"): {client_assertion, request_object, non_alias_certificate},
     ("message-signing", "mtls"): {request_object},
 }[(profile, client_auth)]
 source = Path("/conformance-suite-configs/fapi20-expected-skips.json")

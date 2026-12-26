@@ -11,7 +11,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "0.4.2"
+    "version": "0.5.0"
   },
   "paths": {
     "/admin/enums/algorithms": {
@@ -15525,6 +15525,258 @@
         }
       }
     },
+    "/admin/realms/{realm}/users/{id}/federated-identity": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "List linked external identities",
+        "description": "Returns identity-provider links without stored tokens. Requires `view-users` or `manage-users` role.",
+        "operationId": "list_federated_identities",
+        "parameters": [
+          {
+            "name": "realm",
+            "in": "path",
+            "description": "Realm name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Linked identities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FederatedIdentityRepresentation"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Realm or user not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/realms/{realm}/users/{id}/federated-identity/{provider}": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Link an external identity",
+        "description": "Creates one identity-provider link for ID-JAG and brokering. Requires `manage-users` role.",
+        "operationId": "add_federated_identity",
+        "parameters": [
+          {
+            "name": "realm",
+            "in": "path",
+            "description": "Realm name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Identity provider alias",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "External identity",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FederatedIdentityRepresentation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Identity linked"
+          },
+          "400": {
+            "description": "Invalid link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Realm, user, or provider not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Remove a linked external identity",
+        "description": "Deletes one identity-provider link. Requires `manage-users` role.",
+        "operationId": "remove_federated_identity",
+        "parameters": [
+          {
+            "name": "realm",
+            "in": "path",
+            "description": "Realm name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Identity provider alias",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Identity unlinked"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Realm, user, or link not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/realms/{realm}/users/{id}/groups": {
       "get": {
         "tags": [
@@ -20111,6 +20363,27 @@
           }
         }
       },
+      "FederatedIdentityRepresentation": {
+        "type": "object",
+        "required": [
+          "identityProvider",
+          "userId"
+        ],
+        "properties": {
+          "identityProvider": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "FlowRepresentation": {
         "type": "object",
         "required": [
@@ -22367,7 +22640,27 @@
         "type": "object",
         "description": "Form fields of the token endpoint used by the first-party web clients\n(`application/x-www-form-urlencoded`). Every field is optional; the\n`grant_type` drives which ones a given grant requires.",
         "properties": {
+          "assertion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Compact ID-JAG presented with `grant_type=jwt-bearer`."
+          },
+          "assertion_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional legacy assertion type; it is not required for ID-JAG."
+          },
           "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_secret": {
             "type": [
               "string",
               "null"
@@ -22384,6 +22677,13 @@
               "string",
               "null"
             ]
+          },
+          "dpop_jkt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 9449 authorization-code DPoP binding. Signed ID-JAG `cnf.jkt`\ncontinuity is checked against the proof header instead of this field."
           },
           "grant_type": {
             "type": [
@@ -22403,6 +22703,13 @@
               "string",
               "null"
             ]
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional RFC 8707 resource restatement. ID-JAG accepts only one exact\ncanonical MCP resource, never an array or a resource for another realm."
           },
           "scope": {
             "type": [
@@ -22461,6 +22768,13 @@
               "string",
               "null"
             ]
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 8707 resource granted to this access token."
           },
           "scope": {
             "type": [
@@ -22654,6 +22968,16 @@
               "null"
             ],
             "description": "Whether the account is active. Defaults to `true`."
+          },
+          "federatedIdentities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/FederatedIdentityRepresentation"
+            },
+            "description": "Prelinked external identities, without stored refresh tokens."
           },
           "first_name": {
             "type": [

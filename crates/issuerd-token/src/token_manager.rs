@@ -224,6 +224,36 @@ impl<C: CryptoProvider> TokenManager<C> {
         .await
     }
 
+    /// Issue an access token whose expiry is capped by an absolute authority deadline.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn issue_access_token_with_roles_and_deadline(
+        &self,
+        user: &User,
+        client: &Client,
+        realm: &Realm,
+        scope: &[String],
+        session_id: &SessionId,
+        realm_access: Option<issuerd_core::RealmAccess>,
+        claims: Option<serde_json::Value>,
+        claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
+        not_after: i64,
+    ) -> Result<AccessToken, IssuerdError> {
+        self.issue_access_shaped_token_with_jti_and_deadline(
+            JwtType::Bearer,
+            user,
+            client,
+            realm,
+            scope,
+            session_id,
+            realm_access,
+            claims,
+            claims_overlay,
+            None,
+            Some(not_after),
+        )
+        .await
+    }
+
     /// Issue an access token with an externally supplied identifier. This is
     /// reserved for idempotent backchannel flows that must reconcile a retry
     /// without persisting the token itself.
@@ -328,7 +358,47 @@ impl<C: CryptoProvider> TokenManager<C> {
         claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
         token_jti: Option<&issuerd_core::JwtId>,
     ) -> Result<AccessToken, IssuerdError> {
+        self.issue_access_shaped_token_with_jti_and_deadline(
+            typ,
+            user,
+            client,
+            realm,
+            scope,
+            session_id,
+            realm_access,
+            claims,
+            claims_overlay,
+            token_jti,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn issue_access_shaped_token_with_jti_and_deadline(
+        &self,
+        typ: JwtType,
+        user: &User,
+        client: &Client,
+        realm: &Realm,
+        scope: &[String],
+        session_id: &SessionId,
+        realm_access: Option<issuerd_core::RealmAccess>,
+        claims: Option<serde_json::Value>,
+        claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
+        token_jti: Option<&issuerd_core::JwtId>,
+        not_after: Option<i64>,
+    ) -> Result<AccessToken, IssuerdError> {
         let now = Timestamp::now().timestamp();
+        let realm_ttl = i64::try_from(realm.access_token_lifespan.get())
+            .map_err(|_| IssuerdError::ServerError("access token lifespan overflows i64".into()))?;
+        let realm_exp = now
+            .checked_add(realm_ttl)
+            .ok_or_else(|| IssuerdError::ServerError("access token expiry overflows i64".into()))?;
+        let exp = not_after.map_or(realm_exp, |deadline| realm_exp.min(deadline));
+        if exp <= now {
+            return Err(IssuerdError::InvalidGrant);
+        }
         let claims = AccessTokenClaims {
             jti: token_jti.cloned().unwrap_or_else(|| {
                 issuerd_core::JwtId::new(issuerd_core::utils::generate_id()).unwrap()
@@ -337,7 +407,7 @@ impl<C: CryptoProvider> TokenManager<C> {
             // Pairwise clients get a sector-scoped subject.
             sub: crate::pairwise::effective_subject(user, client, realm)?,
             aud: Audience::new(client.client_id.to_string()).unwrap(),
-            exp: now + realm.access_token_lifespan.get() as i64,
+            exp,
             iat: now,
             nbf: now,
             scope: issuerd_core::Scope::from(scope.to_vec()),
@@ -360,11 +430,12 @@ impl<C: CryptoProvider> TokenManager<C> {
         };
 
         let token = self
-            .sign_claims_with_overlay(
+            .sign_claims_with_scope_order(
                 Some(realm),
                 &claims,
                 claims_overlay,
                 self.signing_alg_for_realm(realm),
+                not_after.map(|_| scope),
             )
             .await?
             .0;
@@ -1040,18 +1111,34 @@ impl<C: CryptoProvider> TokenManager<C> {
         overlay: Option<serde_json::Map<String, serde_json::Value>>,
         alg: Algorithm,
     ) -> Result<(String, String), IssuerdError> {
-        match overlay {
-            None => self.sign_claims_for_realm(realm, claims, alg).await,
-            Some(overlay) => {
+        self.sign_claims_with_scope_order(realm, claims, overlay, alg, None).await
+    }
+
+    async fn sign_claims_with_scope_order<T: serde::Serialize>(
+        &self,
+        realm: Option<&Realm>,
+        claims: &T,
+        overlay: Option<serde_json::Map<String, serde_json::Value>>,
+        alg: Algorithm,
+        scope_order: Option<&[String]>,
+    ) -> Result<(String, String), IssuerdError> {
+        match (overlay, scope_order) {
+            (None, None) => self.sign_claims_for_realm(realm, claims, alg).await,
+            (overlay, scope_order) => {
                 let mut value = serde_json::to_value(claims).map_err(|e| {
                     IssuerdError::ServerError(format!("JSON serialization failed: {e}"))
                 })?;
                 if let serde_json::Value::Object(map) = &mut value {
-                    for (key, val) in overlay {
-                        if RESERVED_OVERLAY_CLAIMS.contains(&key.as_str()) {
-                            continue;
+                    if let Some(overlay) = overlay {
+                        for (key, val) in overlay {
+                            if RESERVED_OVERLAY_CLAIMS.contains(&key.as_str()) {
+                                continue;
+                            }
+                            map.insert(key, val);
                         }
-                        map.insert(key, val);
+                    }
+                    if let Some(scope) = scope_order {
+                        map.insert("scope".into(), serde_json::Value::String(scope.join(" ")));
                     }
                 }
                 self.sign_claims_for_realm(realm, &value, alg).await
@@ -1216,6 +1303,40 @@ pub trait TokenIssuer: Send + Sync {
         claims: Option<serde_json::Value>,
         claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
     ) -> Result<AccessToken, IssuerdError>;
+
+    /// Issue an access token no later than an absolute authority deadline.
+    /// Custom issuers keep working when their ordinary issuance already meets
+    /// the deadline; implementations that must shorten it override this method.
+    #[allow(clippy::too_many_arguments)]
+    async fn issue_access_token_with_roles_and_deadline(
+        &self,
+        user: &User,
+        client: &Client,
+        realm: &Realm,
+        scope: &[String],
+        session_id: &SessionId,
+        realm_access: Option<RealmAccess>,
+        claims: Option<serde_json::Value>,
+        claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
+        not_after: i64,
+    ) -> Result<AccessToken, IssuerdError> {
+        let token = self
+            .issue_access_token_with_roles(
+                user,
+                client,
+                realm,
+                scope,
+                session_id,
+                realm_access,
+                claims,
+                claims_overlay,
+            )
+            .await?;
+        if token.claims.exp > not_after || token.expires_in() == 0 {
+            return Err(IssuerdError::InvalidGrant);
+        }
+        Ok(token)
+    }
 
     /// Optional deterministic-JTI variant used by idempotent backchannel
     /// profiles. Unsupported issuers fail closed.
@@ -1408,6 +1529,32 @@ impl<C: CryptoProvider + 'static> TokenIssuer for TokenManager<C> {
             realm_access,
             claims,
             claims_overlay,
+        )
+        .await
+    }
+
+    async fn issue_access_token_with_roles_and_deadline(
+        &self,
+        user: &User,
+        client: &Client,
+        realm: &Realm,
+        scope: &[String],
+        session_id: &SessionId,
+        realm_access: Option<RealmAccess>,
+        claims: Option<serde_json::Value>,
+        claims_overlay: Option<serde_json::Map<String, serde_json::Value>>,
+        not_after: i64,
+    ) -> Result<AccessToken, IssuerdError> {
+        self.issue_access_token_with_roles_and_deadline(
+            user,
+            client,
+            realm,
+            scope,
+            session_id,
+            realm_access,
+            claims,
+            claims_overlay,
+            not_after,
         )
         .await
     }
@@ -1918,6 +2065,84 @@ mod tests {
             token.claims.exp - token.claims.iat,
             test_realm().access_token_lifespan.get() as i64
         );
+    }
+
+    #[tokio::test]
+    async fn access_token_deadline_caps_expiry_and_reports_actual_lifetime() {
+        let mut mock = issuerd_core::MockCryptoProvider::new();
+        mock.expect_sign().times(2).returning(|_, _, _| Ok("header.payload.sig".into()));
+        let tm = TokenManager::new(
+            Arc::new(mock),
+            "https://issuer".to_string(),
+            Duration::from_secs(60),
+            JwkSet {
+                keys: vec![test_jwk(Algorithm::Rs256)],
+            },
+        );
+        let session = SessionId::new("s1").unwrap();
+
+        let deadline = Timestamp::now().timestamp() + 17;
+        let capped = tm
+            .issue_access_token_with_roles_and_deadline(
+                &test_user(),
+                &test_client(),
+                &test_realm(),
+                &["openid".to_string()],
+                &session,
+                None,
+                None,
+                None,
+                deadline,
+            )
+            .await
+            .unwrap();
+        assert_eq!(capped.claims.exp, deadline);
+        assert_eq!(capped.expires_in(), (deadline - capped.claims.iat) as u64);
+
+        let realm_capped = tm
+            .issue_access_token_with_roles_and_deadline(
+                &test_user(),
+                &test_client(),
+                &test_realm(),
+                &["openid".to_string()],
+                &session,
+                None,
+                None,
+                None,
+                Timestamp::now().timestamp() + 3_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(realm_capped.expires_in(), test_realm().access_token_lifespan.get());
+    }
+
+    #[tokio::test]
+    async fn access_token_deadline_rejects_nonpositive_lifetime() {
+        let mut mock = issuerd_core::MockCryptoProvider::new();
+        mock.expect_sign().never();
+        let tm = TokenManager::new(
+            Arc::new(mock),
+            "https://issuer".to_string(),
+            Duration::from_secs(60),
+            JwkSet {
+                keys: vec![test_jwk(Algorithm::Rs256)],
+            },
+        );
+        let error = tm
+            .issue_access_token_with_roles_and_deadline(
+                &test_user(),
+                &test_client(),
+                &test_realm(),
+                &["openid".to_string()],
+                &SessionId::new("s1").unwrap(),
+                None,
+                None,
+                None,
+                Timestamp::now().timestamp(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, IssuerdError::InvalidGrant));
     }
 
     #[tokio::test]

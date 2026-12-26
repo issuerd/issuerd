@@ -142,6 +142,28 @@ async fn set_exchange_flag(
         .unwrap();
 }
 
+async fn set_access_token_lifespan(harness: &TestHarness, realm: &str, seconds: u64) {
+    let realm_id = issuerd_core::RealmId::new(realm).unwrap();
+    let mut stored = harness.storage.get_realm(&realm_id).await.unwrap().unwrap();
+    stored.access_token_lifespan = issuerd_core::SecondsNonZero::new(seconds);
+    harness.storage.update_realm(&stored).await.unwrap();
+    harness
+        .cache
+        .delete(&issuerd_cluster::cache_keys::realm_by_name(realm))
+        .await
+        .unwrap();
+}
+
+fn assert_response_lifetime(json: &serde_json::Value, subject_token: &str) {
+    let subject = jwt_claims(subject_token);
+    let issued = jwt_claims(json["access_token"].as_str().unwrap());
+    assert!(issued["exp"].as_i64().unwrap() <= subject["exp"].as_i64().unwrap());
+    assert_eq!(
+        json["expires_in"].as_u64().unwrap() as i64,
+        issued["exp"].as_i64().unwrap() - issued["iat"].as_i64().unwrap()
+    );
+}
+
 /// Create the realm `impersonation` role and assign it to `user_id`.
 async fn grant_impersonation_role(
     harness: &TestHarness,
@@ -601,6 +623,42 @@ async fn delegation_and_unsupported_requested_type_are_rejected() {
     assert_eq!(body_json(resp).await["error"], "invalid_request");
 }
 
+#[tokio::test]
+async fn internal_and_repeated_exchange_never_extend_subject_lifetime() {
+    let harness = TestHarness::new().await;
+    harness.create_realm("ex-ttl").await;
+    let requesting = harness.create_client("ex-ttl", false).await;
+    let target = harness.create_client("ex-ttl", false).await;
+    set_exchange_flag(&harness, "ex-ttl", &target, true).await;
+    harness.create_user("ex-ttl", "alice", "Password123!").await;
+
+    set_access_token_lifespan(&harness, "ex-ttl", 30).await;
+    let subject =
+        password_grant_token(&harness, "ex-ttl", &requesting, "alice", "Password123!", "openid")
+            .await;
+
+    set_access_token_lifespan(&harness, "ex-ttl", 10).await;
+    let mut req = ExchangeRequest::new(&subject);
+    req.audience = Some(target.client_id.as_ref());
+    let resp = exchange(&harness, "ex-ttl", &requesting, &req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let first = body_json(resp).await;
+    assert_response_lifetime(&first, &subject);
+    let first_claims = jwt_claims(first["access_token"].as_str().unwrap());
+    assert_eq!(
+        first_claims["exp"].as_i64().unwrap() - first_claims["iat"].as_i64().unwrap(),
+        10
+    );
+
+    set_access_token_lifespan(&harness, "ex-ttl", 300).await;
+    let first_token = first["access_token"].as_str().unwrap().to_string();
+    let req = ExchangeRequest::new(&first_token);
+    let resp = exchange(&harness, "ex-ttl", &target, &req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let second = body_json(resp).await;
+    assert_response_lifetime(&second, &first_token);
+}
+
 // ---------------------------------------------------------------------------
 // Impersonation exchange
 // ---------------------------------------------------------------------------
@@ -687,6 +745,36 @@ async fn impersonation_exchange_mints_audited_token() {
             .any(|e| e["event_type"] == "login" && e["details"]["method"] == "impersonation"),
         "expected impersonation login event: {events:?}"
     );
+}
+
+#[tokio::test]
+async fn impersonation_exchange_is_capped_by_subject_lifetime() {
+    let harness = TestHarness::new().await;
+    harness.create_realm("ex-imp-ttl").await;
+    let client = harness.create_client("ex-imp-ttl", false).await;
+    let caller = harness.create_user("ex-imp-ttl", "carol-admin", "Password123!").await;
+    let target = harness.create_user("ex-imp-ttl", "victim", "Password123!").await;
+    let admin = harness.get_admin_token("master", "admin", "admin").await;
+    grant_impersonation_role(&harness, "ex-imp-ttl", &admin, &caller.id.0).await;
+
+    set_access_token_lifespan(&harness, "ex-imp-ttl", 30).await;
+    let subject = password_grant_token(
+        &harness,
+        "ex-imp-ttl",
+        &client,
+        "carol-admin",
+        "Password123!",
+        "openid",
+    )
+    .await;
+    set_access_token_lifespan(&harness, "ex-imp-ttl", 300).await;
+
+    let mut req = ExchangeRequest::new(&subject);
+    req.requested_subject = Some(&target.id.0);
+    let resp = exchange(&harness, "ex-imp-ttl", &client, &req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_response_lifetime(&json, &subject);
 }
 
 #[tokio::test]

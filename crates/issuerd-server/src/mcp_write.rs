@@ -59,6 +59,7 @@ pub async fn write(
                 client_roles: None,
                 groups: None,
                 required_actions: args.required_actions,
+                federated_identities: None,
             };
             let (_, Json(created)) = issuerd_admin_api::users::create_user(
                 axum::extract::State(state.clone()),

@@ -159,6 +159,7 @@ pub async fn discovery_handler(
                     GrantType::RefreshToken,
                     GrantType::ClientCredentials,
                 ];
+                discovery.authorization_grant_profiles_supported = None;
                 discovery.request_object_signing_alg_values_supported = vec![
                     issuerd_core::Algorithm::Es256,
                     issuerd_core::Algorithm::EdDsa,
@@ -3427,6 +3428,9 @@ pub(crate) struct TokenResponse {
     /// skipped everywhere else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) authorization_details: Option<Vec<serde_json::Value>>,
+    /// RFC 8707 resource granted to this access token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resource: Option<String>,
 }
 
 pub(crate) fn token_response(resp: TokenResponse) -> Response {
@@ -3810,10 +3814,13 @@ async fn token_handler_inner_with_certificate(
     if let Some(resource) = token_req.resource.as_deref() {
         if !matches!(
             token_req.grant_type,
-            GrantType::AuthorizationCode | GrantType::RefreshToken | GrantType::Ciba
+            GrantType::AuthorizationCode
+                | GrantType::RefreshToken
+                | GrantType::Ciba
+                | GrantType::JwtBearer
         ) {
             let e = IssuerdError::InvalidTarget(
-                "resource is only supported for authorization_code, refresh_token, and CIBA grants"
+                "resource is only supported for authorization_code, refresh_token, CIBA, and JWT bearer grants"
                     .into(),
             );
             return (StatusCode::BAD_REQUEST, Json(error_response(&e))).into_response();
@@ -4347,6 +4354,7 @@ async fn token_handler_inner_with_certificate(
                 issued_token_type: None,
                 // RFC 9396 §7: echo the details assigned to the access token.
                 authorization_details: authorization_details.clone(),
+                resource: None,
             };
 
             // Store mapping so we can revoke tokens if the code is reused.
@@ -4729,6 +4737,7 @@ async fn token_handler_inner_with_certificate(
                 scope: Some(scope.join(" ")),
                 issued_token_type: None,
                 authorization_details: None,
+                resource: None,
             };
 
             info!(realm = %realm_id, client_id = %client.log_label(), user_id = %user.id, grant_type = "password", "token issued");
@@ -5169,6 +5178,7 @@ async fn token_handler_inner_with_certificate(
                 issued_token_type: None,
                 // RFC 9396 §7: echo the details assigned to the access token.
                 authorization_details: authorization_details.clone(),
+                resource: None,
             };
 
             debug!(realm = %realm_id, client_id = %client.log_label(), user_id = %user.id, grant_type = "refresh_token", "token refreshed");
@@ -5314,6 +5324,7 @@ async fn token_handler_inner_with_certificate(
                 scope: Some(scope.join(" ")),
                 issued_token_type: None,
                 authorization_details: None,
+                resource: None,
             };
 
             debug!(realm = %realm_id, client_id = %client.log_label(), user_id = %token_user.id, grant_type = "client_credentials", "token issued");
@@ -5654,6 +5665,7 @@ async fn token_handler_inner_with_certificate(
                 scope: Some(scope.join(" ")),
                 issued_token_type: None,
                 authorization_details: None,
+                resource: None,
             };
 
             token_response(resp)
@@ -5668,6 +5680,18 @@ async fn token_handler_inner_with_certificate(
                 &ip,
                 dpop_jkt.as_deref(),
                 certificate_thumbprint.as_deref(),
+                bind_certificate_thumbprint.as_deref(),
+            )
+            .await
+        }
+        GrantType::JwtBearer => {
+            crate::routes::jwt_bearer::jwt_bearer_grant(
+                &state,
+                &realm,
+                &client,
+                &token_req,
+                &ip,
+                dpop_jkt.as_deref(),
                 bind_certificate_thumbprint.as_deref(),
             )
             .await
@@ -13477,8 +13501,8 @@ mod tests {
                 acr_values: vec![],
                 claims: Some(claims_json),
                 authorization_details: None,
-                dpop_jkt: None,
                 resource: None,
+                dpop_jkt: None,
             };
             state
                 .cache
@@ -14564,7 +14588,7 @@ mod tests {
     #[tokio::test]
     async fn unsupported_grant_type() {
         let state = setup_state().await;
-        let body = "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&client_id=admin-cli&assertion=dummy&assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_string();
+        let body = "grant_type=urn:example:unsupported&client_id=admin-cli&assertion=dummy&assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_string();
         let response = token_handler(
             State(state),
             axum::extract::Extension(ResolvedRealm(Some("master".to_string()))),
@@ -14579,7 +14603,7 @@ mod tests {
         assert_eq!(headers.get(axum::http::header::CACHE_CONTROL).unwrap(), "no-store");
         assert_eq!(headers.get(axum::http::header::PRAGMA).unwrap(), "no-cache");
         let json = extract_json(response).await;
-        assert_eq!(json["error"], "unsupported_grant_type");
+        assert_eq!(json["error"], "invalid_request");
     }
 
     #[tokio::test]

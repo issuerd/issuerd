@@ -12,6 +12,7 @@ pub mod events;
 pub mod federation;
 pub mod flows;
 pub mod i18n;
+pub mod id_jag;
 pub mod ids;
 pub mod mcp_step_up;
 pub mod models;
@@ -66,8 +67,9 @@ pub use models::{
 pub use pairwise::{validate_pairwise_subject_config, validate_sector_document};
 pub use password::{PasswordPolicyError, PasswordPolicyViolation};
 pub use provision::{
-    ProvisionClient, ProvisionConfig, ProvisionFlowConfig, ProvisionFlowStage, ProvisionGroup,
-    ProvisionIdentityProvider, ProvisionRealm, ProvisionRole, ProvisionUser, ProvisionWebhook,
+    ProvisionClient, ProvisionConfig, ProvisionFederatedIdentity, ProvisionFlowConfig,
+    ProvisionFlowStage, ProvisionGroup, ProvisionIdentityProvider, ProvisionRealm, ProvisionRole,
+    ProvisionUser, ProvisionWebhook,
 };
 pub use roles::{effective_group_roles, effective_user_roles, expand_composites, list_all_roles};
 pub use scope::{Scope, OFFLINE_ACCESS_SCOPE};

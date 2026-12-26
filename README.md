@@ -47,6 +47,7 @@ Bearer tokens and broad admin credentials are a poor fit for agents that read un
 - **DPoP (RFC 9449):** access tokens can be bound to the holder's key, with method/URL-bound, short-lived proofs and distributed replay protection.
 - **Token exchange (RFC 8693):** each downstream call can receive a fresh audience-narrowed, scope-attenuated token. Scope can only shrink, and DPoP binding survives the exchange.
 - **CIBA step-up:** a strict action requires a fresh human decision for an exact operation, followed by a short-lived, single-purpose token. No standing high-privilege agent credential is needed.
+- **ID-JAG receiver preview:** trusted enterprise assertions resolve prelinked users and exact MCP resources with single-use replay, bounded transient sessions, and DPoP/mTLS sender constraining through the official TypeScript SDK.
 
 | MCP scenario: attenuated, sender-constrained tool calls | CIBA scenario: human step-up approval |
 |---|---|
@@ -58,6 +59,10 @@ Bearer tokens and broad admin credentials are a poor fit for agents that read un
 Issuerd also exposes a realm-scoped MCP server with **71 curated administration and self-service tools plus three redacted resources**. Reads and reversible writes stay within explicit scopes and roles. Strict operations bind fresh approval to canonical `tool + arguments` and expected state; changed arguments fail, and exact retries reconcile the recorded result without a second mutation.
 
 Guides: [MCP server](docs/mcp-server.md) · [Exact-operation approval](docs/mcp-exact-operation-approval.md) · [Official-SDK acceptance example](examples/mcp-admin/) · [External DPoP/token-exchange demo](docs/agentic-iam-mcp.md)
+
+### ID-JAG receiver preview
+
+The opt-in receiver for MCP Enterprise-Managed Authorization `2026-07-28` accepts typed `draft-ietf-oauth-identity-assertion-authz-grant-04` assertions from explicitly configured OIDC providers. Confidential-client policy, prelinked subjects, single-use replay, exact canonical resource, generic no-resource and canonical-MCP lanes, bounded transient sessions, DPoP/mTLS confirmation, and two-node PostgreSQL/Redis evidence are included. This is a receiver preview, with no ID-JAG issuer, generic Cross-App Access, production-readiness, or certification claim. See [configuration and acceptance](examples/mcp-admin/ID_JAG.md).
 
 ## SPIFFE workload identity (preview)
 
@@ -207,7 +212,7 @@ The same operational guides are published at **[issuerd.org](https://issuerd.org
 
 ## Project scope
 
-Deliberately not implemented for now: SAML 2.0, UMA/Authorization Services, FGAP, Organizations, and CIBA ping/push modes. Opt-in FAPI 2.0 Security Profile and Message Signing behavior is implemented; the generic six-plan self-hosted conformance matrix passes with zero unexpected failures or warnings on suite `release-v5.3.4`. This is engineering evidence, not OIDF FAPI certification. Do not infer support from a generic OIDC/OAuth2 label; the discovery document and documentation describe the actual surface.
+Deliberately not implemented for now: SAML 2.0, UMA/Authorization Services, FGAP, Organizations, and CIBA ping/push modes. Opt-in FAPI 2.0 Security Profile and Message Signing behavior is implemented; the generic six-plan self-hosted conformance matrix passes with zero unexpected failures or warnings on suite `release-v5.3.6`. This is engineering evidence, not OIDF FAPI certification. Do not infer support from a generic OIDC/OAuth2 label; the discovery document and documentation describe the actual surface.
 
 ## Contributing, security, and license
 

@@ -12,11 +12,13 @@ pub mod dpop;
 pub mod es512;
 pub mod external;
 pub mod hash;
+pub mod id_jag;
 pub mod introspection;
 pub mod jwt;
 pub mod pairwise;
 pub mod request_object;
 pub mod spiffe;
+mod strict_json;
 pub mod token_manager;
 
 pub use action_tokens::{action_token_claims, issue_action_token, verify_action_token};

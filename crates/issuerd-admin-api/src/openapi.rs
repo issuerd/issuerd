@@ -64,6 +64,9 @@ impl utoipa::Modify for SecurityAddon {
         crate::users::delete_user,
         crate::users::get_user_sessions,
         crate::users::reset_password,
+        crate::users::list_federated_identities,
+        crate::users::add_federated_identity,
+        crate::users::remove_federated_identity,
         crate::credentials::list_user_credentials,
         crate::credentials::update_credential_label,
         crate::credentials::delete_credential,
@@ -269,6 +272,7 @@ impl utoipa::Modify for SecurityAddon {
     components(schemas(
         crate::dto::RealmRepresentation,
         crate::dto::UserRepresentation,
+        crate::dto::FederatedIdentityRepresentation,
         crate::dto::CredentialRepresentation,
         crate::dto::UpdateCredentialLabelRequest,
         crate::dto::ImpersonationResponse,
