@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-EXPECTED_TAG=release-v5.3.4
+EXPECTED_TAG=release-v5.3.6
 SUITE_DIR="${1:?usage: check-suite-version.sh <conformance-suite-directory>}"
 if command -v cygpath >/dev/null 2>&1; then
     # Git for Windows needs a native path when the caller disables MSYS conversion.
