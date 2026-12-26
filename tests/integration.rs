@@ -59,6 +59,8 @@ mod identity_brokering;
 mod implicit_hybrid;
 #[path = "integration/jar_jarm_form_post.rs"]
 mod jar_jarm_form_post;
+#[path = "integration/jwt_bearer.rs"]
+mod jwt_bearer;
 #[path = "integration/jwt_client_auth.rs"]
 mod jwt_client_auth;
 #[path = "integration/key_encryption.rs"]

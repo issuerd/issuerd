@@ -48,6 +48,7 @@ fn realm_hash(realm: &Realm) -> u64 {
 fn capability_fingerprint(state: &ServerState) -> u64 {
     let mut bytes = vec![u8::from(state.config.spiffe.enabled)];
     bytes.extend_from_slice(&serde_json::to_vec(&state.config.tls).unwrap_or_default());
+    bytes.extend_from_slice(b"id-jag-v1");
     truncated_sha256(&bytes)
 }
 
@@ -205,6 +206,29 @@ mod tests {
         let mut different_port = enabled.as_ref().clone();
         different_port.config.tls.as_mut().unwrap().mtls_alias.as_mut().unwrap().port = 9444;
         assert!(read(&Arc::new(different_port), &realm, 0).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn pre_id_jag_capability_body_is_rejected() {
+        let (state, realm) = setup().await;
+        let mut legacy_capabilities = vec![u8::from(state.config.spiffe.enabled)];
+        legacy_capabilities
+            .extend_from_slice(&serde_json::to_vec(&state.config.tls).unwrap_or_default());
+        let legacy_fingerprint = truncated_sha256(&legacy_capabilities);
+        let mut legacy = Vec::new();
+        legacy.extend_from_slice(&realm_hash(&realm).to_be_bytes());
+        legacy.extend_from_slice(&0_u64.to_be_bytes());
+        legacy.extend_from_slice(&legacy_fingerprint.to_be_bytes());
+        legacy.extend_from_slice(b"previous metadata");
+        state
+            .cache
+            .set(&cache_keys::discovery_response(realm.name.as_str()), legacy, None)
+            .await
+            .unwrap();
+        assert!(read(&state, &realm, 0).await.is_none());
+
+        write(&state, &realm, 0, b"ID-JAG metadata").await;
+        assert_eq!(read(&state, &realm, 0).await.unwrap(), b"ID-JAG metadata");
     }
 
     #[tokio::test]

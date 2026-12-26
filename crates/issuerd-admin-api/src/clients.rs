@@ -234,6 +234,10 @@ pub async fn create_client(
     ensure_client_id_available(&state.storage, &realm_id, &client.client_id, None).await?;
     client.realm_id = realm_id.clone();
     crate::spiffe::validate_client(&state, &realm_id, &client, None).await?;
+    if issuerd_core::id_jag::client_provider_alias(&client)?.is_some() {
+        require_roles(&auth, &["manage-realm"])?;
+    }
+    crate::id_jag::validate_client(&state, &realm_id, &client).await?;
     // OIDC Core §8.1: pairwise clients must resolve to an
     // unambiguous sector; a configured `sector_identifier_uri` is fetched
     // and validated against the registered redirect URIs.
@@ -363,12 +367,21 @@ pub async fn update_client(
             }
         }
     }
+    for key in [
+        issuerd_core::id_jag::CLIENT_GRANT_ENABLED_ATTRIBUTE,
+        issuerd_core::id_jag::CLIENT_GRANT_IDP_ATTRIBUTE,
+    ] {
+        if existing.attributes.get(key) != updated.attributes.get(key) {
+            require_roles(&auth, &["manage-realm"])?;
+        }
+    }
     // Scope mappings live behind the `/scope-mappings` sub-resources and are
     // not part of the representation — preserve them across client updates.
     updated.scope_mappings = existing.scope_mappings.clone();
     ensure_client_id_available(&state.storage, &realm_id, &updated.client_id, Some(&updated.id))
         .await?;
     crate::spiffe::validate_client(&state, &realm_id, &updated, Some(&updated.id)).await?;
+    crate::id_jag::validate_client(&state, &realm_id, &updated).await?;
     // OIDC Core §8.1: re-validate the pairwise configuration —
     // redirect URIs may have changed under an existing sector setup.
     issuerd_core::pairwise::validate_pairwise_subject_config(

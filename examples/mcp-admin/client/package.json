@@ -16,7 +16,8 @@
     "test": "npm run build && node --test dist/test/*.test.js",
     "setup": "node dist/src/setup.js",
     "start": "node dist/src/cli.js",
-    "step-up": "node dist/src/step-up.js"
+    "step-up": "node dist/src/step-up.js",
+    "id-jag": "node dist/src/id-jag-acceptance.js"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0"

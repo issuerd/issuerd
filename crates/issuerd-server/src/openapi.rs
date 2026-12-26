@@ -45,9 +45,20 @@ pub struct TokenEndpointForm {
     pub code: Option<String>,
     pub redirect_uri: Option<String>,
     pub client_id: Option<String>,
+    pub client_secret: Option<String>,
     pub code_verifier: Option<String>,
     pub refresh_token: Option<String>,
     pub scope: Option<String>,
+    /// Compact ID-JAG presented with `grant_type=jwt-bearer`.
+    pub assertion: Option<String>,
+    /// Optional legacy assertion type; it is not required for ID-JAG.
+    pub assertion_type: Option<String>,
+    /// Optional RFC 8707 resource restatement. ID-JAG accepts only one exact
+    /// canonical MCP resource, never an array or a resource for another realm.
+    pub resource: Option<String>,
+    /// RFC 9449 authorization-code DPoP binding. Signed ID-JAG `cnf.jkt`
+    /// continuity is checked against the proof header instead of this field.
+    pub dpop_jkt: Option<String>,
     /// Second-factor OTP code for the password grant (Keycloak direct-grant
     /// parity): required when the user has OTP credentials enrolled.
     pub totp: Option<String>,

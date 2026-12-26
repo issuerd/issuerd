@@ -219,6 +219,7 @@ impl ProvisionConfig {
                 realm_roles: vec!["admin".to_string(), "user".to_string()],
                 groups: vec!["developers".to_string()],
                 attributes: user_attrs,
+                federated_identities: vec![],
             }],
             identity_providers: vec![
                 ProvisionIdentityProvider {
@@ -433,6 +434,14 @@ pub struct ProvisionClient {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProvisionFederatedIdentity {
+    pub provider: String,
+    pub external_subject: String,
+    #[serde(default)]
+    pub external_username: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProvisionUser {
     pub realm: String,
     pub username: String,
@@ -455,6 +464,9 @@ pub struct ProvisionUser {
     pub groups: Vec<String>,
     #[serde(default)]
     pub attributes: HashMap<String, Vec<String>>,
+    /// Prelinked external identities used by brokering and ID-JAG.
+    #[serde(default)]
+    pub federated_identities: Vec<ProvisionFederatedIdentity>,
 }
 
 // ---------------------------------------------------------------------------

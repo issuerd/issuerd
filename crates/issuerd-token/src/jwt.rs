@@ -40,6 +40,13 @@ pub struct AccessToken {
     pub claims: AccessTokenClaims,
 }
 
+impl AccessToken {
+    /// Token lifetime at issuance in whole seconds.
+    pub fn expires_in(&self) -> u64 {
+        u64::try_from(self.claims.exp.saturating_sub(self.claims.iat)).unwrap_or(0)
+    }
+}
+
 /// ID token wrapper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdToken {

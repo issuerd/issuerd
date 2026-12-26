@@ -12,10 +12,10 @@ use issuerd_core::{
     validate_webhook_filters, validate_webhook_url, Alias, Client, ClientAuthenticatorType,
     ClientId, ClientIdentifier, ClientProtocol, Credential, CredentialId, CredentialType,
     DisplayName, Email, FlowConfig, FlowStage, FlowStageId, Group, GroupId, GroupName, GroupPath,
-    IdentityProviderConfig, IdentityProviderId, PasswordPolicy, ProvisionClient, ProvisionConfig,
-    Realm, RealmId, RealmName, RedirectUri, Requirement, Role, RoleId, RoleName, Scope,
-    SecondsNonZero, SslRequired, Storage, User, UserId, Username, WebOrigin, WebhookSecret,
-    WebhookSubscription,
+    IdentityProviderConfig, IdentityProviderId, IdentityProviderLink, PasswordPolicy,
+    ProvisionClient, ProvisionConfig, Realm, RealmId, RealmName, RedirectUri, Requirement, Role,
+    RoleId, RoleName, Scope, SecondsNonZero, SslRequired, Storage, User, UserId, Username,
+    WebOrigin, WebhookSecret, WebhookSubscription,
 };
 use tracing::{info, warn};
 
@@ -115,6 +115,8 @@ impl Provisioner {
             self.apply_groups(storage).await?;
             self.apply_users(storage).await?;
             self.apply_identity_providers(storage).await?;
+            self.validate_id_jag_configuration(storage).await?;
+            self.apply_federated_identities(storage).await?;
             self.validate_spiffe_configuration(storage, spiffe_max_assertion_lifetime_secs, cache)
                 .await?;
             self.apply_webhooks(storage).await?;
@@ -701,6 +703,153 @@ impl Provisioner {
         Ok(())
     }
 
+    async fn validate_id_jag_configuration(
+        &self,
+        storage: &dyn Storage,
+    ) -> Result<(), issuerd_core::IssuerdError> {
+        for provisioned in &self.config.clients {
+            let realm_id = self.resolve_realm_id(storage, &provisioned.realm).await?;
+            let identifier = ClientIdentifier::new(&provisioned.client_id).map_err(|error| {
+                issuerd_core::IssuerdError::InvalidRequest(format!(
+                    "invalid ID-JAG client identifier: {error}"
+                ))
+            })?;
+            let client = storage
+                .get_client_by_client_id(&realm_id, &identifier)
+                .await?
+                .ok_or_else(|| {
+                    issuerd_core::IssuerdError::InvalidRequest(format!(
+                        "ID-JAG client '{}' was not provisioned",
+                        provisioned.client_id
+                    ))
+                })?;
+            let Some(alias) = issuerd_core::id_jag::client_provider_alias(&client)? else {
+                continue;
+            };
+            let idp = storage
+                .get_identity_provider_by_alias(&realm_id, alias.as_str())
+                .await?
+                .ok_or_else(|| {
+                    issuerd_core::IssuerdError::InvalidRequest(format!(
+                        "ID-JAG provider alias '{}' does not exist",
+                        alias
+                    ))
+                })?;
+            if !idp.enabled {
+                return Err(issuerd_core::IssuerdError::InvalidRequest(format!(
+                    "ID-JAG provider alias '{alias}' is disabled"
+                )));
+            }
+            issuerd_core::id_jag::provider_policy(&idp)?;
+        }
+        for provisioned in &self.config.identity_providers {
+            let realm_id = self.resolve_realm_id(storage, &provisioned.realm).await?;
+            if let Some(idp) =
+                storage.get_identity_provider_by_alias(&realm_id, &provisioned.alias).await?
+            {
+                issuerd_core::id_jag::provider_policy(&idp)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_federated_identities(
+        &self,
+        storage: &dyn Storage,
+    ) -> Result<(), issuerd_core::IssuerdError> {
+        let mut planned = Vec::new();
+        let mut subject_keys = std::collections::HashSet::new();
+        let mut user_provider_keys = std::collections::HashSet::new();
+        for provisioned in &self.config.users {
+            if provisioned.federated_identities.is_empty() {
+                continue;
+            }
+            let realm_id = self.resolve_realm_id(storage, &provisioned.realm).await?;
+            let user = storage
+                .get_user_by_username(&realm_id, &provisioned.username)
+                .await?
+                .ok_or_else(|| {
+                    issuerd_core::IssuerdError::InvalidRequest(format!(
+                        "user '{}' was not provisioned",
+                        provisioned.username
+                    ))
+                })?;
+            for identity in &provisioned.federated_identities {
+                if identity.external_subject.trim().is_empty()
+                    || identity.external_subject.len() > 2048
+                    || identity.external_subject.chars().any(char::is_control)
+                    || identity
+                        .external_username
+                        .as_ref()
+                        .is_some_and(|value| value.chars().any(char::is_control))
+                {
+                    return Err(issuerd_core::IssuerdError::InvalidRequest(
+                        "invalid federated identity in provision config".into(),
+                    ));
+                }
+                let idp = storage
+                    .get_identity_provider_by_alias(&realm_id, &identity.provider)
+                    .await?
+                    .ok_or_else(|| {
+                        issuerd_core::IssuerdError::InvalidRequest(format!(
+                            "identity provider '{}' does not exist",
+                            identity.provider
+                        ))
+                    })?;
+                if !idp.enabled {
+                    return Err(issuerd_core::IssuerdError::InvalidRequest(format!(
+                        "identity provider '{}' is disabled",
+                        identity.provider
+                    )));
+                }
+                if storage
+                    .get_identity_provider_link_for_user(&realm_id, &user.id, &identity.provider)
+                    .await?
+                    .is_some()
+                {
+                    continue;
+                }
+                if storage
+                    .get_identity_provider_link(
+                        &realm_id,
+                        &identity.provider,
+                        &identity.external_subject,
+                    )
+                    .await?
+                    .is_some()
+                {
+                    return Err(issuerd_core::IssuerdError::Conflict);
+                }
+                if !subject_keys.insert((
+                    realm_id.clone(),
+                    identity.provider.clone(),
+                    identity.external_subject.clone(),
+                )) || !user_provider_keys.insert((
+                    realm_id.clone(),
+                    user.id.clone(),
+                    identity.provider.clone(),
+                )) {
+                    return Err(issuerd_core::IssuerdError::Conflict);
+                }
+                planned.push((
+                    realm_id.clone(),
+                    IdentityProviderLink {
+                        user_id: user.id.clone(),
+                        provider_alias: identity.provider.clone(),
+                        external_subject: identity.external_subject.clone(),
+                        external_username: identity.external_username.clone(),
+                        stored_refresh_token: None,
+                        created_at: issuerd_core::Timestamp::now(),
+                    },
+                ));
+            }
+        }
+        for (realm_id, link) in planned {
+            storage.create_identity_provider_link(&realm_id, &link).await?;
+        }
+        Ok(())
+    }
+
     async fn validate_spiffe_configuration(
         &self,
         storage: &dyn Storage,
@@ -1237,6 +1386,7 @@ mod tests {
                 realm_roles: vec!["admin".to_string()],
                 groups: vec!["developers".to_string()],
                 attributes: HashMap::new(),
+                federated_identities: vec![],
             }],
             identity_providers: vec![ProvisionIdentityProvider {
                 realm: "testrealm".to_string(),
@@ -1549,6 +1699,75 @@ mod tests {
         assert!(flow.top_level);
         assert_eq!(flow.stages.len(), 1);
         assert_eq!(flow.stages[0].authenticator.as_str(), "auth-cookie");
+    }
+
+    #[tokio::test]
+    async fn id_jag_provisioning_creates_prelinked_identity() {
+        let storage = InMemoryStorage::new();
+        let mut config = sample_config();
+        config.identity_providers.clear();
+        config.identity_providers.push(ProvisionIdentityProvider {
+            realm: "testrealm".into(),
+            alias: "enterprise".into(),
+            provider_id: "oidc".into(),
+            enabled: true,
+            config: HashMap::from([
+                ("issuer".into(), "https://idp.example".into()),
+                (issuerd_core::id_jag::IDP_GRANT_ENABLED_CONFIG.into(), "true".into()),
+            ]),
+            mappers: vec![],
+        });
+        config.clients[0]
+            .attributes
+            .insert(issuerd_core::id_jag::CLIENT_GRANT_ENABLED_ATTRIBUTE.into(), "true".into());
+        config.clients[0]
+            .attributes
+            .insert(issuerd_core::id_jag::CLIENT_GRANT_IDP_ATTRIBUTE.into(), "enterprise".into());
+        config.users[0].federated_identities = vec![issuerd_core::ProvisionFederatedIdentity {
+            provider: "enterprise".into(),
+            external_subject: "external-subject".into(),
+            external_username: Some("alice".into()),
+        }];
+        Provisioner {
+            config: config.clone(),
+        }
+        .apply_once(&storage, "http://localhost:8080")
+        .await
+        .unwrap();
+        Provisioner { config }
+            .apply_once(&storage, "http://localhost:8080")
+            .await
+            .unwrap();
+
+        let realm = storage.get_realm_by_name("testrealm").await.unwrap().unwrap();
+        let user = storage.get_user_by_username(&realm.id, "alice").await.unwrap().unwrap();
+        let link = storage
+            .get_identity_provider_link_for_user(&realm.id, &user.id, "enterprise")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.external_subject, "external-subject");
+        assert_eq!(link.external_username.as_deref(), Some("alice"));
+        assert_eq!(link.stored_refresh_token, None);
+    }
+
+    #[tokio::test]
+    async fn id_jag_provisioning_rejects_missing_provider_alias() {
+        let storage = InMemoryStorage::new();
+        let mut config = sample_config();
+        config.identity_providers.clear();
+        config.clients[0]
+            .attributes
+            .insert(issuerd_core::id_jag::CLIENT_GRANT_ENABLED_ATTRIBUTE.into(), "true".into());
+        config.clients[0]
+            .attributes
+            .insert(issuerd_core::id_jag::CLIENT_GRANT_IDP_ATTRIBUTE.into(), "missing".into());
+        let error = Provisioner { config }
+            .apply_once(&storage, "http://localhost:8080")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("does not exist"));
+        assert!(storage.get_provision_marker("default").await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1909,6 +2128,7 @@ mod tests {
                 realm_roles: vec![],
                 groups: vec![],
                 attributes: HashMap::new(),
+                federated_identities: vec![],
             }],
             identity_providers: vec![],
             webhooks: vec![],

@@ -1,7 +1,8 @@
 {
   "description": "Issuerd Dynamic OP test (dynamic registration)",
   "server": {
-    "discoveryUrl": "https://op.conformance.test:8443/realms/conformance/.well-known/openid-configuration"
+    "discoveryUrl": "https://op.conformance.test:8443/realms/conformance/.well-known/openid-configuration",
+    "allow_unexpected_metadata_fields": ["authorization_grant_profiles_supported"]
   },
   "client": {
     "client_name": "issuerd-dynamic",

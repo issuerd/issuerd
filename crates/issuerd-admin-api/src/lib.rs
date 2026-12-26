@@ -26,6 +26,7 @@ pub mod events;
 pub mod federation;
 pub mod flows;
 pub mod groups;
+pub mod id_jag;
 pub mod idp;
 pub mod import_export;
 pub mod initial_access;

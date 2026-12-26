@@ -43,6 +43,26 @@ The unit suite covers exact RFC 9207 issuer and state validation on success and
 error callbacks, redirect validation and the native loopback-port exception,
 and issuer separation for registration/discovery/PKCE/state/token storage.
 
+## ID-JAG receiver preview
+
+See [ID-JAG receiver preview](ID_JAG.md) for trust configuration, prelinked
+subjects, protocol limits, and the draft `-04`/`-06` boundary. The additional
+runners exercise stock SDK Bearer, inherited-preparation strict DPoP, negative
+lifecycle outcomes, and two-node replay/revocation with shared
+PostgreSQL/Redis `noeviction`:
+
+```bash
+./examples/mcp-admin/scripts/e2e-id-jag-local.sh
+./examples/mcp-admin/scripts/e2e-id-jag-compose.sh
+python tests/id-jag-interop/run.py
+```
+
+Because `require_dpop` is server-wide, local profiles use separate loopback
+daemons. Compose uses a dedicated HTTPS synthetic IdP service, two Issuerd
+nodes, and a test-only routing header that does not change the canonical URL or
+proof target. Sanitized evidence is written under ignored `.runtime/`; the CI
+sanitizer rejects token/assertion/private-key material before upload.
+
 ## Real local acceptance run
 
 From the repository root:

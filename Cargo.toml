@@ -97,9 +97,10 @@ jsonwebtoken = { workspace = true }
 testcontainers = { workspace = true }
 rcgen = { workspace = true }
 axum-server = { workspace = true }
+x509-parser = "0.18.1"
 
 [workspace.package]
-version = "0.4.2"
+version = "0.5.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/issuerd/issuerd"
@@ -129,7 +130,7 @@ schemars = "1.0"
 
 # Model Context Protocol SDK (features are selected by each consumer)
 # 3.9 bounds Streamable HTTP client response bodies (RUSTSEC-2026-0462).
-rmcp = { version = "~3.15.0", default-features = false }
+rmcp = { version = "~3.17.0", default-features = false }
 
 # Crypto
 ring = "0.17"
@@ -183,7 +184,7 @@ rstest = "0.29"
 proptest = "1.5"
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "gzip"] }
 
-testcontainers = "0.28"
+testcontainers = "0.29"
 tempfile = "3.27"
 
 # Error handling
@@ -261,16 +262,16 @@ openssl = "0.10"
 webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
 
 # Internal crates (version pinned to workspace; version required for crates.io publish)
-issuerd-core = { path = "crates/issuerd-core", version = "0.4.2" }
-issuerd-protocol = { path = "crates/issuerd-protocol", version = "0.4.2" }
-issuerd-auth-flow = { path = "crates/issuerd-auth-flow", version = "0.4.2" }
-issuerd-token = { path = "crates/issuerd-token", version = "0.4.2" }
-issuerd-storage = { path = "crates/issuerd-storage", version = "0.4.2" }
-issuerd-federation = { path = "crates/issuerd-federation", version = "0.4.2" }
-issuerd-admin-api = { path = "crates/issuerd-admin-api", version = "0.4.2" }
-issuerd-cluster = { path = "crates/issuerd-cluster", version = "0.4.2" }
-issuerd-mcp = { path = "crates/issuerd-mcp", version = "0.4.2" }
-issuerd-server = { path = "crates/issuerd-server", version = "0.4.2" }
+issuerd-core = { path = "crates/issuerd-core", version = "0.5.0" }
+issuerd-protocol = { path = "crates/issuerd-protocol", version = "0.5.0" }
+issuerd-auth-flow = { path = "crates/issuerd-auth-flow", version = "0.5.0" }
+issuerd-token = { path = "crates/issuerd-token", version = "0.5.0" }
+issuerd-storage = { path = "crates/issuerd-storage", version = "0.5.0" }
+issuerd-federation = { path = "crates/issuerd-federation", version = "0.5.0" }
+issuerd-admin-api = { path = "crates/issuerd-admin-api", version = "0.5.0" }
+issuerd-cluster = { path = "crates/issuerd-cluster", version = "0.5.0" }
+issuerd-mcp = { path = "crates/issuerd-mcp", version = "0.5.0" }
+issuerd-server = { path = "crates/issuerd-server", version = "0.5.0" }
 
 [profile.release]
 # Strip the symbol table from the release binary: production images ship

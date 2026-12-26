@@ -20,6 +20,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Dependency maintenance.** Update `rmcp` 3.17.0, `redis` 1.8.5, `testcontainers` 0.29.2, `rcgen` 0.14.12, web ESLint/TypeScript-ESLint/Radix/Lucide/React Query Devtools, Agentic MCP Python fixtures (`mcp` 2.4.1, FastAPI 0.168.4, Starlette 1.11.2, Uvicorn 0.58.0, python-multipart 0.0.37), and conformance `pyparsing` 3.3.4. Pin the mTLS test client fixture to P256 explicitly after rcgen changed its default key algorithm.
+
+## [0.5.0] - 2026-12-25
+
+### Added
+
+- **Prelinked external identities.** Add Admin REST, declarative provisioning, and partial import/export for identity-provider links without exposing stored tokens. Shared ID-JAG policy validates confidential-client/provider bindings and trusted OIDC settings across these onboarding paths.
+- **ID-JAG receiver preview for MCP Enterprise-Managed Authorization 2026-07-28.** Accept typed `draft-ietf-oauth-identity-assertion-authz-grant-04` assertions from explicitly configured OIDC providers for prelinked local users, with confidential-client trust, exact canonical resource binding, single-use replay protection, bounded transient-session tokens, DPoP/mTLS sender constraining, generic no-resource and canonical-MCP lanes, safe audit, and truthful discovery. Official TypeScript SDK Bearer and strict DPoP acceptance includes negative lifecycle cases and two-node PostgreSQL/Redis replay checks. This is a receiver preview only, with no ID-JAG issuer, generic Cross-App Access, production-readiness, or certification claim.
+
+### Security
+
+- **Token Exchange authority lifetime.** Exchanged access tokens, including impersonation and repeated exchanges, now expire no later than their subject token. A shorter realm token TTL still applies, and the response `expires_in` matches the issued token's actual lifetime.
+
 ## [0.4.2] - 2026-12-21
 
 ### Security

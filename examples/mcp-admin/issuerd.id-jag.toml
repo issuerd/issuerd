@@ -1,0 +1,20 @@
+bind = "127.0.0.1"
+port = 18120
+issuer_url = "http://127.0.0.1:18120"
+bootstrap_admin_password = "admin"
+
+[web_ui]
+enabled = false
+
+[logging]
+format = "pretty"
+level = "info"
+
+[mcp]
+enabled = true
+
+[dpop.nonce]
+mode = "required"
+
+[outbound_http]
+allow_private_identity_providers = true

@@ -877,6 +877,64 @@ pub(crate) async fn resolve_idp_endpoints(
     })
 }
 
+/// Resolve only the JWKS endpoint needed by ID-JAG, without requiring the
+/// browser authorization/token endpoints used by interactive brokering.
+pub(crate) async fn resolve_id_jag_jwks_url(
+    state: &ServerState,
+    realm_id: &RealmId,
+    idp: &IdentityProviderConfig,
+) -> Result<String, IssuerdError> {
+    let settings = BrokerIdpSettings::new(idp);
+    if let Some(url) = settings.jwks_url() {
+        return Ok(url.to_string());
+    }
+    if !settings.use_discovery() {
+        return Err(IssuerdError::InvalidRequest(
+            "ID-JAG provider requires discovery or an explicit JWKS URL".into(),
+        ));
+    }
+    let issuer = settings
+        .issuer()
+        .ok_or_else(|| IssuerdError::InvalidRequest("IdP config missing issuer".to_string()))?;
+    let cache_key = discovery_cache_key(realm_id, idp.alias.as_ref());
+    let cached = state
+        .cache
+        .get(&cache_key)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|json| id_jag_discovery_jwks_uri(&json));
+    match cached {
+        Some(jwks_uri) => Ok(jwks_uri),
+        None => {
+            let url = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
+            let json = state.broker_client.get_json(&url).await?;
+            let jwks_uri = id_jag_discovery_jwks_uri(&json).ok_or_else(|| {
+                IssuerdError::InvalidRequest("IdP discovery has no JWKS URI".into())
+            })?;
+            if let Ok(bytes) = serde_json::to_vec(&json) {
+                let _ = state
+                    .cache
+                    .set(
+                        &cache_key,
+                        bytes,
+                        Some(std::time::Duration::from_secs(DISCOVERY_CACHE_TTL_SECS)),
+                    )
+                    .await;
+            }
+            Ok(jwks_uri)
+        }
+    }
+}
+
+fn id_jag_discovery_jwks_uri(json: &serde_json::Value) -> Option<String> {
+    json.get("jwks_uri")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 /// Fetch the IdP JWKS through the per-(realm, alias) cache. `force_refresh`
 /// bypasses the cached copy (used for a one-shot retry when the token's `kid`
 /// is unknown — the IdP may have rotated keys).
@@ -887,6 +945,17 @@ async fn fetch_jwks(
     jwks_url: &str,
     force_refresh: bool,
 ) -> Result<serde_json::Value, IssuerdError> {
+    fetch_jwks_validated(state, realm_id, alias, jwks_url, force_refresh, |_| Ok(())).await
+}
+
+async fn fetch_jwks_validated(
+    state: &ServerState,
+    realm_id: &RealmId,
+    alias: &str,
+    jwks_url: &str,
+    force_refresh: bool,
+    validate: impl Fn(&serde_json::Value) -> Result<(), IssuerdError>,
+) -> Result<serde_json::Value, IssuerdError> {
     let cache_key = jwks_cache_key(realm_id, alias);
     if !force_refresh {
         if let Ok(Some(bytes)) = state.cache.get(&cache_key).await {
@@ -896,6 +965,7 @@ async fn fetch_jwks(
         }
     }
     let json = state.broker_client.get_json(jwks_url).await?;
+    validate(&json)?;
     if let Ok(bytes) = serde_json::to_vec(&json) {
         let _ = state
             .cache
@@ -903,6 +973,44 @@ async fn fetch_jwks(
             .await;
     }
     Ok(json)
+}
+
+const ID_JAG_JWKS_REFRESH_COOLDOWN_SECS: u64 = 60;
+
+fn id_jag_refresh_cooldown_key(realm_id: &RealmId, alias: &str) -> String {
+    format!("id-jag:jwks-refresh:{}:{}", realm_id.0, alias)
+}
+
+/// Fetch ID-JAG keys with a distributed one-shot refresh cooldown.
+pub(crate) async fn fetch_id_jag_jwks(
+    state: &ServerState,
+    realm_id: &RealmId,
+    alias: &str,
+    jwks_url: &str,
+    force_refresh: bool,
+) -> Result<serde_json::Value, IssuerdError> {
+    if force_refresh {
+        let attempts = state
+            .cache
+            .increment(
+                &id_jag_refresh_cooldown_key(realm_id, alias),
+                Some(std::time::Duration::from_secs(ID_JAG_JWKS_REFRESH_COOLDOWN_SECS)),
+            )
+            .await
+            .map_err(|_| IssuerdError::TemporarilyUnavailable)?;
+        if attempts != 1 {
+            return Err(IssuerdError::InvalidGrant);
+        }
+    }
+    fetch_jwks_validated(
+        state,
+        realm_id,
+        alias,
+        jwks_url,
+        force_refresh,
+        issuerd_token::id_jag::validate_jwks_document,
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1144,76 @@ mod tests {
     #[tokio::test]
     async fn reqwest_client_builds() {
         assert!(ReqwestBrokerClient::new(&[], false, false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn id_jag_jwks_refresh_is_limited_to_one_attempt_per_cooldown() {
+        let mut state =
+            ServerState::from_config(&crate::config::ServerConfig::default()).await.unwrap();
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker
+            .expect_get_json()
+            .times(2)
+            .returning(|_| Ok(serde_json::json!({"keys": []})));
+        state.broker_client = std::sync::Arc::new(broker);
+        let realm = RealmId::new("master").unwrap();
+        let url = "https://idp.example/jwks";
+
+        fetch_id_jag_jwks(&state, &realm, "enterprise", url, false).await.unwrap();
+        fetch_id_jag_jwks(&state, &realm, "enterprise", url, true).await.unwrap();
+        let error = fetch_id_jag_jwks(&state, &realm, "enterprise", url, true).await.unwrap_err();
+        assert!(matches!(error, IssuerdError::InvalidGrant));
+    }
+
+    #[tokio::test]
+    async fn id_jag_discovery_requires_only_a_jwks_uri() {
+        let mut state =
+            ServerState::from_config(&crate::config::ServerConfig::default()).await.unwrap();
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker.expect_get_json().times(1).returning(|_| {
+            Ok(serde_json::json!({
+                "issuer": "https://idp.example",
+                "jwks_uri": "https://idp.example/jwks"
+            }))
+        });
+        state.broker_client = std::sync::Arc::new(broker);
+        let idp = IdentityProviderConfig {
+            id: issuerd_core::IdentityProviderId::new(issuerd_core::utils::generate_id()).unwrap(),
+            alias: issuerd_core::Alias::new("enterprise").unwrap(),
+            provider_id: issuerd_core::ProviderId::Oidc,
+            enabled: true,
+            config: std::collections::HashMap::from([
+                ("issuer".into(), "https://idp.example".into()),
+                ("useDiscovery".into(), "true".into()),
+            ]),
+        };
+        let realm = RealmId::new("master").unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                resolve_id_jag_jwks_url(&state, &realm, &idp).await.unwrap(),
+                "https://idp.example/jwks"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn id_jag_malformed_jwks_is_not_cached() {
+        let mut state =
+            ServerState::from_config(&crate::config::ServerConfig::default()).await.unwrap();
+        let mut broker = issuerd_core::MockBrokerClient::new();
+        broker
+            .expect_get_json()
+            .times(2)
+            .returning(|_| Ok(serde_json::json!({"keys": "not-an-array"})));
+        state.broker_client = std::sync::Arc::new(broker);
+        let realm = RealmId::new("master").unwrap();
+        for _ in 0..2 {
+            let error =
+                fetch_id_jag_jwks(&state, &realm, "enterprise", "https://idp.example/jwks", false)
+                    .await
+                    .unwrap_err();
+            assert!(matches!(error, IssuerdError::InvalidGrant));
+        }
     }
 
     #[tokio::test]

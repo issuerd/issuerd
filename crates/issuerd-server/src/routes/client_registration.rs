@@ -850,8 +850,10 @@ enum RegistrationPolicy {
 /// `request_uris` names URLs the authorization endpoint fetches (all
 /// SSRF-guarded fetches, but the open endpoint takes no caller-controlled
 /// fetch targets).
-const OPEN_REGISTRATION_STRIPPED_ATTRIBUTES: [&str; 8] = [
+const OPEN_REGISTRATION_STRIPPED_ATTRIBUTES: [&str; 10] = [
     issuerd_core::Client::ADMIN_API_ACCESS_ATTRIBUTE,
+    issuerd_core::id_jag::CLIENT_GRANT_ENABLED_ATTRIBUTE,
+    issuerd_core::id_jag::CLIENT_GRANT_IDP_ATTRIBUTE,
     crate::client_assertion::ATTR_JWKS_URL,
     crate::client_assertion::ATTR_USE_JWKS_URL,
     crate::client_assertion::ATTR_JWKS_STRING,
@@ -879,6 +881,8 @@ fn enforce_spiffe_registration_policy(rep: &mut ClientRepresentation) -> Result<
     }
     if let Some(attributes) = &mut rep.attributes {
         attributes.retain(|key, _| !key.starts_with("jwt.credential."));
+        attributes.remove(issuerd_core::id_jag::CLIENT_GRANT_ENABLED_ATTRIBUTE);
+        attributes.remove(issuerd_core::id_jag::CLIENT_GRANT_IDP_ATTRIBUTE);
     }
     Ok(())
 }
@@ -2264,6 +2268,24 @@ mod tests {
         );
         assert_eq!(attributes.get("custom").map(String::as_str), Some("kept"));
         assert_eq!(rep.service_accounts_enabled, Some(false));
+    }
+
+    #[test]
+    fn dynamic_registration_cannot_self_enable_id_jag() {
+        let mut rep: ClientRepresentation = serde_json::from_value(serde_json::json!({
+            "client_id": "policy-test",
+            "attributes": {
+                "oauth2.jwt.authorization.grant.enabled": "true",
+                "oauth2.jwt.authorization.grant.idp": "enterprise",
+                "custom": "kept"
+            }
+        }))
+        .unwrap();
+        enforce_spiffe_registration_policy(&mut rep).unwrap();
+        let attributes = rep.attributes.unwrap();
+        assert!(!attributes.contains_key("oauth2.jwt.authorization.grant.enabled"));
+        assert!(!attributes.contains_key("oauth2.jwt.authorization.grant.idp"));
+        assert_eq!(attributes.get("custom").map(String::as_str), Some("kept"));
     }
 
     #[test]

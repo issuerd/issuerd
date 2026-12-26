@@ -791,7 +791,9 @@ async fn import_idp(
         (None, _) => {
             // The conversion mints a fresh internal id.
             let idp: issuerd_core::IdentityProviderConfig = rep.try_into()?;
+            crate::id_jag::validate_provider(&idp)?;
             state.storage.create_identity_provider(realm_id, &idp).await?;
+            crate::id_jag::invalidate_broker_cache(state, realm_id, idp.alias.as_str()).await?;
             crate::spiffe::invalidate_provider(state, realm_id, &idp).await?;
             record(summary, ResourceType::IdentityProvider, name, ImportAction::Added);
         }
@@ -805,7 +807,9 @@ async fn import_idp(
             // Same preserve rule as `PUT /identity-provider/instances/{alias}`.
             let mut updated: issuerd_core::IdentityProviderConfig = rep.try_into()?;
             updated.id = existing.id.clone();
+            crate::id_jag::validate_provider(&updated)?;
             state.storage.update_identity_provider(realm_id, &updated).await?;
+            crate::id_jag::invalidate_broker_cache(state, realm_id, updated.alias.as_str()).await?;
             let cache_provider =
                 if existing.provider_id.as_str() == issuerd_core::spiffe::SPIFFE_PROVIDER_ID {
                     &existing
@@ -814,6 +818,142 @@ async fn import_idp(
                 };
             crate::spiffe::invalidate_provider(state, realm_id, cache_provider).await?;
             record(summary, ResourceType::IdentityProvider, name, ImportAction::Updated);
+        }
+    }
+    Ok(())
+}
+
+async fn prevalidate_federated_identities(
+    state: &Arc<AdminApiState>,
+    realm_id: &issuerd_core::RealmId,
+    body: &PartialImportRepresentation,
+    strategy: IfResourceExists,
+) -> Result<(), AdminApiError> {
+    let mut subject_keys = std::collections::HashSet::new();
+    let mut user_provider_keys = std::collections::HashSet::new();
+    for user in body.users.as_deref().unwrap_or_default() {
+        let Some(identities) = user.federated_identities.as_deref() else {
+            continue;
+        };
+        let existing_user = state.storage.get_user_by_username(realm_id, &user.username).await?;
+        if existing_user.is_some()
+            && matches!(strategy, IfResourceExists::Skip | IfResourceExists::Fail)
+        {
+            continue;
+        }
+        for identity in identities {
+            if identity.user_id.trim().is_empty()
+                || identity.user_id.len() > 2048
+                || identity.user_id.chars().any(char::is_control)
+                || identity
+                    .user_name
+                    .as_ref()
+                    .is_some_and(|value| value.chars().any(char::is_control))
+            {
+                return Err(AdminApiError::BadRequest("invalid federated identity".into()));
+            }
+            if !subject_keys.insert((identity.identity_provider.clone(), identity.user_id.clone()))
+                || !user_provider_keys
+                    .insert((user.username.clone(), identity.identity_provider.clone()))
+            {
+                return Err(AdminApiError::Conflict);
+            }
+            let stored_provider = state
+                .storage
+                .get_identity_provider_by_alias(realm_id, &identity.identity_provider)
+                .await?;
+            let imported_provider = body
+                .identity_providers
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .find(|provider| provider.alias.as_str() == identity.identity_provider);
+            let enabled = match (&stored_provider, imported_provider, strategy) {
+                (_, Some(provider), IfResourceExists::Overwrite) => {
+                    provider.enabled.unwrap_or(true)
+                }
+                (None, Some(provider), _) => provider.enabled.unwrap_or(true),
+                (Some(provider), _, _) => provider.enabled,
+                (None, None, _) => {
+                    return Err(AdminApiError::BadRequest(format!(
+                        "identity provider '{}' does not exist",
+                        identity.identity_provider
+                    )))
+                }
+            };
+            if !enabled {
+                return Err(AdminApiError::BadRequest("identity provider is disabled".into()));
+            }
+            if let Some(link) = state
+                .storage
+                .get_identity_provider_link(
+                    realm_id,
+                    &identity.identity_provider,
+                    &identity.user_id,
+                )
+                .await?
+            {
+                if existing_user.as_ref().is_none_or(|user| user.id != link.user_id) {
+                    return Err(AdminApiError::Conflict);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn apply_federated_identities(
+    state: &Arc<AdminApiState>,
+    realm_id: &issuerd_core::RealmId,
+    body: &PartialImportRepresentation,
+    strategy: IfResourceExists,
+    existing_usernames: &std::collections::HashSet<String>,
+) -> Result<(), AdminApiError> {
+    for imported in body.users.as_deref().unwrap_or_default() {
+        let Some(identities) = imported.federated_identities.as_deref() else {
+            continue;
+        };
+        let user = state
+            .storage
+            .get_user_by_username(realm_id, &imported.username)
+            .await?
+            .ok_or(AdminApiError::NotFound)?;
+        if matches!(strategy, IfResourceExists::Skip)
+            && existing_usernames.contains(&imported.username)
+        {
+            continue;
+        }
+        if matches!(strategy, IfResourceExists::Overwrite) {
+            for link in state.storage.list_identity_provider_links(realm_id, &user.id).await? {
+                state
+                    .storage
+                    .delete_identity_provider_link(realm_id, &user.id, &link.provider_alias)
+                    .await?;
+            }
+        }
+        for identity in identities {
+            let provider = state
+                .storage
+                .get_identity_provider_by_alias(realm_id, &identity.identity_provider)
+                .await?
+                .ok_or(AdminApiError::NotFound)?;
+            if !provider.enabled {
+                return Err(AdminApiError::BadRequest("identity provider is disabled".into()));
+            }
+            state
+                .storage
+                .create_identity_provider_link(
+                    realm_id,
+                    &issuerd_core::IdentityProviderLink {
+                        user_id: user.id.clone(),
+                        provider_alias: identity.identity_provider.clone(),
+                        external_subject: identity.user_id.clone(),
+                        external_username: identity.user_name.clone(),
+                        stored_refresh_token: None,
+                        created_at: issuerd_core::Timestamp::now(),
+                    },
+                )
+                .await?;
         }
     }
     Ok(())
@@ -858,6 +998,13 @@ pub async fn partial_import(
     validate_client_scope_document(&state, &realm_id, &body).await?;
     crate::migration::validate_references(&state, &realm_id, &body).await?;
     validate_credential_ids(&state, &realm_id, &body, strategy).await?;
+    prevalidate_federated_identities(&state, &realm_id, &body, strategy).await?;
+    let mut existing_usernames = std::collections::HashSet::new();
+    for user in body.users.as_deref().unwrap_or_default() {
+        if state.storage.get_user_by_username(&realm_id, &user.username).await?.is_some() {
+            existing_usernames.insert(user.username.clone());
+        }
+    }
     let prepared_users = body
         .users
         .as_deref()
@@ -926,6 +1073,23 @@ pub async fn partial_import(
     for rep in body.identity_providers.clone().unwrap_or_default() {
         import_idp(&state, &realm_id, strategy, rep, &mut summary).await?;
     }
+    let all_clients = state
+        .storage
+        .list_clients(
+            &realm_id,
+            &Pagination {
+                first: 0,
+                max: i32::MAX,
+            },
+        )
+        .await?;
+    for client in all_clients {
+        crate::id_jag::validate_client(&state, &realm_id, &client).await?;
+    }
+    for provider in state.storage.list_identity_providers(&realm_id).await? {
+        crate::id_jag::validate_provider(&provider)?;
+    }
+    apply_federated_identities(&state, &realm_id, &body, strategy, &existing_usernames).await?;
 
     issuerd_cluster::invalidate::bump_claims_epoch(state.cache.as_ref(), &realm_id).await;
 
@@ -986,13 +1150,19 @@ pub async fn export_realm(
     };
 
     // `From<User>` never populates credentials — no secret material.
-    let users = state
-        .storage
-        .list_users(&realm_id, "", &all)
-        .await?
-        .into_iter()
-        .map(UserRepresentation::from)
-        .collect();
+    let user_models = state.storage.list_users(&realm_id, "", &all).await?;
+    let mut users = Vec::with_capacity(user_models.len());
+    for user in user_models {
+        let links = state.storage.list_identity_provider_links(&realm_id, &user.id).await?;
+        let mut representation = UserRepresentation::from(user);
+        representation.federated_identities = Some(
+            links
+                .into_iter()
+                .map(crate::dto::FederatedIdentityRepresentation::from)
+                .collect(),
+        );
+        users.push(representation);
+    }
     let client_models = state.storage.list_clients(&realm_id, &all).await?;
     let mut client_roles: HashMap<String, Vec<RoleRepresentation>> = HashMap::new();
     for client in &client_models {
@@ -2796,6 +2966,65 @@ mod tests {
         assert!(parsed.users[0].credentials.is_none());
         assert_eq!(parsed.roles.realm.iter().filter(|r| r.name == "r1").count(), 1);
         assert_eq!(parsed.roles.client["c1"][0].name, "cr1");
+    }
+
+    #[tokio::test]
+    async fn federated_identities_round_trip_through_import_and_export() {
+        let state = manage_realm_state();
+        let app = test_app(state.clone());
+        let document = serde_json::json!({
+            "users": [{
+                "username": "alice",
+                "federatedIdentities": [{
+                    "identityProvider": "enterprise",
+                    "userId": "external-subject",
+                    "userName": "alice"
+                }]
+            }],
+            "clients": [{
+                "clientId": "receiver",
+                "publicClient": false,
+                "attributes": {
+                    "oauth2.jwt.authorization.grant.enabled": "true",
+                    "oauth2.jwt.authorization.grant.idp": "enterprise"
+                }
+            }],
+            "identityProviders": [{
+                "alias": "enterprise",
+                "providerId": "oidc",
+                "enabled": true,
+                "config": {
+                    "issuer": "https://idp.example",
+                    "jwtAuthorizationGrantEnabled": "true"
+                }
+            }]
+        });
+        let (status, body) =
+            post_json(&app, "/admin/realms/master/partialImport", Some(document)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let realm_id = master_realm_id();
+        let user = state.storage.get_user_by_username(&realm_id, "alice").await.unwrap().unwrap();
+        let link = state
+            .storage
+            .get_identity_provider_link_for_user(&realm_id, &user.id, "enterprise")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.external_subject, "external-subject");
+        assert_eq!(link.stored_refresh_token, None);
+
+        let (status, export) = post_json(&app, "/admin/realms/master/export", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let exported_user = export["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|user| user["username"] == "alice")
+            .unwrap();
+        assert_eq!(exported_user["federatedIdentities"][0]["identityProvider"], "enterprise");
+        assert_eq!(exported_user["federatedIdentities"][0]["userId"], "external-subject");
+        assert!(export["federatedIdentities"].is_null());
+        assert!(!export.to_string().contains("stored_refresh_token"));
     }
 
     #[tokio::test]

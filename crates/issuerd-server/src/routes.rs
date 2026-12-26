@@ -28,6 +28,7 @@ mod broker;
 mod client_registration;
 pub mod consent;
 mod jar;
+mod jwt_bearer;
 mod kerberos;
 pub(crate) mod login_api;
 pub mod logout;
